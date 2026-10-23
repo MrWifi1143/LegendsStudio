@@ -94,7 +94,7 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
         fb::Table acc = sh.vec(3).table(0);
         fb::Vec attrs = acc.vec(0), strides = acc.vec(1);
         uint32_t stride = strides ? strides.table(0).scalar<uint32_t>(0) : 0;
-        int pfmt = -1, poff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0;
+        int pfmt = -1, poff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0, tfmt = -1, toff = 0;
         for (uint32_t a = 0; a < attrs.count; a++) {
             fb::Table at = attrs.table(a);
             uint32_t kind = at.scalar<uint32_t>(1), layer = at.scalar<uint32_t>(2), fmt = at.scalar<uint32_t>(3), off = at.scalar<uint32_t>(4);
@@ -102,6 +102,7 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
             if (kind == 2 && layer == 0 && nfmt < 0) nfmt = (int)fmt, noff = (int)off;
             if (kind == 7 && layer == 0 && jfmt < 0) jfmt = (int)fmt, joff = (int)off;
             if (kind == 8 && layer == 0 && wfmt < 0) wfmt = (int)fmt, woff = (int)off;
+            if (kind == 6 && layer == 0 && tfmt < 0) tfmt = (int)fmt, toff = (int)off;
         }
         fb::Vec vbs = bu.vec(1), ibs = bu.vec(0);
         if (pfmt < 0 || !stride || !vbs || !ibs) continue;
@@ -116,6 +117,10 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
             if (nfmt >= 0) read3(nfmt, p + noff, avail > (size_t)noff ? avail - noff : 0, n);
             out.pos.insert(out.pos.end(), xyz, xyz + 3);
             out.nrm.insert(out.nrm.end(), n, n + 3);
+            float t[2] = {0, 0};
+            if (tfmt == 48) t[0] = rd<float>(p, avail, toff), t[1] = rd<float>(p, avail, toff + 4);
+            else if (tfmt == 43) t[0] = half_to_float(rd<uint16_t>(p, avail, toff)), t[1] = half_to_float(rd<uint16_t>(p, avail, toff + 2));
+            out.uv.insert(out.uv.end(), t, t + 2);
             if (jfmt >= 0 && wfmt >= 0) {  // skinning: 4 joints (RGBA 8 uint) and 4 weights (RGBA 16 / 8 unorm, or 32F)
                 if (out.joints.size() != (out.pos.size() / 3 - 1) * 4) {  // (earlier shapes had none: pad them)
                     out.joints.resize((out.pos.size() / 3 - 1) * 4, 0);

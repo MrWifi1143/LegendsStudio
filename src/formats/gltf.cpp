@@ -8,7 +8,10 @@
 #include <map>
 
 #include "../core/json.h"
+#include "miniz.h"
 #include "level.h"
+#include "material.h"
+#include "texture.h"
 #include "meshio.h"
 #include "model.h"
 #include "skeleton.h"
@@ -105,6 +108,7 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     }
     BinWriter w;
     std::map<std::string, int> mats;
+    std::vector<std::string> mat_order;
     std::string mats_json, meshes_json, nodes_json;
     int nnodes = 0;
     std::vector<int> scene_nodes;
@@ -162,7 +166,7 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
         for (const std::vector<float> *uv : {uv0, uv1}) {
             if (!uv) continue;
             std::vector<float> t2(s.nverts * 2);
-            for (uint32_t v = 0; v < s.nverts; v++) t2[v * 2] = (*uv)[v * 4], t2[v * 2 + 1] = (*uv)[v * 4 + 1];
+            for (uint32_t v = 0; v < s.nverts; v++) t2[v * 2] = (*uv)[v * 4], t2[v * 2 + 1] = 1 - (*uv)[v * 4 + 1];  // (glTF's v runs down)
             attrs += ",\"TEXCOORD_" + std::to_string(layer++) + "\":" + std::to_string(w.acc(w.view(t2.data(), t2.size() * 4, 1), 5126, s.nverts, "VEC2"));
         }
         if (col) attrs += ",\"COLOR_0\":" + std::to_string(w.acc(w.view(col->data(), col->size() * 4, 1), 5126, s.nverts, "VEC4"));
@@ -191,7 +195,7 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
             auto it = mats.find(p.material);
             if (it == mats.end()) {
                 it = mats.emplace(p.material, (int)mats.size()).first;
-                mats_json += std::string(mats.size() > 1 ? "," : "") + "{\"name\":" + json_escape(p.material) + "}";
+                mat_order.push_back(p.material);
             }
             int ia = w.acc(w.view(&s.idx[p.first], (size_t)p.count * 4, 2), 5125, p.count, "SCALAR");
             prims += std::string(prims.empty() ? "" : ",") + "{\"attributes\":{" + attrs + "},\"indices\":" + std::to_string(ia) +
@@ -205,6 +209,103 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
         nmeshes++;
     }
     if (!nmeshes) { err = trmdl + ": nothing to export"; return false; }
+    // the materials, each with its colour map: the albedo with the layer colours put in (the game's Pokemon colour a
+    // white albedo through a layer mask), as PNG in the buffer
+    std::map<std::string, Material> game_mats;
+    std::string e3;
+    load_materials(g, trmdl, game_mats, e3);
+    std::string images_json, textures_json;
+    int nimages = 0;
+    bool used_transform = false;
+    std::map<std::string, std::vector<uint8_t>> decoded;  // (by texture path)
+    std::map<std::string, std::pair<uint32_t, uint32_t>> sizes;
+    auto decode = [&](const std::string &path) -> const std::vector<uint8_t> * {
+        auto it = decoded.find(path);
+        if (it != decoded.end()) return it->second.empty() ? nullptr : &it->second;
+        std::vector<uint8_t> &px = decoded[path];
+        int fi = g.find(fnv1a64(path));
+        Bytes b;
+        Bntx t;
+        uint32_t w = 0, h = 0;
+        std::string e4;
+        if (fi >= 0 && g.read(g.files()[fi], b, e4) && t.parse(b, e4) && t.rgba(0, 0, px, w, h, e4)) sizes[path] = {w, h};
+        else px.clear();
+        return px.empty() ? nullptr : &px;
+    };
+    auto to_lin = [](uint8_t c) { float x = c / 255.0f; return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f); };
+    auto to_srgb = [](float x) {
+        x = std::clamp(x, 0.0f, 1.0f);
+        return (uint8_t)std::lround((x <= 0.0031308f ? x * 12.92f : 1.055f * std::pow(x, 1 / 2.4f) - 0.055f) * 255);
+    };
+    for (size_t mi = 0; mi < mat_order.size(); mi++) {
+        const std::string &name = mat_order[mi];
+        auto it = game_mats.find(name);
+        std::string m = "{\"name\":" + json_escape(name);
+        if (it != game_mats.end()) {
+            const Material &mt = it->second;
+            auto tex = [&](const char *k) { auto x = mt.textures.find(k); return x == mt.textures.end() ? std::string() : x->second; };
+            std::string alb = tex("BaseColorMap"), lym = tex("LayerMaskMap");
+            std::array<float, 4> base = mt.vec4("BaseColor", {1, 1, 1, 1}), so = mt.vec4("UVScaleOffset", {1, 1, 0, 0});
+            if (so[0] == 0 && so[1] == 0) so = {1, 1, 0, 0};
+            const std::vector<uint8_t> *a = alb.empty() ? nullptr : decode(alb), *l = nullptr;
+            bool layered = false;
+            for (int k = 1; k <= 4; k++) layered |= mt.vec4s.count("BaseColorLayer" + std::to_string(k)) != 0;
+            if (layered && !lym.empty()) l = decode(lym);
+            std::vector<uint8_t> out;
+            uint32_t ow = 0, oh = 0;
+            bool transform = false;
+            if (a && l) {  // baked at the layer mask's size, over the unscaled uvs
+                auto [aw, ah] = sizes[alb];
+                auto [lw, lh] = sizes[lym];
+                ow = lw, oh = lh;
+                out.resize((size_t)ow * oh * 4);
+                for (uint32_t y = 0; y < oh; y++)
+                    for (uint32_t x = 0; x < ow; x++) {
+                        float u = (x + 0.5f) / ow, v = (y + 0.5f) / oh;
+                        float au = u * so[0] + so[2], av = v * so[1] + so[3];
+                        au -= std::floor(au), av -= std::floor(av);
+                        const uint8_t *ap = &(*a)[((size_t)std::min(ah - 1, (uint32_t)(av * ah)) * aw + std::min(aw - 1, (uint32_t)(au * aw))) * 4];
+                        const uint8_t *lp = &(*l)[((size_t)y * lw + x) * 4];
+                        float c[3], t[3];
+                        for (int k = 0; k < 3; k++) t[k] = to_lin(ap[k]), c[k] = t[k] * base[k];
+                        for (int L = 0; L < 4; L++) {
+                            auto lc = mt.vec4("BaseColorLayer" + std::to_string(L + 1), {1, 1, 1, 0});
+                            float w = lp[L] / 255.0f;
+                            for (int k = 0; k < 3; k++) c[k] = c[k] * (1 - w) + lc[k] * t[k] * w;
+                        }
+                        uint8_t *o = &out[((size_t)y * ow + x) * 4];
+                        for (int k = 0; k < 3; k++) o[k] = to_srgb(c[k]);
+                        o[3] = ap[3];
+                    }
+            } else if (a) {
+                auto [aw, ah] = sizes[alb];
+                ow = aw, oh = ah, out = *a;
+                transform = so[0] != 1 || so[1] != 1 || so[2] != 0 || so[3] != 0;
+            }
+            if (!out.empty()) {
+                size_t pn = 0;
+                void *png = tdefl_write_image_to_png_file_in_memory(out.data(), (int)ow, (int)oh, 4, &pn);
+                if (png) {
+                    int view = w.view(png, pn, 0);
+                    mz_free(png);
+                    images_json += std::string(nimages ? "," : "") + "{\"name\":" + json_escape(name) + ",\"mimeType\":\"image/png\",\"bufferView\":" + std::to_string(view) + "}";
+                    textures_json += std::string(nimages ? "," : "") + "{\"source\":" + std::to_string(nimages) + "}";
+                    m += ",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":" + std::to_string(nimages);
+                    if (transform) {
+                        float sc[2] = {so[0], so[1]}, of[2] = {so[2], so[3]};
+                        m += ",\"extensions\":{\"KHR_texture_transform\":{\"offset\":" + farr(of, 2) + ",\"scale\":" + farr(sc, 2) + "}}";
+                        used_transform = true;
+                    }
+                    m += "}";
+                    if (!l) m += ",\"baseColorFactor\":" + farr(base.data(), 4);
+                    m += ",\"metallicFactor\":0,\"roughnessFactor\":0.8}";
+                    nimages++;
+                }
+            }
+            if (mt.option("EnableAlphaTest")) m += ",\"alphaMode\":\"MASK\",\"alphaCutoff\":" + fnum(mt.num("DiscardValue", 0.5f));
+        }
+        mats_json += std::string(mi ? "," : "") + m + "}";
+    }
     while (w.bin.size() % 4) w.bin += '\0';
     bool glb = ext_of(out_file) == "glb";
     std::string bin_name = out_file.substr(dir_of(out_file).size());
@@ -214,6 +315,8 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     for (size_t i = 0; i < scene_nodes.size(); i++) j += (i ? "," : "") + std::to_string(scene_nodes[i]);
     j += "]}],\"nodes\":[" + nodes_json + "],\"meshes\":[" + meshes_json + "]";
     if (!mats_json.empty()) j += ",\"materials\":[" + mats_json + "]";
+    if (nimages) j += ",\"images\":[" + images_json + "],\"textures\":[" + textures_json + "]";
+    if (used_transform) j += ",\"extensionsUsed\":[\"KHR_texture_transform\"]";
     if (nj) {
         j += ",\"skins\":[{\"inverseBindMatrices\":" + std::to_string(ibm) + ",\"joints\":[";
         for (size_t k = 0; k < nj; k++) {

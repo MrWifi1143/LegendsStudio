@@ -211,7 +211,7 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
                             break;
                         case 6: {
                             const std::vector<float> &uv = va.layer == 1 && p->p->uv1.size() == pv * 2 ? p->p->uv1 : p->p->uv0;
-                            if (uv.size() == pv * 2) x[0] = uv[v * 2], x[1] = uv[v * 2 + 1];
+                            if (uv.size() == pv * 2) x[0] = uv[v * 2], x[1] = 1 - uv[v * 2 + 1];  // (the game's v runs up)
                             break;
                         }
                         case 7:

@@ -8,7 +8,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.2, early)
+## Status (v0.3, early)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -20,11 +20,18 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | Tables | Z-A ships FlatBuffers schemas (`.bfbs`) beside its tables: every field by name (encounters, items, Pokémon, the player's movement...), values edited in place | schema-less view (Arceus ships no schemas) |
 | **Animation editor** | any model with its skeleton (`.trskl`): the skinned mesh, its bones, a bone's weights as a heat map, every animation (`.tranm`) beside it played / scrubbed. Edit a bone's rest pose and an animation's rotation keys; Model > Save into the mod. Verified in game: the player's idle with a raised arm | the same; a Pokémon's animations are found inside its `.gfpak` (named from Z-A's naming, the rest by content) |
 | **Model import / export** | export any model to glTF (`.glb` / `.gltf`: mesh, skeleton, skin weights, UVs, material names) for Blender; import glTF / GLB / OBJ over a model: every LOD rebuilt in the model's own vertex layout, skinned by bone name. Verified in game: a Blender mesh in place of a Lumiose street lamp | the same (the edited `.gfpak`). Verified in game: Galaxy Team's building replaced |
+| **Textures** | the game's textures in the level and animation views (BNTX: BC1-BC7, unswizzled; materials' layer colours for the Pokémon), any texture exported as PNG, and **custom textures**: a PNG put in a texture's place in the mod (mipmaps made). Verified in game: a Lumiose street lamp re-textured | the same. Verified in game: Galaxy Team's building re-textured |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs) | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: textures (import / export) and the game's materials in the view, new bones and animations, adding / removing / duplicating objects (needs
+Planned next: Arceus's terrain textures, compressed custom textures (BC7), new bones and animations, adding / removing / duplicating objects (needs
 re-writing the FlatBuffers rather than patching values), NPC / spawner / item placement, values a table leaves at
 their defaults, Arceus's other placement kinds, behaviour (Lua event scripts), and a live link to the running recomp.
+
+### The window
+The toolbar switches game, picks the mod to save into (or makes one), saves everything (Ctrl+S) and opens the
+editors; the status bar shows what's open and what's unsaved. Files filters by kind (scenes, models, textures,
+animations, tables); double-click a scene or a model to open it. Home (File > Home) checks the setup and lists where to
+start. File > Settings > Interface sets the size and the theme (dark / light / classic).
 
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
@@ -40,9 +47,16 @@ Bones tree) to see its weights in red. Pick an animation, play / pause / scrub i
 edits the rest pose (translation, rotation, scale) and the rotation key at the current frame; Model > Save skeleton /
 animations into the mod writes them.
 
+### Textures
+The views draw the game's textures (the level toolbar's and the animation editor's "Textures" switch them off). Select
+a `.bntx` in Files (toolbar > Textures lists them) to see it, or open a model and use the **Materials** panel: every
+material's textures with **Export PNG...** and **Replace with PNG...**. A replaced texture goes into the mod and shows in
+the views at once; the game loads it like its own. The Materials panel also edits a material's colours (the Pokémon's
+layer colours, for example), saved with Ctrl+S.
+
 ### Importing a model
 1. Select the model to replace and press **Export to glTF...** (a `.glb`): it opens in Blender with its armature,
-   weights, UVs and material slots.
+   weights, UVs, material slots and textures (the Pokémon's layer colours baked in).
 2. Edit it, or make a new mesh: keep the armature and vertex groups (bone names) for skinned models, and use the
    model's material names (each mesh part uses the game's material of that name, textures included).
 3. Export a `.glb` from Blender, select the same model in Legends Studio, **Import model...**, and import into the mod.
@@ -78,6 +92,8 @@ Windows, cross-built on Linux with zig (the recomps' toolchain):
     legends-studio-cli --recomp <recomp folder> <romfs> rig <model.trmdl> [anim.tranm]
     legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> turn <anim.tranm> <bone> rx ry rz
     legends-studio-cli --recomp <recomp folder> <romfs> export <model.trmdl> out.glb
+    legends-studio-cli --recomp <recomp folder> <romfs> tex <texture.bntx> out.png
+    legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> texput <texture.bntx> in.png
     legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> import <model.trmdl> in.glb [scale] [keep]
 
 ## Setting up

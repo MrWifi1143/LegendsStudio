@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 #include "imgui.h"
 // (after imgui.h)
@@ -13,52 +14,13 @@
 
 namespace ls {
 
-static const char *kVs = R"(#version 330 core
-in vec3 a_pos;
-in vec3 a_nrm;
-uniform mat4 u_mvp, u_model;
-out vec3 v_n;
-void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_n = mat3(u_model) * a_nrm; }
-)";
-static const char *kFs = R"(#version 330 core
-in vec3 v_n;
-uniform vec4 u_color;
-out vec4 o;
-void main() {
-    vec3 n = length(v_n) > 0.0 ? normalize(v_n) : vec3(0.0, 1.0, 0.0);
-    float d = abs(dot(n, normalize(vec3(0.35, 1.0, 0.25))));  // (both sides: some meshes face inwards)
-    o = vec4(u_color.rgb * (0.35 + 0.65 * d), 1.0);
-}
-)";
-
-static unsigned compile(unsigned kind, const char *src, std::string &log) {
-    unsigned s = ls_glCreateShader(kind);
-    ls_glShaderSource(s, 1, &src, nullptr);
-    ls_glCompileShader(s);
-    int ok = 0;
-    ls_glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) { char b[1024]; ls_glGetShaderInfoLog(s, sizeof b, nullptr, b); log = b; }
-    return s;
-}
-
 LevelView::~LevelView() {
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
 }
 
 void LevelView::ensure_gl() {
-    if (prog_) return;
-    std::string log;
-    unsigned vs = compile(GL_VERTEX_SHADER, kVs, log), fs = compile(GL_FRAGMENT_SHADER, kFs, log);
-    prog_ = ls_glCreateProgram();
-    ls_glAttachShader(prog_, vs);
-    ls_glAttachShader(prog_, fs);
-    ls_glBindAttribLocation(prog_, 0, "a_pos");
-    ls_glBindAttribLocation(prog_, 1, "a_nrm");
-    ls_glLinkProgram(prog_);
-    u_mvp_ = ls_glGetUniformLocation(prog_, "u_mvp");
-    u_model_ = ls_glGetUniformLocation(prog_, "u_model");
-    u_color_ = ls_glGetUniformLocation(prog_, "u_color");
-    if (!log.empty()) status = "shader: " + log;
+    shader_.ensure();
+    if (!shader_.log.empty()) status = "shader: " + shader_.log, shader_.log.clear();
 }
 
 void LevelView::ensure_target(int w, int h) {
@@ -111,10 +73,14 @@ void LevelView::upload_some(Game &g, int budget) {
         const std::string &mp = level_->models[i];
         if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
         else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
-        std::vector<float> v(m.pos.size() * 2);
-        for (size_t k = 0; k < m.pos.size() / 3; k++) {
-            std::memcpy(&v[k * 6], &m.pos[k * 3], 12);
-            std::memcpy(&v[k * 6 + 3], &m.nrm[k * 3], 12);
+        std::map<std::string, Material> mats;
+        if (mp[0] != '@') load_materials(g, mp, mats, err);
+        size_t nv = m.pos.size() / 3;
+        std::vector<float> v(nv * 8, 0.0f);
+        for (size_t k = 0; k < nv; k++) {
+            std::memcpy(&v[k * 8], &m.pos[k * 3], 12);
+            std::memcpy(&v[k * 8 + 3], &m.nrm[k * 3], 12);
+            if (m.uv.size() == nv * 2) std::memcpy(&v[k * 8 + 6], &m.uv[k * 2], 8);
         }
         ls_glGenVertexArrays(1, &gm.vao);
         ls_glBindVertexArray(gm.vao);
@@ -125,26 +91,18 @@ void LevelView::upload_some(Game &g, int budget) {
         ls_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gm.ibo);
         ls_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (long)(m.idx.size() * 4), m.idx.data(), GL_STATIC_DRAW);
         ls_glEnableVertexAttribArray(0);
-        ls_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void *)0);
+        ls_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void *)0);
         ls_glEnableVertexAttribArray(1);
-        ls_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void *)12);
+        ls_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void *)12);
+        ls_glEnableVertexAttribArray(2);
+        ls_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void *)24);
         ls_glBindVertexArray(0);
         gm.count = (int)m.idx.size();
-        for (const MeshPart &p : m.parts) {  // a colour per material; shadow casters, occluders and the like flagged
-            GpuPart gp{(int)p.first, (int)p.count, {0, 0, 0}};
-            uint32_t h = (uint32_t)fnv1a64(p.material);
-            gp.color[0] = 0.5f + (h & 255) / 255.0f * 0.4f;
-            gp.color[1] = 0.5f + ((h >> 8) & 255) / 255.0f * 0.4f;
-            gp.color[2] = 0.5f + ((h >> 16) & 255) / 255.0f * 0.4f;
-            std::string mn = p.material;
-            for (char &ch : mn) ch = (char)std::tolower((unsigned char)ch);
-            bool helper = false;
-            for (const char *k : {"shadow", "dither", "occlu", "_col", "mask", "invisible", "hologram", "glare", "light"})
-                helper |= mn.find(k) != std::string::npos;
-            if (helper) gp.color[0] = -1;  // (drawn only with "helpers")
-            gm.parts.push_back(gp);
+        for (const MeshPart &p : m.parts) {  // each part's material (shadow casters, occluders and the like flagged)
+            auto it = mats.find(p.material);
+            gm.parts.push_back(GpuPart{(int)p.first, (int)p.count, draw_material(it == mats.end() ? nullptr : &it->second, p.material)});
         }
-        if (gm.parts.empty()) gm.parts.push_back(GpuPart{0, gm.count, {0.7f, 0.7f, 0.72f}});
+        if (gm.parts.empty()) gm.parts.push_back(GpuPart{0, gm.count, draw_material(nullptr, "")});
         std::memcpy(gm.lo, m.lo, 12);
         std::memcpy(gm.hi, m.hi, 12);
         gm.ok = true;
@@ -201,7 +159,6 @@ void LevelView::render(int w, int h) {
     float view[16], proj[16], vp[16];
     view_proj(w, h, view, proj);
     mat_mul(proj, view, vp);
-    ls_glUseProgram(prog_);
     for (size_t i = 0; i < level_->objects.size(); i++) {
         const LevelObject &o = level_->objects[i];
         if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer)) continue;
@@ -209,14 +166,15 @@ void LevelView::render(int w, int h) {
         float mvp[16];
         mat_mul(vp, o.world, mvp);
         bool sel = sel_ >= 0 && o.owner == sel_;
-        ls_glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, mvp);
-        ls_glUniformMatrix4fv(u_model_, 1, GL_FALSE, o.world);
+        shader_.use(mvp, o.world);
         ls_glBindVertexArray(gm.vao);
+        static const float sel_tint[4] = {1.0f, 0.55f, 0.15f, 0.45f};
         for (const GpuPart &p : gm.parts) {
-            if (p.color[0] < 0 && !helpers_) continue;
-            if (sel) ls_glUniform4f(u_color_, 1.0f, 0.62f, 0.2f, 1);
-            else if (p.color[0] < 0) ls_glUniform4f(u_color_, 0.35f, 0.5f, 0.9f, 1);
-            else ls_glUniform4f(u_color_, p.color[0], p.color[1], p.color[2], 1);
+            if (p.mat.helper && !helpers_) continue;
+            if (p.mat.helper) {
+                const float c[3] = {0.35f, 0.5f, 0.9f};
+                shader_.set_flat(c);
+            } else shader_.set_material(p.mat, textured_, sel ? sel_tint : nullptr);
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
         }
     }
@@ -269,6 +227,13 @@ int LevelView::pick(float mx, float my, int w, int h) {
 
 void LevelView::select(int obj) { sel_ = obj; }
 
+int LevelView::find_object(const std::string &part) const {
+    if (!level_) return -1;
+    for (size_t i = 0; i < level_->objects.size(); i++)
+        if (level_->objects[i].owner == (int)i && (level_->objects[i].name.find(part) != std::string::npos || level_->objects[i].model.find(part) != std::string::npos)) return (int)i;
+    return -1;
+}
+
 bool LevelView::shown(int layer) const {
     for (int l = layer; l >= 0; l = level_->layers[l].parent) if (!level_->layers[l].visible) return false;
     return true;
@@ -296,6 +261,7 @@ bool LevelView::window(Game &g) {
     }
     ensure_gl();
     upload_some(g, 4);
+    textures().pump(g, 8);
     if (ImGui::RadioButton("Move (W)", op_ == 0)) op_ = 0;
     ImGui::SameLine();
     if (ImGui::RadioButton("Rotate (E)", op_ == 1)) op_ = 1;
@@ -308,10 +274,13 @@ bool LevelView::window(Game &g) {
     ImGui::SameLine();
     ImGui::Checkbox("See inside", &see_in_);
     ImGui::SameLine();
+    ImGui::Checkbox("Textures", &textured_);
+    ImGui::SameLine();
     if (ImGui::Button("Frame (F)")) frame_selection();
     ImGui::SameLine();
     int loaded = 0;
     for (const GpuModel &m : gpu_) loaded += m.tried;
+    if (textures().pending()) ImGui::TextDisabled("textures %zu loading  |", textures().pending()), ImGui::SameLine();
     ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, middle-drag: pan, wheel: zoom, WASD: fly", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int w = std::max(16, (int)avail.x), h = std::max(16, (int)avail.y);
@@ -410,8 +379,18 @@ void LevelView::properties_window(Game &) {
     LevelObject &o = level_->objects[sel_];
     ImGui::Text("%s", o.name.c_str());
     ImGui::TextDisabled("%s%s%s", o.type.c_str(), o.model.empty() ? "" : "  -  ", o.model.c_str());
+    auto model_row = [&](const std::string &m) {  // (a game model: open it for its materials and textures)
+        if (m.empty() || m[0] == '@' || m[0] == '#') return;
+        ImGui::PushID(m.c_str());
+        if (ImGui::SmallButton("Edit model")) want_model = m;
+        ImGui::PopID();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open %s in the animation editor: its textures, colours and rig", m.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", m.c_str());
+    };
+    model_row(o.model);
     for (const LevelObject &x : level_->objects)
-        if (x.owner == sel_ && &x != &o && !x.model.empty()) ImGui::TextDisabled("  part: %s", x.model.c_str());
+        if (x.owner == sel_ && &x != &o && !x.model.empty()) model_row(x.model);
     if (o.file >= 0) ImGui::TextDisabled("stored in %s", level_->files[o.file].path.c_str());
     if (o.kind == PlaceKind::None) { ImGui::TextDisabled("(this placement isn't stored where it can be changed)"); ImGui::End(); return; }
     float s[3], r[3], t[3];

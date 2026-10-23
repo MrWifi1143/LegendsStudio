@@ -1,4 +1,4 @@
-// The OpenGL 3.3 calls the level view uses, loaded through SDL (ImGui's backend keeps its own loader to itself).
+// The OpenGL 3.3 calls the views use, loaded through SDL (ImGui's backend keeps its own loader to itself).
 #pragma once
 #include <SDL3/SDL_opengl.h>
 
@@ -17,7 +17,10 @@
     X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer)                        \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D) X(PFNGLGENRENDERBUFFERSPROC, glGenRenderbuffers)            \
     X(PFNGLBINDRENDERBUFFERPROC, glBindRenderbuffer) X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage)              \
-    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer) X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers)
+    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, glFramebufferRenderbuffer) X(PFNGLDELETERENDERBUFFERSPROC, glDeleteRenderbuffers) \
+    X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) X(PFNGLACTIVETEXTUREPROC, glActiveTexture)                  \
+    X(PFNGLUNIFORM1IPROC, glUniform1i) X(PFNGLUNIFORM1FPROC, glUniform1f) X(PFNGLUNIFORM4FVPROC, glUniform4fv)          \
+    X(PFNGLGENERATEMIPMAPPROC, glGenerateMipmap) X(PFNGLGETSTRINGIPROC, glGetStringi)
 
 #define LS_GL_DECLARE(type, name) extern type ls_##name;
 LS_GL_FUNCS(LS_GL_DECLARE)

@@ -1,0 +1,70 @@
+// The game's textures on the GPU for the views: .bntx files by game path, loaded a few at a time within a time budget
+// per frame (a level asks for thousands), compressed formats uploaded as they are when the driver takes them
+// (BC1-BC7), the rest decoded to RGBA. Also the material shader both views draw with.
+#pragma once
+#include <array>
+#include <deque>
+#include <string>
+#include <unordered_map>
+
+#include "../formats/material.h"
+#include "../vfs/game.h"
+
+namespace ls {
+
+class TexCache {
+public:
+    struct Entry {
+        unsigned id = 0;
+        uint32_t w = 0, h = 0, mips = 0;
+        std::string format, err;
+        bool done = false, srgb = false;  // (sRGB data is uploaded as plain UNORM: the shader converts, thumbnails show right)
+    };
+    unsigned get(const std::string &path);  // the GL texture, 0 while it loads (or failed); asks for it
+    const Entry *entry(const std::string &path) const;
+    void pump(Game &g, double budget_ms);   // loads what was asked for, for up to budget_ms
+    void forget(const std::string &path);   // (read again: a custom texture went into the mod)
+    void clear();
+    size_t pending() const { return queue_.size(); }
+    size_t loaded() const { return map_.size() - queue_.size(); }
+    bool enabled = true;
+
+private:
+    void load(Game &g, const std::string &path, Entry &e);
+    std::unordered_map<std::string, Entry> map_;
+    std::deque<std::string> queue_;
+    int caps_ = -1;  // bit 0 S3TC, bit 1 BPTC
+};
+
+TexCache &textures();  // (the app's one cache: both views share their textures)
+
+// A material as the views draw it
+struct DrawMaterial {
+    std::string albedo, layer_mask;  // texture paths ("" none)
+    std::array<float, 4> base = {1, 1, 1, 1}, uvso = {1, 1, 0, 0};
+    std::array<std::array<float, 4>, 4> layers{};
+    bool layered = false;
+    float discard = -1;  // alpha test threshold (-1 none)
+    bool helper = false; // shadow casters, occluders, decals and the like (drawn only on request)
+    float flat[3] = {0.7f, 0.7f, 0.72f};  // the colour without textures
+};
+DrawMaterial draw_material(const Material *m, const std::string &name);
+
+class MatShader {
+public:
+    void ensure();
+    // mode 0: flat colour, 1: the material, 2: vertex colours (attribute 3)
+    void use(const float mvp[16], const float model[16]);
+    void set_flat(const float c[3], float lift = 0);
+    void set_vertex_colors(bool lit = true);
+    void set_material(const DrawMaterial &m, bool textured, const float tint[4] = nullptr);
+    unsigned program() const { return prog_; }
+    std::string log;
+
+private:
+    unsigned prog_ = 0;
+    int u_mvp = -1, u_model = -1, u_mode = -1, u_color = -1, u_base = -1, u_layer = -1, u_uvso = -1, u_has_alb = -1, u_has_lym = -1,
+        u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1;
+};
+
+}  // namespace ls

@@ -24,6 +24,7 @@
 #include "formats/gltf.h"
 #include "formats/importer.h"
 #include "formats/meshio.h"
+#include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
@@ -142,6 +143,9 @@ int main(int argc, char **argv) {
         for (const LevelObject &o : lv.objects) types[o.type]++, movable += o.kind != PlaceKind::None;
         std::printf("%zu objects (%d movable), %zu models, %zu files\n", lv.objects.size(), movable, lv.models.size(), lv.files.size());
         for (auto &t : types) std::printf("  %s: %d\n", t.first.c_str(), t.second);
+        if (std::getenv("LS_OBJECTS"))
+            for (const LevelObject &o : lv.objects)
+                std::printf("    %-40s %-50s %.1f %.1f %.1f\n", o.name.c_str(), o.model.c_str(), o.world[12], o.world[13], o.world[14]);
         size_t ok = 0, tris = 0;
         for (const std::string &m : lv.models) {
             Model md;
@@ -261,6 +265,62 @@ int main(int argc, char **argv) {
             if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), fi < 0 ? "no such file" : err.c_str()); return 1; }
             std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
         }
+    } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::map<std::string, int> use;
+        int n = 0, max = std::atoi(argv[a + 2]), dec = 0, fail = 0;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (n >= max || f.path.size() < 5 || f.path.compare(f.path.size() - 5, 5, ".bntx")) continue;
+            Bytes b;
+            Bntx t;
+            if (!g.read(f, b, err) || !t.parse(b, err)) { if (fail++ < 5) std::printf("  %s: %s\n", f.path.c_str(), err.c_str()); continue; }
+            n++;
+            for (size_t k = 0; k < t.tex.size(); k++) {
+                const TexInfo &ti = t.tex[k];
+                TexFormat tf = tex_format(ti.format);
+                char key[96];
+                std::snprintf(key, sizeof key, "%04x %s%s tile %u%s%s", ti.format, tf.name, tf.srgb ? " srgb" : "", ti.tile, ti.layers > 1 ? " layers" : "", ti.depth > 1 ? " 3d" : "");
+                use[key]++;
+                std::vector<uint8_t> px;
+                uint32_t w, h;
+                if (t.rgba((int)k, 0, px, w, h, err)) dec++;
+                else if (fail++ < 12) std::printf("  %s: %s\n", f.path.c_str(), err.c_str());
+            }
+        }
+        for (auto &[k, c] : use) std::printf("%6d  %s\n", c, k.c_str());
+        std::printf("%d files, %d textures decoded, %d failures\n", n, dec, fail);
+    } else if (cmd == "tex" && argc - a > 3) {  // tex <file.bntx> <out.png>: a texture as PNG
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        Bntx t;
+        std::vector<uint8_t> px;
+        uint32_t w, h;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !t.parse(b, err) || !t.rgba(0, 0, px, w, h, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        if (!png_write(argv[a + 3], px.data(), w, h)) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
+        if (const char *raw = std::getenv("LS_RAW")) {  // (the unswizzled top mip, for checking decoders)
+            Bytes lin;
+            uint32_t lw, lh;
+            if (t.mip_linear(0, 0, 0, lin, lw, lh, err)) write_file(raw, lin.data(), lin.size());
+        }
+        std::printf("%s: %ux%u %s%s, %u mips -> %s\n", t.tex[0].name.c_str(), w, h, tex_format(t.tex[0].format).name, tex_format(t.tex[0].format).srgb ? " sRGB" : "", t.tex[0].mips, argv[a + 3]);
+    } else if (cmd == "texput" && argc - a > 3) {  // --mod <dir> texput <file.bntx> <in.png>: a custom texture in its place
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b, png, out;
+        Bntx t;
+        std::vector<uint8_t> px;
+        uint32_t w, h;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !t.parse(b, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        if (!read_file(argv[a + 3], png) || !png_read(png, px, w, h, err) || !t.replaced(0, px.data(), w, h, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bntx back;  // (read back)
+        std::vector<uint8_t> px2;
+        uint32_t w2, h2;
+        if (!back.parse(out, err) || !back.rgba(0, 0, px2, w2, h2, err) || px2 != px) { std::fprintf(stderr, "rebuilt texture doesn't read back: %s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: %ux%u RGBA, %u mips, %zu bytes into the mod\n", argv[a + 2], w, h, back.tex[0].mips, out.size());
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];

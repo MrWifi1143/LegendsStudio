@@ -12,7 +12,8 @@ namespace ls {
 // One primitive of an imported file, in the model's space (bind pose for skinned meshes)
 struct ImportPrim {
     std::string mesh, material;
-    std::vector<float> pos, nrm, uv0, uv1, col;  // 3, 3, 2, 2, 4 floats per vertex (nrm / uv / col may be empty)
+    std::vector<float> pos, nrm, uv0, uv1, col;  // 3, 3, 2, 2, 4 floats per vertex (nrm / uv / col may be empty); uvs as
+                                                  // glTF has them (v from the image's top; the game's runs up)
     std::vector<uint16_t> joints;                 // 4 per vertex: indices into skin_joints (empty: not skinned)
     std::vector<float> weights;                   // 4 per vertex
     std::vector<std::string> skin_joints;         // joint (bone) names

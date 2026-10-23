@@ -17,6 +17,7 @@ struct MeshPart {
 
 struct Model {
     std::vector<float> pos, nrm;      // xyz per vertex
+    std::vector<float> uv;            // the first texture coordinates, 2 per vertex (0 where a shape has none)
     std::vector<uint8_t> joints;      // 4 joint indices per vertex (skinned models; empty otherwise)
     std::vector<float> weights;       // 4 weights per vertex
     std::string skeleton;             // the .trskl the .trmdl names ("" none)

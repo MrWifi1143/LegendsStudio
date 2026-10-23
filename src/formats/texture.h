@@ -1,0 +1,53 @@
+// Nintendo BNTX textures (both Legends games): read, unswizzled (Tegra block linear), decoded to RGBA for the
+// viewport and PNG export; and rebuilt with a new image (RGBA8, sRGB when the original was) for custom textures.
+//   header: "BNTX", 0x18 relocation table offset, 0x1c file size; "NX  " at 0x20: 0x24 count, 0x28 info pointers,
+//   0x30 the data block ("BRTD", its size at +8, data from +0x10). BRTI (texture info): 0x12 tile mode, 0x16 mips,
+//   0x1c format, 0x24 width, 0x28 height, 0x2c depth, 0x30 layers, 0x34 block height log2, 0x50 image size,
+//   0x54 alignment, 0x60 name, 0x70 mip offsets (absolute). "_RLT": section 1 is the data block.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "../core/bytes.h"
+
+namespace ls {
+
+struct TexFormat {
+    uint32_t bw = 1, bh = 1, bpp = 4;  // block size in pixels, bytes per block
+    bool srgb = false;
+    enum Kind { Unknown, RGBA8, BGRA8, R8, RG8, BC1, BC2, BC3, BC4, BC5, BC6H, BC7, ASTC } kind = Unknown;
+    bool sign = false;  // (BC4 / BC5 / BC6H signed)
+    const char *name = "?";
+};
+TexFormat tex_format(uint32_t code);
+
+struct TexInfo {
+    std::string name;
+    uint32_t format = 0, width = 0, height = 0, depth = 1, layers = 1, mips = 1, tile = 0, bh_log2 = 0;
+    uint32_t image_size = 0, alignment = 512;
+    std::vector<uint64_t> mip_offsets;  // absolute
+    size_t at = 0;                      // the BRTI
+};
+
+struct Bntx {
+    Bytes file;
+    std::vector<TexInfo> tex;
+    size_t brtd = 0;
+    bool parse(const Bytes &data, std::string &err);
+    // one mip of one layer, unswizzled: rows of blocks (compressed) or pixels; w / h its size in pixels
+    bool mip_linear(int t, int mip, int layer, Bytes &out, uint32_t &w, uint32_t &h, std::string &err) const;
+    // decoded to RGBA8 (all the formats the games use)
+    bool rgba(int t, int mip, std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, std::string &err) const;
+    // the file with texture t replaced by an RGBA image (mips generated, as many as the original has room for)
+    bool replaced(int t, const uint8_t *rgba, uint32_t w, uint32_t h, Bytes &out, std::string &err) const;
+};
+
+bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w, uint32_t h, std::vector<uint8_t> &rgba,
+                   std::string &err);
+
+// PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)
+bool png_read(const Bytes &file, std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, std::string &err);
+bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h);
+
+}  // namespace ls

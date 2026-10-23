@@ -9,6 +9,7 @@
 
 #include "../formats/model.h"
 #include "../formats/skeleton.h"
+#include "texcache.h"
 
 namespace ls {
 
@@ -18,8 +19,19 @@ public:
     bool is_open() const { return !model_path_.empty(); }
     void windows(Game &g);  // "Animation" (view + timeline), "Bones", "Bone"
     bool save(Game &g, std::string &err);  // the edited skeleton / animation into the mod
+    bool dirty() const {
+        if (skel_dirty_) return true;
+        for (const Anim &a : anims_) if (a.dirty) return true;
+        for (const auto &[p, d] : mat_dirty_) if (d) return true;
+        return false;
+    }
     bool select_bone(const std::string &name);
     std::string status;
+    int focus_materials = 0;  // (frames until the Materials panel comes to the front)
+    std::string want_export, want_replace;  // (a texture's path: main opens the file dialog for it)
+    const std::string &model_path() const { return model_path_; }
+    void textures_window();                 // "Materials": each part's material and its textures
+    void forget_texture(const std::string &path);
     size_t names_learnt = 0;               // (open: animation names found for unnamed pack entries)
     std::vector<std::string> hint_names;   // other models' .tranm names (the other game's too): name patterns to try
 
@@ -51,8 +63,15 @@ private:
     bool show_weights_ = true, show_bones_ = true, show_mesh_ = true;
     std::vector<std::vector<int>> kids_;
     // GL
-    unsigned prog_ = 0, vao_ = 0, vbo_ = 0, ibo_ = 0, fbo_ = 0, tex_ = 0, depth_ = 0;
-    int tw_ = 0, th_ = 0, u_mvp_ = -1, u_unlit_ = -1;
+    MatShader shader_;
+    Game *game_ = nullptr;
+    std::map<std::string, Material> materials_;
+    std::vector<DrawMaterial> part_mats_;  // (by model_.parts)
+    std::map<std::string, Bytes> mat_files_;  // .trmtr files being edited (colours), by path
+    std::map<std::string, bool> mat_dirty_;
+    bool textured_ = true, uv_dirty_ = true;
+    unsigned vao_ = 0, vbo_ = 0, uv_vbo_ = 0, ibo_ = 0, fbo_ = 0, tex_ = 0, depth_ = 0;
+    int tw_ = 0, th_ = 0;
     float yaw_ = 0.6f, pitch_ = 0.2f, dist_ = 2, target_[3] = {0, 0.3f, 0};
     int focus_frames_ = 0;
 };

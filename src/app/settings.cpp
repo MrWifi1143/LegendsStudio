@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -35,6 +36,9 @@ bool Settings::load() {
         else if (k == "recomp_za") recomp_za = v;
         else if (k == "recomp_pla") recomp_pla = v;
         else if (k == "last_game") last_game = v;
+        else if (k == "ui_scale") ui_scale = std::clamp((float)std::atof(v.c_str()), 0.6f, 2.5f);
+        else if (k == "theme") theme = v;
+        else if (k == "show_home") show_home = v != "0";
     }
     return true;
 }
@@ -42,7 +46,7 @@ bool Settings::load() {
 bool Settings::save() const {
     std::ofstream out(dir() + "/settings.ini");
     out << "romfs_za = " << romfs_za << "\nromfs_pla = " << romfs_pla << "\nmods_za = " << mods_za << "\nmods_pla = " << mods_pla << "\noodle_lib = " << oodle_lib << "\nrecomp_za = " << recomp_za << "\nrecomp_pla = " << recomp_pla
-        << "\nlast_game = " << last_game << "\n";
+        << "\nlast_game = " << last_game << "\nui_scale = " << ui_scale << "\ntheme = " << theme << "\nshow_home = " << (show_home ? 1 : 0) << "\n";
     return (bool)out;
 }
 

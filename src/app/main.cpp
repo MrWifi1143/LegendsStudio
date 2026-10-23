@@ -29,9 +29,12 @@
 #include "gl.h"
 #include "animview.h"
 #include "formats/gltf.h"
+#include "formats/texture.h"
+#include "texcache.h"
 #include "formats/importer.h"
 #include "levelview.h"
 #include "settings.h"
+#include "ui.h"
 
 namespace fs = std::filesystem;
 using namespace ls;
@@ -63,6 +66,7 @@ struct App {
     SDL_Mutex *pending_lock = nullptr;
     SDL_Window *win = nullptr;
     std::string model_target;       // the .trmdl being exported / imported over
+    std::string tex_target;         // the .bntx being exported / replaced
     std::string import_file;        // (the import window: a file chosen)
     float import_scale = 1;
     bool import_keep = false, show_import = false;
@@ -74,9 +78,42 @@ struct App {
     bool show_open_scene = false;
     char scene_filter[256] = "";
     std::vector<int> scenes;        // files() indices of the named scenes
+    UiFonts fonts;
+    bool fonts_dirty = true;        // (the atlas rebuilt before the next frame: the scale changed)
+    int type_filter = 0;            // Files: 0 all, else one FileKind
+    bool show_home = true;
 };
 
+// what a file is, by its extension (the Files panel's filters and tags)
+enum FileKind { FkAll, FkScene, FkModel, FkTexture, FkAnim, FkTable, FkOther };
+FileKind kind_of(const std::string &p) {
+    auto ends = [&](const char *e) { size_t n = std::strlen(e); return p.size() > n && p.compare(p.size() - n, n, e) == 0; };
+    if (ends(".trscn")) return FkScene;
+    if (ends(".trmdl")) return FkModel;
+    if (ends(".bntx")) return FkTexture;
+    if (ends(".tranm")) return FkAnim;
+    if (ends(".bin") || ends(".bfbs")) return FkTable;
+    return FkOther;
+}
+const char *kind_tag(FileKind k) {
+    static const char *t[] = {"", "SCN", "MDL", "TEX", "ANM", "TBL", ""};
+    return t[k];
+}
+ImVec4 kind_color(FileKind k) {
+    switch (k) {
+    case FkScene: return ImVec4(0.45f, 0.8f, 0.95f, 1);
+    case FkModel: return ImVec4(0.95f, 0.72f, 0.35f, 1);
+    case FkTexture: return ImVec4(0.75f, 0.55f, 0.95f, 1);
+    case FkAnim: return ImVec4(0.5f, 0.9f, 0.55f, 1);
+    case FkTable: return ImVec4(0.9f, 0.85f, 0.5f, 1);
+    default: return ImVec4(0.6f, 0.6f, 0.65f, 1);
+    }
+}
+
 App g;
+void use_mod(const std::string &name);
+void save_all();
+void save_table();
 
 std::mutex g_log_lock;
 void logf(const char *fmt, ...) {
@@ -92,7 +129,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.2.0-alpha";
+static const char *kVersion = "0.3.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -328,6 +365,71 @@ void import_cb(void *, const char *const *list, int) {
     SDL_UnlockMutex(g.pending_lock);
 }
 
+void texexport_cb(void *, const char *const *list, int) {
+    if (!list || !list[0]) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 10;  // (a texture to write as PNG)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
+void texreplace_cb(void *, const char *const *list, int) {
+    if (!list || !list[0]) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 11;  // (a PNG to put in a texture's place)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
+void ask_texture_export(const std::string &path) {
+    static const SDL_DialogFileFilter flt[] = {{"PNG image", "png"}};
+    g.tex_target = path;
+    SDL_ShowSaveFileDialog(texexport_cb, nullptr, g.win, flt, 1, nullptr);
+}
+
+void ask_texture_replace(const std::string &path) {
+    static const SDL_DialogFileFilter flt[] = {{"PNG image", "png"}};
+    g.tex_target = path;
+    SDL_ShowOpenFileDialog(texreplace_cb, nullptr, g.win, flt, 1, nullptr, false);
+}
+
+bool read_texture(const std::string &path, Bntx &t, std::string &err) {
+    int fi = g.game ? g.game->find(fnv1a64(path)) : -1;
+    Bytes b;
+    if (fi < 0) { err = "no file " + path; return false; }
+    return g.game->read(g.game->files()[fi], b, err) && t.parse(b, err);
+}
+
+void export_texture(const std::string &path, const std::string &png) {
+    Bntx t;
+    std::string err;
+    std::vector<uint8_t> px;
+    uint32_t w, h;
+    if (!read_texture(path, t, err) || !t.rgba(0, 0, px, w, h, err)) { logf("Texture export: %s", err.c_str()); return; }
+    if (!png_write(png, px.data(), w, h)) { logf("Texture export: can't write %s", png.c_str()); return; }
+    logf("Exported %s (%ux%u) to %s", path.c_str(), w, h, png.c_str());
+}
+
+void replace_texture(const std::string &path, const std::string &png) {
+    if (!g.game || g.game->mod().empty()) { logf("Open or make a mod first (File > New mod)"); return; }
+    Bntx t;
+    std::string err;
+    Bytes pb, out;
+    std::vector<uint8_t> px;
+    uint32_t w, h;
+    if (!read_texture(path, t, err) || !read_file(png, pb) || !png_read(pb, px, w, h, err) || !t.replaced(0, px.data(), w, h, out, err)) {
+        logf("Custom texture: %s", err.empty() ? ("can't read " + png).c_str() : err.c_str());
+        return;
+    }
+    int fi = g.game->find(fnv1a64(path));
+    g.game->names().add(path);
+    g.game->refresh_names();
+    if (!g.game->write_mod(g.game->files()[fi], out, err)) { logf("Custom texture: %s", err.c_str()); return; }
+    textures().forget(path);
+    g.shown_dirty = true;
+    logf("Custom texture %s (%ux%u) saved into the mod as %s", png.c_str(), w, h, path.c_str());
+}
+
 void run_import() {
     if (!g.game || g.model_target.empty() || g.import_file.empty()) return;
     std::string err;
@@ -382,6 +484,8 @@ void apply_pending_folder() {
         else logf("Export: %s", err.c_str());
         return;
     }
+    if (k == 10) { export_texture(g.tex_target, f); return; }
+    if (k == 11) { replace_texture(g.tex_target, f); return; }
     if (k == 9) {  // import: options first
         g.import_file = f;
         g.show_import = true;
@@ -416,14 +520,12 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::MenuItem("New mod...", nullptr, false, g.game != nullptr)) g.show_new_mod = true;
         if (ImGui::BeginMenu("Open mod", g.game != nullptr && !g.mods.empty())) {
             for (const std::string &m : g.mods)
-                if (ImGui::MenuItem(m.c_str())) {
-                    g.game->set_mod(mods_dir() + "/" + m + "/romfs");
-                    g.shown_dirty = true;
-                    logf("Mod %s open", m.c_str());
-                }
+                if (ImGui::MenuItem(m.c_str())) use_mod(m);
             ImGui::EndMenu();
         }
         ImGui::Separator();
+        if (ImGui::MenuItem("Save all into the mod", "Ctrl+S", false, g.game != nullptr)) save_all();
+        if (ImGui::MenuItem("Home")) g.show_home = true;
         if (ImGui::MenuItem("Settings...")) g.show_settings = true;
         ImGui::EndMenu();
     }
@@ -449,7 +551,6 @@ void menu_bar(SDL_Window *win) {
         }
         ImGui::EndMenu();
     }
-    if (g.game) ImGui::TextDisabled("   %s%s%s", game_title(g.game->kind()), g.game->mod().empty() ? "" : "  -  mod: ", g.game->mod().c_str());
     ImGui::EndMainMenuBar();
     (void)win;
 }
@@ -489,6 +590,17 @@ void settings_window(SDL_Window *win) {
             else logf("%s", err.c_str());
         }
         ImGui::TextDisabled("Oodle: %s", oodle_available() ? "available" : "not loaded");
+        ImGui::SeparatorText("Interface");
+        static float scale = 0;
+        if (scale == 0) scale = g.set.ui_scale;
+        ImGui::SetNextItemWidth(200);
+        ImGui::SliderFloat("Size", &scale, 0.75f, 2.0f, "%.2fx");
+        if (ImGui::IsItemDeactivatedAfterEdit()) g.set.ui_scale = scale, g.set.save(), g.fonts_dirty = true;
+        static const char *themes[] = {"dark", "light", "classic"};
+        for (const char *t : themes) {
+            ImGui::SameLine();
+            if (ImGui::RadioButton(t, g.set.theme == t)) g.set.theme = t, g.set.save(), g.fonts_dirty = true;
+        }
     }
     ImGui::End();
 }
@@ -530,15 +642,28 @@ void files_panel() {
         ImGui::End();
         return;
     }
+    ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##filter", "search paths or #hash", g.filter, sizeof g.filter)) g.shown_dirty = true;
+    static const char *kinds[] = {"All", "Scenes", "Models", "Textures", "Anims", "Tables"};
+    for (int k = 0; k < 6; k++) {
+        if (k) ImGui::SameLine(0, 4);
+        if (ui_toggle(kinds[k], g.type_filter == k)) g.type_filter = k, g.shown_dirty = true;
+    }
     if (g.shown_dirty) {
         g.shown.clear();
         const auto &files = g.game->files();
         for (int i = 0; i < (int)files.size(); i++)
-            if (contains_ci(g.game->display_name(files[i]), g.filter)) g.shown.push_back(i);
+            if ((!g.type_filter || kind_of(files[i].path) == g.type_filter) && contains_ci(g.game->display_name(files[i]), g.filter)) g.shown.push_back(i);
+        std::sort(g.shown.begin(), g.shown.end(), [&](int a, int b) {  // (named files by path, then the unnamed by hash)
+            const FileRef &x = files[a], &y = files[b];
+            if (x.path.empty() != y.path.empty()) return y.path.empty();
+            if (x.path.empty()) return x.hash < y.hash;
+            if (x.container != y.container) return x.container < y.container;
+            return x.path < y.path;
+        });
         g.shown_dirty = false;
     }
-    ImGui::TextDisabled("%zu files", g.shown.size());
+    ImGui::TextDisabled("%zu files  (double-click opens scenes and models)", g.shown.size());
     ImGui::BeginChild("list");
     ImGuiListClipper clip;
     clip.Begin((int)g.shown.size());
@@ -547,9 +672,27 @@ void files_panel() {
             int i = g.shown[r];
             const FileRef &f = g.game->files()[i];
             std::string n = g.game->display_name(f);
+            FileKind fk = kind_of(f.path);
+            ImGui::PushID(i);
+            {
+                ImGui::PushFont(g.fonts.mono);
+                float x0 = ImGui::GetCursorPosX(), tw = ImGui::CalcTextSize("TEX").x + 8;
+                if (fk != FkOther) ui_tag(kind_tag(fk), kind_color(fk));
+                else ImGui::Dummy(ImVec2(tw, ImGui::GetTextLineHeight()));
+                ImGui::PopFont();
+                ImGui::SameLine(x0 + tw + 6);
+            }
             if (f.modded) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.5f, .9f, .5f, 1));
-            if (ImGui::Selectable((n + "##" + std::to_string(i)).c_str(), g.selected == i)) select_file(i);
+            if (ImGui::Selectable(n.c_str(), g.selected == i, ImGuiSelectableFlags_AllowDoubleClick)) {
+                if (g.selected != i) select_file(i);
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    if (fk == FkScene) open_level(f.path);
+                    else if (fk == FkModel) open_anim(f.path);
+                }
+            }
             if (f.modded) ImGui::PopStyleColor();
+            if (f.modded && ImGui::IsItemHovered()) ImGui::SetTooltip("the mod has its own copy");
+            ImGui::PopID();
         }
     ImGui::EndChild();
     ImGui::End();
@@ -619,16 +762,23 @@ void inspector_panel() {
             SDL_ShowOpenFileDialog(import_cb, nullptr, g.win, flt, 2, nullptr, false);
         }
     }
+    if (f.path.size() > 5 && f.path.compare(f.path.size() - 5, 5, ".bntx") == 0) {  // a texture: its picture
+        if (ImGui::Button("Export PNG...")) ask_texture_export(f.path);
+        ImGui::SameLine();
+        if (ImGui::Button("Replace with PNG...")) ask_texture_replace(f.path);
+        ui_tip("Your own picture in its place: it goes into the mod (any size; mipmaps are made)");
+        textures().get(f.path);
+        textures().pump(*g.game, 30);
+        const TexCache::Entry *e = textures().entry(f.path);
+        if (e && e->id) {
+            ImGui::TextDisabled("%ux%u %s, %u mips", e->w, e->h, e->format.c_str(), e->mips);
+            float sz = std::min(ImGui::GetContentRegionAvail().x, 256.0f), ar = (float)e->h / (float)std::max(1u, e->w);
+            ImGui::Image((ImTextureID)(intptr_t)e->id, ImVec2(sz, sz * ar));
+        } else if (e && !e->err.empty()) ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", e->err.c_str());
+    }
     if (ImGui::BeginTabBar("views")) {
         if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
-            if (ImGui::Button("Save to mod") && g.sel_dirty) {
-                std::string err;
-                if (g.game->write_mod(f, g.sel_edit, err)) {
-                    logf("Saved %s into the mod", f.path.c_str());
-                    g.sel_dirty = false;
-                    g.game->refresh_names();
-                } else logf("Not saved: %s", err.c_str());
-            }
+            if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
             ImGui::SameLine();
             if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
             ImGui::SameLine();
@@ -652,6 +802,7 @@ void inspector_panel() {
         }
         if (ImGui::BeginTabItem("Hex")) {
             ImGui::BeginChild("hex");
+            ImGui::PushFont(g.fonts.mono);
             ImGuiListClipper clip;
             clip.Begin((int)((g.sel_data.size() + 15) / 16));
             while (clip.Step())
@@ -671,6 +822,7 @@ void inspector_panel() {
                     line[o] = 0;
                     ImGui::TextUnformatted(line);
                 }
+            ImGui::PopFont();
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
@@ -679,11 +831,198 @@ void inspector_panel() {
     ImGui::End();
 }
 
+void save_table() {
+    if (!g.game || g.selected < 0 || !g.sel_dirty) return;
+    const FileRef &f = g.game->files()[g.selected];
+    std::string err;
+    if (g.game->write_mod(f, g.sel_edit, err)) {
+        logf("Saved %s into the mod", f.path.c_str());
+        g.sel_dirty = false;
+        g.game->refresh_names();
+    } else logf("Not saved: %s", err.c_str());
+}
+
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty; }
+
+void save_all() {  // (Ctrl+S)
+    if (!g.game) return;
+    if (g.game->mod().empty()) { logf("Open or make a mod first (File > New mod): saves go into a mod"); g.show_new_mod = true; return; }
+    bool any = false;
+    if (g.lv.dirty()) save_level(), any = true;
+    if (g.av.is_open() && g.av.dirty()) save_anim(), any = true;
+    if (g.sel_dirty) save_table(), any = true;
+    if (!any) logf("Nothing to save");
+}
+
+void use_mod(const std::string &name) {
+    if (!g.game) return;
+    g.game->set_mod(name.empty() ? "" : mods_dir() + "/" + name + "/romfs");
+    textures().clear();  // (the mod may have its own textures)
+    g.shown_dirty = true;
+    logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
+}
+
+std::string mod_name() {
+    if (!g.game || g.game->mod().empty()) return "";
+    std::string m = g.game->mod();
+    if (m.size() > 6 && m.compare(m.size() - 6, 6, "/romfs") == 0) m.resize(m.size() - 6);
+    return m.substr(m.find_last_of("/\\") + 1);
+}
+
+// under the menu: the game, the mod, saving, the editors
+void toolbar() {
+    ImGuiViewport *vp = ImGui::GetMainViewport();
+    float h = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 1.2f;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 4));
+    if (ImGui::BeginViewportSideBar("##toolbar", vp, ImGuiDir_Up, h, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar * 0)) {
+        bool za = g.game && g.game->kind() == GameKind::ZA, pla = g.game && g.game->kind() == GameKind::Arceus;
+        ImGui::BeginDisabled(g.busy);
+        if (ui_toggle("Legends: Z-A", za, "Open Pokemon Legends: Z-A (its romfs folder is set in Settings)") && !za) open_game(GameKind::ZA);
+        ImGui::SameLine(0, 2);
+        if (ui_toggle("Legends: Arceus", pla, "Open Pokemon Legends: Arceus") && !pla) open_game(GameKind::Arceus);
+        ImGui::SameLine(0, 18);
+        ImGui::BeginDisabled(!g.game);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Mod");
+        ImGui::SameLine();
+        std::string cur = mod_name();
+        ImGui::SetNextItemWidth(190);
+        if (ImGui::BeginCombo("##mod", cur.empty() ? "(none: read only)" : cur.c_str())) {
+            if (ImGui::Selectable("(none)", cur.empty())) use_mod("");
+            for (const std::string &m : g.mods)
+                if (ImGui::Selectable(m.c_str(), m == cur)) use_mod(m);
+            ImGui::Separator();
+            if (ImGui::Selectable("New mod...")) g.show_new_mod = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        bool unsaved = anything_unsaved();
+        if (ui_toggle(unsaved ? "Save *" : "Save", unsaved, "Save every change into the mod (Ctrl+S)")) save_all();
+        ImGui::SameLine(0, 18);
+        if (ImGui::Button(pla ? "Open area..." : "Open scene...")) g.show_open_scene = true;
+        ui_tip("The level editor: a scene (Z-A) or an area (Arceus)");
+        ImGui::SameLine();
+        if (ImGui::Button("Models")) {
+            g.type_filter = FkModel, g.shown_dirty = true;
+            std::snprintf(g.filter, sizeof g.filter, "%s", za ? "ik_pokemon/data/" : "bin/pokemon/");
+        }
+        ui_tip("List the Pokemon models (double-click one for the animation editor)");
+        ImGui::SameLine();
+        if (ImGui::Button("Textures")) g.type_filter = FkTexture, g.shown_dirty = true;
+        ui_tip("List the textures (select one to see it, export it or replace it)");
+        ImGui::SameLine();
+        if (ImGui::Button("Home")) g.show_home = true, ImGui::SetWindowFocus("Home");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 18);
+        ImGui::AlignTextToFramePadding();
+        bool oodle = oodle_available() || (g.game && !(za ? g.set.recomp_za : g.set.recomp_pla).empty());
+        ImGui::TextColored(oodle ? ImVec4(.45f, .85f, .5f, 1) : ImVec4(1, .6f, .3f, 1), oodle ? "Oodle ready" : "no Oodle decoder");
+        ui_tip(oodle ? "Compressed game files are decoded by your own recomp (or Oodle library)"
+                     : "Set the recomp folder in Settings: most Z-A files can't be read without it");
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+void status_bar() {
+    ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 3));
+    if (ImGui::BeginViewportSideBar("##status", vp, ImGuiDir_Down, ImGui::GetTextLineHeight() + 8, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings)) {
+        if (g.game) {
+            ImGui::TextDisabled("%s  |  %zu files", game_title(g.game->kind()), g.game->files().size());
+            ImGui::SameLine();
+            std::string m = mod_name();
+            if (m.empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "|  no mod (read only)");
+            else ImGui::TextDisabled("|  mod: %s", m.c_str());
+            if (anything_unsaved()) ImGui::SameLine(), ImGui::TextColored(ImVec4(1, .8f, .35f, 1), "|  unsaved changes (Ctrl+S)");
+            if (textures().pending()) ImGui::SameLine(), ImGui::TextDisabled("|  textures loading: %zu", textures().pending());
+        } else ImGui::TextDisabled("No game open: pick one in the toolbar (folders in File > Settings)");
+        {
+            std::lock_guard<std::mutex> lk(g_log_lock);
+            if (!g.log.empty()) {
+                const std::string &l = g.log.back();
+                float w = ImGui::CalcTextSize(l.c_str()).x;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 20, ImGui::GetWindowWidth() - w - 20));
+                ImGui::TextDisabled("%s", l.c_str());
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+// the start page: what's set up, and where to begin
+void home_window() {
+    if (!g.show_home) return;
+    static int raise = 3;  // (to the front at start, over the editors' tabs)
+    if (raise > 0 && !g.lv.is_open() && !g.av.is_open()) raise--, ImGui::SetNextWindowFocus();
+    if (ImGui::Begin("Home", &g.show_home)) {
+        ImGui::PushFont(g.fonts.title);
+        ImGui::TextColored(ui_accent(), "Legends Studio");
+        ImGui::PopFont();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s  -  a mod editor for Pokemon Legends: Arceus and Z-A (the LZ&A recomps)", kVersion);
+        ImGui::Spacing();
+        ImGui::SeparatorText("Setup");
+        bool rz = !g.set.romfs_za.empty(), rp = !g.set.romfs_pla.empty();
+        ui_check(rz || rp, rz && rp ? "Both games' romfs folders are set" : rz ? "Z-A romfs set (Arceus not set)" : rp ? "Arceus romfs set (Z-A not set)" : "Set your extracted romfs folders");
+        ui_check(oodle_available() || !g.set.recomp_za.empty() || !g.set.recomp_pla.empty(), "Oodle: a recomp folder (or an Oodle library) to read compressed files");
+        ui_check(!g.set.mods_za.empty() || !g.set.mods_pla.empty(), "A mods folder (each recomp's mods/ folder)");
+        ui_check(g.game != nullptr, g.game ? (std::string("Open: ") + game_title(g.game->kind())).c_str() : "Open a game (the toolbar's buttons)");
+        ui_check(g.game && !g.game->mod().empty(), "A mod to save into (toolbar > Mod > New mod...)");
+        if (ImGui::Button("Settings...")) g.show_settings = true;
+        ImGui::SameLine();
+        if (ImGui::Button("New mod...") && g.game) g.show_new_mod = true;
+        ImGui::Spacing();
+        ImGui::SeparatorText("Start");
+        if (ImGui::BeginTable("start", 2, ImGuiTableFlags_SizingStretchSame)) {
+            auto card = [](const char *title, const char *text) {
+                ImGui::TableNextColumn();
+                ImGui::PushFont(g.fonts.title);
+                ImGui::TextUnformatted(title);
+                ImGui::PopFont();
+                ImGui::TextWrapped("%s", text);
+            };
+            card("Levels", "Toolbar > Open scene / area. Click objects, move them with the gizmo (W / E / R), and save. Z-A's "
+                           "field_0 scene is all of Lumiose; Arceus's ha_area00 is Jubilife Village.");
+            card("Characters", "Toolbar > Models, double-click one: its skinned mesh, bones and animations. Edit poses and "
+                               "keys, and the material colours (Materials panel).");
+            ImGui::TableNextRow();
+            card("Models", "Inspector > Export to glTF... opens in Blender with the rig and textures' names; Import model... "
+                           "puts your mesh in place of the game's.");
+            card("Textures", "Toolbar > Textures, or the Materials panel: every texture can be exported as PNG and replaced "
+                             "with your own (it goes into the mod and shows in the views at once).");
+            ImGui::TableNextRow();
+            card("Data", "Z-A's tables (.bin with a schema) open as a property grid in the Inspector: encounters, items, "
+                         "Pokemon, the player's movement...");
+            card("Playing a mod", "Pick the mod on the recomp's start screen. The game files are never changed: everything "
+                                  "goes into mods/<name>/romfs.");
+            ImGui::EndTable();
+        }
+        ImGui::Spacing();
+        bool sh = g.set.show_home;
+        if (ImGui::Checkbox("Show this page at start", &sh)) g.set.show_home = sh, g.set.save();
+    }
+    ImGui::End();
+}
+
 void log_panel() {
     ImGui::Begin("Log");
     {
         std::lock_guard<std::mutex> lk(g_log_lock);
-        for (const std::string &l : g.log) ImGui::TextWrapped("%s", l.c_str());
+        ImGui::PushFont(g.fonts.mono);
+        for (const std::string &l : g.log) {
+            bool bad = contains_ci(l, "could not") || contains_ci(l, "not saved") || contains_ci(l, "can't") || contains_ci(l, ": no ") ||
+                       contains_ci(l, "error") || contains_ci(l, "failed");
+            bool good = !bad && (contains_ci(l, "saved") || contains_ci(l, "exported") || contains_ci(l, "opened"));
+            if (bad) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .6f, .45f, 1));
+            else if (good) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.55f, .9f, .6f, 1));
+            ImGui::TextWrapped("%s", l.c_str());
+            if (bad || good) ImGui::PopStyleColor();
+        }
+        ImGui::PopFont();
     }
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
     ImGui::End();
@@ -709,14 +1048,14 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout4.ini";  // (4: with the level and animation editors' windows)
+    static std::string ini = Settings::dir() + "/layout6.ini";  // (6: Home, the editors' windows, Materials)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
-    ImGui::StyleColorsDark();
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
     ImGui_ImplOpenGL3_Init("#version 330");
 
     g.set.load();
+    g.show_home = g.set.show_home;
     if (!g.set.oodle_lib.empty()) {
         std::string err;
         if (oodle_load(g.set.oodle_lib, err)) logf("Oodle loaded from %s", g.set.oodle_lib.c_str());
@@ -745,6 +1084,19 @@ int main(int argc, char **argv) {
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) open_level(p);
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmdl") == 0) open_anim(p);
         }
+    for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
+        if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
+            int o = g.lv.find_object(argv[i + 1]);
+            if (o >= 0) g.lv.select(o), g.lv.frame_selection();
+            else logf("%s: no such object", argv[i + 1]);
+        }
+    for (int i = 1; i + 6 < argc; i++)  // --cam x y z yaw pitch distance: the level view's camera
+        if (!std::strcmp(argv[i], "--cam") && g.lv.is_open()) {
+            float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
+            g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
+        }
+    for (int i = 1; i < argc; i++)  // --materials: the Materials panel to the front
+        if (!std::strcmp(argv[i], "--materials")) g.av.focus_materials = 10;
     for (int i = 1; i + 1 < argc; i++)  // --bone <name>: select a bone in the animation editor
         if (!std::strcmp(argv[i], "--bone") && !g.av.select_bone(argv[i + 1])) logf("%s: no such bone", argv[i + 1]);
 
@@ -754,6 +1106,14 @@ int main(int argc, char **argv) {
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(win))) run = false;
         }
         apply_pending_folder();
+        if (g.fonts_dirty) {  // (the interface's size or theme changed)
+            float sc = g.set.ui_scale * SDL_GetWindowDisplayScale(win);
+            g.fonts = ui_fonts(sc);
+            ui_theme(g.set.theme, sc);
+            ImGui_ImplOpenGL3_DestroyFontsTexture();
+            ImGui_ImplOpenGL3_CreateFontsTexture();
+            g.fonts_dirty = false;
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
@@ -770,27 +1130,39 @@ int main(int argc, char **argv) {
             ImGuiID rcol = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.3f, nullptr, &center);
             ImGuiID rtop = ImGui::DockBuilderSplitNode(rcol, ImGuiDir_Up, 0.5f, nullptr, &right);
             ImGui::DockBuilderDockWindow("Files", left);
+            ImGui::DockBuilderDockWindow("Home", center);
             ImGui::DockBuilderDockWindow("Level", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
+            ImGui::DockBuilderDockWindow("Materials", right);
             ImGui::DockBuilderDockWindow("Objects", rtop);
             ImGui::DockBuilderDockWindow("Inspector", rtop);
             ImGui::DockBuilderDockWindow("Properties", right);
             ImGui::DockBuilderDockWindow("Log", bottom);
             ImGui::DockBuilderFinish(dock);
         }
-        ImGui::DockSpaceOverViewport(dock, ImGui::GetMainViewport());
         menu_bar(win);
+        toolbar();
+        status_bar();
+        ImGui::DockSpaceOverViewport(dock, ImGui::GetMainViewport());
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) save_all();
         files_panel();
         inspector_panel();
         if (g.game && !g.busy) {
             g.lv.window(*g.game);
             g.lv.objects_window();
             g.lv.properties_window(*g.game);
-            if (g.av.is_open()) g.av.windows(*g.game);
+            if (!g.lv.want_model.empty()) open_anim(g.lv.want_model), g.lv.want_model.clear();
+            if (g.av.is_open()) {
+                g.av.windows(*g.game);
+                g.av.textures_window();
+                if (!g.av.want_export.empty()) ask_texture_export(g.av.want_export), g.av.want_export.clear();
+                if (!g.av.want_replace.empty()) ask_texture_replace(g.av.want_replace), g.av.want_replace.clear();
+            }
         }
         open_scene_window();
+        home_window();
         log_panel();
         settings_window(win);
         new_mod_window();

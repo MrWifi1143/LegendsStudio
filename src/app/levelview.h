@@ -8,6 +8,7 @@
 
 #include "../formats/level.h"
 #include "../formats/model.h"
+#include "texcache.h"
 
 namespace ls {
 
@@ -16,19 +17,29 @@ public:
     ~LevelView();
     bool open(Game &g, const std::string &scene, std::string &err);  // (loads the level; models upload over the next frames)
     bool is_open() const { return level_ != nullptr; }
+    bool dirty() const {
+        if (level_) for (const LevelFile &f : level_->files) if (f.dirty) return true;
+        return false;
+    }
     Level *level() { return level_.get(); }
     int selected() const { return sel_; }
     void select(int obj);
     void frame_selection();
+    void set_camera(const float target[3], float yaw, float pitch, float dist) {
+        for (int c = 0; c < 3; c++) target_[c] = target[c];
+        yaw_ = yaw, pitch_ = pitch, dist_ = dist;
+    }
+    int find_object(const std::string &part) const;
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();
     void properties_window(Game &g);
     std::string status;
+    std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
     bool focus = false;  // (bring the Level window to the front next frame)
 
 private:
-    struct GpuPart { int first, count; float color[3]; };
+    struct GpuPart { int first, count; DrawMaterial mat; };
     struct GpuModel { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; std::vector<GpuPart> parts; float lo[3], hi[3]; bool tried = false, ok = false; };
     void ensure_gl();
     void ensure_target(int w, int h);
@@ -40,9 +51,10 @@ private:
     std::unique_ptr<Level> level_;
     std::vector<GpuModel> gpu_;
     int sel_ = -1;
-    unsigned prog_ = 0, fbo_ = 0, tex_ = 0, depth_ = 0;
+    MatShader shader_;
+    unsigned fbo_ = 0, tex_ = 0, depth_ = 0;
     int tw_ = 0, th_ = 0;
-    int u_mvp_ = -1, u_model_ = -1, u_color_ = -1;
+    bool textured_ = true;  // the game's textures (else a colour per material)
     float target_[3] = {0, 0, 0}, yaw_ = 0.7f, pitch_ = 0.5f, dist_ = 60;
     int op_ = 0;            // 0 move, 1 rotate, 2 scale
     bool local_ = false;    // gizmo in the object's own axes

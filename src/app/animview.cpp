@@ -11,55 +11,24 @@
 
 namespace ls {
 
-static const char *kVs = R"(#version 330 core
-in vec3 a_pos;
-in vec3 a_nrm;
-in vec3 a_col;
-uniform mat4 u_mvp;
-out vec3 v_n;
-out vec3 v_c;
-void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_n = a_nrm; v_c = a_col; }
-)";
-static const char *kFs = R"(#version 330 core
-in vec3 v_n;
-in vec3 v_c;
-uniform float u_unlit;
-out vec4 o;
-void main() {
-    vec3 n = length(v_n) > 0.0 ? normalize(v_n) : vec3(0.0, 1.0, 0.0);
-    float d = abs(dot(n, normalize(vec3(0.4, 0.9, 0.5))));
-    o = vec4(mix(v_c * (0.35 + 0.65 * d), v_c, u_unlit), 1.0);
-}
-)";
-
-static unsigned compile(unsigned kind, const char *src) {
-    unsigned s = ls_glCreateShader(kind);
-    ls_glShaderSource(s, 1, &src, nullptr);
-    ls_glCompileShader(s);
-    return s;
-}
-
 void AnimView::ensure_gl() {
-    if (prog_) return;
-    prog_ = ls_glCreateProgram();
-    ls_glAttachShader(prog_, compile(GL_VERTEX_SHADER, kVs));
-    ls_glAttachShader(prog_, compile(GL_FRAGMENT_SHADER, kFs));
-    ls_glBindAttribLocation(prog_, 0, "a_pos");
-    ls_glBindAttribLocation(prog_, 1, "a_nrm");
-    ls_glBindAttribLocation(prog_, 2, "a_col");
-    ls_glLinkProgram(prog_);
-    u_mvp_ = ls_glGetUniformLocation(prog_, "u_mvp");
-    u_unlit_ = ls_glGetUniformLocation(prog_, "u_unlit");
+    if (vao_) return;
+    shader_.ensure();
     ls_glGenVertexArrays(1, &vao_);
     ls_glGenBuffers(1, &vbo_);
+    ls_glGenBuffers(1, &uv_vbo_);
     ls_glGenBuffers(1, &ibo_);
     ls_glBindVertexArray(vao_);
     ls_glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     ls_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
+    const int loc[3] = {0, 1, 3};  // position, normal, colour (the uvs in their own buffer, attribute 2)
     for (int a = 0; a < 3; a++) {
-        ls_glEnableVertexAttribArray(a);
-        ls_glVertexAttribPointer(a, 3, GL_FLOAT, GL_FALSE, 36, (void *)(intptr_t)(a * 12));
+        ls_glEnableVertexAttribArray(loc[a]);
+        ls_glVertexAttribPointer(loc[a], 3, GL_FLOAT, GL_FALSE, 36, (void *)(intptr_t)(a * 12));
     }
+    ls_glBindBuffer(GL_ARRAY_BUFFER, uv_vbo_);
+    ls_glEnableVertexAttribArray(2);
+    ls_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8, nullptr);
     ls_glBindVertexArray(0);
 }
 
@@ -85,6 +54,7 @@ static bool read_path(Game &g, const std::string &p, Bytes &out, std::string &er
 }
 
 bool AnimView::open(Game &g, const std::string &path, std::string &err) {
+    game_ = &g;
     Model m;
     if (!load_model(g, path, m, err)) return false;
     Bytes sb;
@@ -92,6 +62,16 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
     if (!m.skeleton.empty() && (!read_path(g, m.skeleton, sb, err) || !sk.parse(sb, err))) return false;
     model_ = std::move(m);
     skel_ = std::move(sk);
+    materials_.clear();
+    mat_files_.clear(), mat_dirty_.clear();
+    load_materials(g, path, materials_, err);
+    err.clear();
+    part_mats_.clear();
+    for (const MeshPart &p : model_.parts) {
+        auto it = materials_.find(p.material);
+        part_mats_.push_back(draw_material(it == materials_.end() ? nullptr : &it->second, p.material));
+    }
+    uv_dirty_ = true;
     skel_path_ = model_.skeleton;
     model_path_ = path;
     skel_dirty_ = false;
@@ -278,21 +258,35 @@ void AnimView::draw(int w, int h) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     float mvp[16];
     view_proj(yaw_, pitch_, dist_, target_, w, h, mvp);
-    ls_glUseProgram(prog_);
-    ls_glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, mvp);
+    shader_.use(mvp, nullptr);
     ls_glBindVertexArray(vao_);
+    if (uv_dirty_) {  // (the uvs don't move: once per model)
+        std::vector<float> uv = model_.uv;
+        uv.resize(nv * 2, 0.0f);
+        ls_glBindBuffer(GL_ARRAY_BUFFER, uv_vbo_);
+        ls_glBufferData(GL_ARRAY_BUFFER, (long)(uv.size() * 4), uv.data(), GL_STATIC_DRAW);
+        uv_dirty_ = false;
+    }
     ls_glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     if (show_mesh_) {
         glEnable(GL_DEPTH_TEST);
-        ls_glUniform4f(u_unlit_, 0, 0, 0, 0);
         ls_glBufferData(GL_ARRAY_BUFFER, (long)(v.size() * 4), v.data(), GL_STREAM_DRAW);
         ls_glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
         ls_glBufferData(GL_ELEMENT_ARRAY_BUFFER, (long)(model_.idx.size() * 4), model_.idx.data(), GL_STREAM_DRAW);
-        glDrawElements(GL_TRIANGLES, (int)model_.idx.size(), GL_UNSIGNED_INT, nullptr);
+        if ((show_weights_ && sel_joint >= 0) || model_.parts.empty()) {
+            shader_.set_vertex_colors();
+            glDrawElements(GL_TRIANGLES, (int)model_.idx.size(), GL_UNSIGNED_INT, nullptr);
+        } else
+            for (size_t k = 0; k < model_.parts.size(); k++) {
+                const MeshPart &p = model_.parts[k];
+                if (part_mats_[k].helper) continue;
+                shader_.set_material(part_mats_[k], textured_);
+                glDrawElements(GL_TRIANGLES, (int)p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
+            }
     }
     if (!lines.empty()) {  // (over the mesh)
         glDisable(GL_DEPTH_TEST);
-        ls_glUniform4f(u_unlit_, 1, 0, 0, 0);
+        shader_.set_vertex_colors(false);
         ls_glBufferData(GL_ARRAY_BUFFER, (long)(lines.size() * 4), lines.data(), GL_STREAM_DRAW);
         glLineWidth(2);
         glDrawArrays(GL_LINES, 0, (int)(lines.size() / 9));
@@ -344,6 +338,7 @@ void AnimView::windows(Game &g) {
         return;
     }
     ensure_gl();
+    textures().pump(g, 8);
     Animation *a = anim_ >= 0 ? anims_[anim_].a.get() : nullptr;
     // animation picker + transport
     ImGui::SetNextItemWidth(320);
@@ -367,6 +362,8 @@ void AnimView::windows(Game &g) {
     ImGui::Checkbox("Bones", &show_bones_);
     ImGui::SameLine();
     ImGui::Checkbox("Weights", &show_weights_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Textures", &textured_);
     a = anim_ >= 0 ? anims_[anim_].a.get() : nullptr;
     if (a && a->frames > 1) {
         if (playing_) {
@@ -469,6 +466,66 @@ void AnimView::windows(Game &g) {
     ImGui::End();
 }
 
+// thumbnails of a material's textures, its colours editable (written into the .trmtr on save)
+void AnimView::textures_window() {
+    if (focus_materials > 0 && --focus_materials == 0) ImGui::SetNextWindowFocus();  // (after the editor's own windows came up)
+    ImGui::Begin("Materials");
+    if (!is_open()) { ImGui::TextDisabled("Open a model in the animation editor."); ImGui::End(); return; }
+    std::map<std::string, bool> shown;
+    for (size_t k = 0; k < model_.parts.size(); k++) {
+        const std::string &mn = model_.parts[k].material;
+        if (shown[mn]) continue;
+        shown[mn] = true;
+        auto it = materials_.find(mn);
+        if (!ImGui::CollapsingHeader((mn + (it == materials_.end() ? "  (no material found)" : "  (" + it->second.shader + ")")).c_str(),
+                                     k == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0))
+            continue;
+        if (it == materials_.end()) continue;
+        Material &m = it->second;
+        ImGui::PushID(mn.c_str());
+        for (auto &[slot, path] : m.textures) {
+            unsigned id = textures().get(path);
+            const TexCache::Entry *e = textures().entry(path);
+            if (id) ImGui::Image((ImTextureID)(intptr_t)id, ImVec2(56, 56));
+            else ImGui::Dummy(ImVec2(56, 56));
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            ImGui::Text("%s", slot.c_str());
+            ImGui::TextDisabled("%s", path.substr(path.rfind('/') + 1).c_str());
+            if (e && e->done && e->id) ImGui::TextDisabled("%ux%u %s, %u mips", e->w, e->h, e->format.c_str(), e->mips);
+            else if (e && !e->err.empty()) ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", e->err.c_str());
+            ImGui::PushID(slot.c_str());
+            if (ImGui::SmallButton("Export PNG...")) want_export = path;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Replace with PNG...")) want_replace = path;
+            ImGui::PopID();
+            ImGui::EndGroup();
+        }
+        bool changed = false;
+        for (auto &[key, at] : m.vec4_at) {
+            bool color = key.find("Color") != std::string::npos;
+            if (!color) continue;
+            std::array<float, 4> &v = m.vec4s[key];
+            if (ImGui::ColorEdit4(key.c_str(), v.data(), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR)) {
+                Bytes &f = mat_files_[m.file];
+                if (f.empty()) {  // (the file as it is, read once)
+                    int fi = game_ ? game_->find(fnv1a64(m.file)) : -1;
+                    std::string err;
+                    if (fi >= 0) game_->read(game_->files()[fi], f, err);
+                }
+                if ((size_t)at + 16 <= f.size()) std::memcpy(&f[at], v.data(), 16), mat_dirty_[m.file] = true, changed = true;
+            }
+        }
+        if (changed)
+            for (size_t q = 0; q < model_.parts.size(); q++)
+                if (model_.parts[q].material == mn) part_mats_[q] = draw_material(&m, mn);
+        ImGui::PopID();
+    }
+    ImGui::End();
+}
+
+void AnimView::forget_texture(const std::string &path) { textures().forget(path); }
+
 bool AnimView::save(Game &g, std::string &err) {
     int saved = 0;
     auto put = [&](int fi, const Bytes &data) {
@@ -485,6 +542,15 @@ bool AnimView::save(Game &g, std::string &err) {
     }
     for (Anim &a : anims_)
         if (a.a && a.dirty) { if (!put(a.file, a.a->file)) return false; a.dirty = false; }
+    for (auto &[path, d] : mat_dirty_)
+        if (d) {
+            int fi = g.find(fnv1a64(path));
+            if (fi < 0) { err = "no file " + path; return false; }
+            g.names().add(path);
+            g.refresh_names();
+            if (!put(fi, mat_files_[path])) return false;
+            d = false;
+        }
     status = std::to_string(saved) + " file(s) saved into the mod";
     return true;
 }
