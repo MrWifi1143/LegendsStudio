@@ -22,7 +22,7 @@ bool Game::open(const std::string &romfs, std::string &err) {
         if (!trinity_.open(romfs, err)) return false;
         kind_ = GameKind::ZA;
         files_.reserve(trinity_.files().size());
-        for (const TrinityEntryInfo &e : trinity_.files()) files_.push_back(FileRef{e.hash, "", -1, 0, false});
+        for (const TrinityEntryInfo &e : trinity_.files()) files_.push_back(FileRef{e.hash, "", -1, 0, e.pack, false});
         refresh_names();
         return true;
     }
@@ -38,14 +38,14 @@ bool Game::open_pla(std::string &err) {
         if (!it->is_regular_file(ec)) continue;
         std::string rel = fs::relative(it->path(), romfs_, ec).generic_string();
         names_.add(rel);
-        files_.push_back(FileRef{fnv1a64(rel), rel, -1, 0, false});
+        files_.push_back(FileRef{fnv1a64(rel), rel, -1, 0, 0, false});
         if (it->path().extension() == ".gfpak") {
             auto c = std::make_unique<Container>();
             c->path = rel;
             std::string e2;
             if (!c->pak.open(it->path().string(), e2)) continue;  // (listed as a file anyway)
             int ci = (int)containers_.size();
-            for (uint32_t i = 0; i < c->pak.entries().size(); i++) files_.push_back(FileRef{c->pak.entries()[i].path_hash, "", ci, i, false});
+            for (uint32_t i = 0; i < c->pak.entries().size(); i++) files_.push_back(FileRef{c->pak.entries()[i].path_hash, "", ci, i, 0, false});
             containers_.push_back(std::move(c));
         }
     }
@@ -57,7 +57,8 @@ bool Game::open_pla(std::string &err) {
 void Game::refresh_names() {
     if (hashes_.size() != files_.size()) {
         hashes_.clear();
-        for (const FileRef &f : files_) hashes_.insert(f.hash);
+        index_.clear();
+        for (size_t i = 0; i < files_.size(); i++) hashes_.insert(files_[i].hash), index_.emplace(files_[i].hash, (int)i);
     }
     for (FileRef &f : files_)
         if (f.path.empty())
@@ -72,6 +73,16 @@ void Game::set_mod(const std::string &mod_romfs) {
     mod_ = mod_romfs;
     for (FileRef &f : files_) f.modded = false;
     refresh_names();
+}
+
+std::vector<int> Game::read_order() const {
+    std::vector<int> o(files_.size());
+    for (size_t i = 0; i < o.size(); i++) o[i] = (int)i;
+    std::stable_sort(o.begin(), o.end(), [&](int a, int b) {
+        const FileRef &x = files_[a], &y = files_[b];
+        return x.container != y.container ? x.container < y.container : x.pack < y.pack;
+    });
+    return o;
 }
 
 std::string Game::display_name(const FileRef &f) const {
@@ -93,6 +104,23 @@ bool Game::write_mod(const FileRef &f, const Bytes &data, std::string &err) {
     if (f.path.empty()) { err = "this file has no known name yet: a mod file needs its path"; return false; }
     if (f.container >= 0) { err = "files inside a .gfpak are saved by writing the whole pack (not yet)"; return false; }
     if (!write_file(mod_ + "/" + f.path, data.data(), data.size())) { err = "can't write into " + mod_; return false; }
+    if (kind_ == GameKind::ZA) return update_mod_trpfd(err);
+    return true;
+}
+
+bool Game::update_mod_trpfd(std::string &err) {
+    std::unordered_set<uint64_t> in_mod;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(mod_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
+        if (rel != "arc/data.trpfd" && trinity_.has(fnv1a64(rel))) in_mod.insert(fnv1a64(rel));
+    }
+    std::string fd = mod_ + "/arc/data.trpfd";
+    if (in_mod.empty()) { fs::remove(fd, ec); return true; }
+    Bytes out;
+    if (!trinity_.trpfd_without(in_mod, out, err)) return false;
+    if (!write_file(fd, out.data(), out.size())) { err = "can't write " + fd; return false; }
     return true;
 }
 

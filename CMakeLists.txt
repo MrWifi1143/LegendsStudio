@@ -12,8 +12,8 @@ find_package(ZLIB REQUIRED)
 find_package(SDL3 REQUIRED CONFIG)
 
 add_library(lscore STATIC
-  src/core/bytes.cpp src/fb/flatbuf.cpp
-  src/vfs/codec.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp)
+  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp
+  src/vfs/codec.cpp src/vfs/nso.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp)
 target_include_directories(lscore PUBLIC src ${LZ4_INCLUDE_DIRS})
 target_link_libraries(lscore PUBLIC ${LZ4_LINK_LIBRARIES} ZLIB::ZLIB SDL3::SDL3 ${CMAKE_DL_LIBS})
 target_compile_options(lscore PRIVATE -Wall -Wextra)

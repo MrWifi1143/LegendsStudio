@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../core/bytes.h"
@@ -29,7 +30,12 @@ public:
     // what a file's entry says without decompressing it
     bool stat(uint64_t hash, uint64_t &size, Codec &codec, std::string &err);
 
+    // romfs/arc/data.trpfd without the given files: the game then loads them as loose files (romfs/<path>), the way
+    // Trinity mods work. Built from the game's own trpfd; elements are removed in place (offsets re-based).
+    bool trpfd_without(const std::unordered_set<uint64_t> &remove, Bytes &out, std::string &err) const;
+
 private:
+    std::string romfs_;
     struct Pack {
         uint64_t offset = 0, size = 0;
         Bytes data;  // (loaded on first use; the most recent few are kept)

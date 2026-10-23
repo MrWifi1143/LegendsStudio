@@ -5,6 +5,7 @@
 //   PLA:  loose files under romfs/bin/..., and the files inside each .gfpak (names by hash, as for Z-A)
 #pragma once
 #include <memory>
+#include <unordered_map>
 #include <unordered_set>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@ struct FileRef {
     std::string path;      // known name, or "" (shown by hash)
     int container = -1;    // PLA: index of the .gfpak holding it (-1: a loose file / the Trinity FS)
     uint32_t index = 0;    // its entry in that container
+    uint32_t pack = 0;     // Z-A: the TRPAK holding it (reading files pack by pack keeps each pack loaded once)
     bool modded = false;   // the active mod has a copy
 };
 
@@ -35,11 +37,18 @@ public:
     Names &names() { return names_; }
     const std::vector<FileRef> &files() const { return files_; }
     bool has_hash(uint64_t h) const { return hashes_.count(h) != 0; }
+    int find(uint64_t h) const {  // files() index, -1 when absent
+        auto it = index_.find(h);
+        return it == index_.end() ? -1 : it->second;
+    }
+    std::vector<int> read_order() const;  // files() indices grouped by pack / container (bulk reads)
 
     void set_mod(const std::string &mod_romfs);  // "" none
     const std::string &mod() const { return mod_; }
     bool read(const FileRef &f, Bytes &out, std::string &err);
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);  // (needs a path and an active mod)
+    // Z-A: the mod's arc/data.trpfd, so the game loads the mod's files loose (redone after every save)
+    bool update_mod_trpfd(std::string &err);
     std::string display_name(const FileRef &f) const;
     void refresh_names();  // after Names learnt more
 
@@ -52,6 +61,7 @@ private:
     std::vector<std::unique_ptr<Container>> containers_;
     std::vector<FileRef> files_;
     std::unordered_set<uint64_t> hashes_;
+    std::unordered_map<uint64_t, int> index_;  // (the first file with that hash)
     Names names_;
 };
 

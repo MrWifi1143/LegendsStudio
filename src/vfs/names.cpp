@@ -27,11 +27,43 @@ size_t Names::discover(const uint8_t *d, size_t n, const std::function<bool(uint
             if (dot != std::string::npos && slash != std::string::npos && dot > slash) {
                 uint64_t h = fnv1a64(s);
                 if (!map_.count(h) && known(h)) map_.emplace(h, s), found++;
+            } else if (slash != std::string::npos && s.back() != '/') {  // (the game's code names tables without their extension)
+                for (const char *e : {".bin", ".bfbs", ".trscn", ".trsot", ".trmdl", ".trpfs", ".blua", ".dat"}) {
+                    std::string c = s + e;
+                    uint64_t h = fnv1a64(c);
+                    if (!map_.count(h) && known(h)) map_.emplace(h, c), found++;
+                }
             }
         }
         i = j;
     }
     return found;
+}
+
+size_t Names::expand(const std::function<bool(uint64_t)> &known) {
+    static const char *const exts[] = {"bin", "bfbs", "trmdl", "trmsh", "trmbf", "trmtr", "trmmt", "trskl", "tranm", "trpokecfg",
+                                       "bntx", "trscn", "trsot", "trsog", "trins", "trtrr", "tracn", "tracs", "tracr", "tracp",
+                                       "trcma", "trabt", "trabb", "trlgt", "trsha", "trtch", "trefc", "trpmcatalog", "dat", "tbl",
+                                       "json", "txt", "blua", "lua", "ptcl", "bfres", "trpak"};
+    size_t total = 0;
+    for (size_t added = 1; added;) {
+        added = 0;
+        std::vector<std::string> paths;
+        paths.reserve(map_.size());
+        for (const auto &kv : map_) paths.push_back(kv.second);
+        for (const std::string &p : paths) {
+            size_t dot = p.rfind('.'), slash = p.rfind('/');
+            if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) continue;
+            std::string stem = p.substr(0, dot + 1);
+            for (const char *e : exts) {
+                std::string c = stem + e;
+                uint64_t h = fnv1a64(c);
+                if (!map_.count(h) && known(h)) map_.emplace(h, c), added++;
+            }
+        }
+        total += added;
+    }
+    return total;
 }
 
 size_t Names::load_list(const std::string &file) {

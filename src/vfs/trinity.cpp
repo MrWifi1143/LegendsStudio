@@ -12,6 +12,7 @@ bool TrinityFs::open(const std::string &romfs, std::string &err) {
     Bytes fd;
     if (!read_file(romfs + "/arc/data.trpfd", fd)) { err = "no arc/data.trpfd under " + romfs; return false; }
     trpfs_ = romfs + "/arc/data.trpfs";
+    romfs_ = romfs;
     fb::Table root = fb::Table::root(fb::Buf{fd.data(), fd.size()});
     fb::Vec hashes = root.vec(0), names = root.vec(1), infos = root.vec(2);
     if (!root.ok || !hashes || !names || !infos || infos.count != hashes.count) { err = "data.trpfd: unexpected layout"; return false; }
@@ -111,6 +112,40 @@ bool TrinityFs::read(uint64_t hash, Bytes &out, std::string &err, Codec *codec_o
     if (size > (2ull << 30)) { err = "implausible size"; return false; }
     out.resize(size);
     return decompress(c, d, n, out.data(), size, err);
+}
+
+}  // namespace ls
+
+namespace ls {
+
+bool TrinityFs::trpfd_without(const std::unordered_set<uint64_t> &remove, Bytes &out, std::string &err) const {
+    if (!read_file(romfs_ + "/arc/data.trpfd", out)) { err = "can't read the game's data.trpfd"; return false; }
+    fb::Buf b{out.data(), out.size()};
+    fb::Table root = fb::Table::root(b);
+    fb::Vec hashes = root.vec(0), infos = root.vec(2);
+    if (!root.ok || !hashes || !infos || hashes.count != infos.count || (uint64_t)hashes.pos + 8ull * hashes.count > out.size() ||
+        (uint64_t)infos.pos + 4ull * infos.count > out.size()) {
+        err = "data.trpfd: unexpected layout";
+        return false;
+    }
+    uint8_t *p = out.data();
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < hashes.count; i++) {
+        uint64_t h;
+        std::memcpy(&h, p + hashes.pos + 8ull * i, 8);
+        if (remove.count(h)) continue;
+        if (k != i) {
+            std::memcpy(p + hashes.pos + 8ull * k, &h, 8);
+            uint32_t rel;  // (a vector of tables holds offsets from each slot: moved down, they grow by the distance)
+            std::memcpy(&rel, p + infos.pos + 4ull * i, 4);
+            rel += 4 * (i - k);
+            std::memcpy(p + infos.pos + 4ull * k, &rel, 4);
+        }
+        k++;
+    }
+    std::memcpy(p + hashes.pos - 4, &k, 4);  // the counts
+    std::memcpy(p + infos.pos - 4, &k, 4);
+    return true;
 }
 
 }  // namespace ls

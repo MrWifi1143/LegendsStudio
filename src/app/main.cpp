@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdarg>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,8 @@
 #include <vector>
 
 #include "../fb/inspect.h"
+#include "../fb/reflection.h"
+#include "../vfs/nso.h"
 #include "../vfs/game.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // (DockBuilder: the first start's layout)
@@ -40,9 +43,16 @@ struct App {
     std::string sel_err;
     fb::Node sel_tree;
     bool sel_is_fb = false;
+    // the table view: the file decoded with its .bfbs schema (Z-A: <table>.bin beside <table>.bfbs); edits go to sel_edit
+    bool sel_has_schema = false;
+    fb::Schema sel_schema;
+    fb::Value sel_value;
+    Bytes sel_edit;
+    bool sel_dirty = false;
+    std::string schema_note;
     std::vector<std::string> mods;
     std::string pending_folder;  // (folder dialog results, from SDL's callback thread)
-    int pending_kind = 0;        // 1 Z-A romfs, 2 Arceus romfs, 3 mods folder, 4 the Z-A recomp's folder
+    int pending_kind = 0;        // 1 Z-A romfs, 2 Arceus romfs, 3 / 6 Z-A / Arceus mods folder, 4 / 5 Z-A / Arceus recomp folder
     SDL_Mutex *pending_lock = nullptr;
     bool show_settings = false, show_new_mod = false;
     char new_mod[128] = "";
@@ -63,13 +73,15 @@ void logf(const char *fmt, ...) {
     SDL_Log("%s", b);
 }
 
+std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
+
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
 void scan_mods() {
     g.mods.clear();
     std::error_code ec;
-    if (g.set.mods_dir.empty() || !fs::is_directory(g.set.mods_dir, ec)) return;
-    for (auto &e : fs::directory_iterator(g.set.mods_dir, ec))
+    if (mods_dir().empty() || !fs::is_directory(mods_dir(), ec)) return;
+    for (auto &e : fs::directory_iterator(mods_dir(), ec))
         if (e.is_directory(ec) && fs::is_directory(e.path() / "romfs", ec)) g.mods.push_back(e.path().filename().string());
     std::sort(g.mods.begin(), g.mods.end());
 }
@@ -79,6 +91,12 @@ void open_game(GameKind k) {
     if (root.empty()) { logf("Set the %s RomFS folder first (File > Settings)", game_title(k)); g.show_settings = true; return; }
     auto ng = std::make_unique<Game>();
     std::string err;
+    const std::string &rc = k == GameKind::ZA ? g.set.recomp_za : g.set.recomp_pla;
+    if (!rc.empty()) {  // (Oodle: this game's recomp decodes with its code)
+        if (oodle_server_start(rc, err)) logf("%s recomp's Oodle decoder running (%s)", k == GameKind::ZA ? "Z-A" : "Arceus", rc.c_str());
+        else logf("%s", err.c_str());
+        err.clear();
+    }
     if (!ng->open(root, err)) { logf("Could not open %s: %s", root.c_str(), err.c_str()); return; }
     size_t learnt = ng->names().load_list(names_file(ng->kind()));
     ng->refresh_names();
@@ -86,6 +104,7 @@ void open_game(GameKind k) {
     for (const FileRef &f : ng->files()) named += !f.path.empty();
     logf("Opened %s: %zu files, %zu named (%zu names remembered)", game_title(ng->kind()), ng->files().size(), named, learnt);
     g.game = std::move(ng);
+    scan_mods();
     g.set.last_game = k == GameKind::ZA ? "za" : "pla";
     g.set.save();
     g.selected = -1;
@@ -98,9 +117,31 @@ void select_file(int i) {
     g.sel_err.clear();
     g.sel_tree = fb::Node{};
     g.sel_is_fb = false;
+    g.sel_has_schema = false;
+    g.sel_schema = fb::Schema{};
+    g.sel_value = fb::Value{};
+    g.sel_edit.clear();
+    g.sel_dirty = false;
+    g.schema_note.clear();
     if (!g.game || i < 0) return;
     const FileRef &f = g.game->files()[i];
     if (!g.game->read(f, g.sel_data, g.sel_err)) return;
+    if (f.path.size() > 4 && f.path.compare(f.path.size() - 4, 4, ".bin") == 0) {  // its schema, when the game has one
+        std::string sp = f.path.substr(0, f.path.size() - 4) + ".bfbs";
+        int si = g.game->find(fnv1a64(sp));
+        if (si >= 0) {
+            const FileRef &x = g.game->files()[si];
+            {
+                Bytes sb;
+                std::string e;
+                if (g.game->read(x, sb, e) && g.sel_schema.parse(sb.data(), sb.size(), e)) {
+                    g.sel_edit = g.sel_data;
+                    g.sel_value = fb::decode(g.sel_schema, g.sel_edit.data(), g.sel_edit.size());
+                    g.sel_has_schema = true;
+                } else g.schema_note = sp + ": " + e;
+            }
+        }
+    }
     g.sel_tree = fb::inspect(g.sel_data.data(), g.sel_data.size());
     g.sel_is_fb = g.sel_tree.label == "root" && g.sel_tree.value.rfind("table", 0) == 0;
     // the file may name others: learn them
@@ -118,13 +159,22 @@ void discover_all() {
     if (!g.game) return;
     Game *gm = g.game.get();
     size_t found = 0, read = 0, failed = 0;
-    for (const FileRef &f : gm->files()) {
+    for (int i : gm->read_order()) {
+        const FileRef &f = gm->files()[i];
         Bytes b;
         std::string err;
         if (!gm->read(f, b, err)) { failed++; continue; }
         read++;
         found += gm->names().discover(b.data(), b.size(), [&](uint64_t h) { return gm->has_hash(h); });
     }
+    {   // the game's code names tables (without their extension): exefs/main beside romfs/
+        Bytes img;
+        std::string err;
+        if (nso_image(gm->romfs() + "/../exefs/main", img, err))
+            found += gm->names().discover(img.data(), img.size(), [&](uint64_t h) { return gm->has_hash(h); });
+        else logf("(the game's code: %s)", err.c_str());
+    }
+    found += gm->names().expand([&](uint64_t h) { return gm->has_hash(h); });
     gm->refresh_names();
     gm->names().save(names_file(gm->kind()));
     g.shown_dirty = true;
@@ -150,13 +200,10 @@ void apply_pending_folder() {
     if (!k) return;
     if (k == 1) g.set.romfs_za = f;
     else if (k == 2) g.set.romfs_pla = f;
-    else if (k == 3) g.set.mods_dir = f, scan_mods();
-    else if (k == 4) {
-        g.set.recomp_za = f;
-        std::string err;
-        if (oodle_server_start(f, err)) logf("Z-A recomp's Oodle decoder running (%s)", f.c_str());
-        else logf("%s", err.c_str());
-    }
+    else if (k == 3) g.set.mods_za = f, scan_mods();
+    else if (k == 6) g.set.mods_pla = f, scan_mods();
+    else if (k == 4) g.set.recomp_za = f;
+    else if (k == 5) g.set.recomp_pla = f;
     g.set.save();
 }
 
@@ -170,7 +217,7 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::BeginMenu("Open mod", g.game != nullptr && !g.mods.empty())) {
             for (const std::string &m : g.mods)
                 if (ImGui::MenuItem(m.c_str())) {
-                    g.game->set_mod(g.set.mods_dir + "/" + m + "/romfs");
+                    g.game->set_mod(mods_dir() + "/" + m + "/romfs");
                     g.shown_dirty = true;
                     logf("Mod %s open", m.c_str());
                 }
@@ -210,12 +257,14 @@ void settings_window(SDL_Window *win) {
         };
         row("Z-A romfs", g.set.romfs_za, 1);
         row("Arceus romfs", g.set.romfs_pla, 2);
-        row("Mods folder", g.set.mods_dir, 3);
+        row("Z-A mods folder", g.set.mods_za, 3);
+        row("Arceus mods folder", g.set.mods_pla, 6);
         ImGui::Separator();
         ImGui::TextWrapped("Oodle: most Z-A files are Oodle-compressed, and Oodle can't be shipped with the editor. Point it at "
-                           "your Z-A recomp's folder (the one with extracted/ and build/): the recomp decodes them with your "
-                           "own copy of the game. Or give it an Oodle library of your own.");
+                           "your recomps' folders (the ones with extracted/ and build/): the recomp decodes them with your "
+                           "own copy of the game when that game is open. Or give it an Oodle library of your own.");
         row("Z-A recomp folder", g.set.recomp_za, 4);
+        row("Arceus recomp folder", g.set.recomp_pla, 5);
         static char lib[512];
         if (!lib[0] && !g.set.oodle_lib.empty()) std::snprintf(lib, sizeof lib, "%s", g.set.oodle_lib.c_str());
         ImGui::InputText("Oodle library", lib, sizeof lib);
@@ -233,10 +282,10 @@ void settings_window(SDL_Window *win) {
 void new_mod_window() {
     if (!g.show_new_mod) return;
     if (ImGui::Begin("New mod", &g.show_new_mod, ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (g.set.mods_dir.empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "Set the mods folder first (File > Settings).");
+        if (mods_dir().empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "Set the mods folder first (File > Settings).");
         ImGui::InputText("Name", g.new_mod, sizeof g.new_mod);
-        if (ImGui::Button("Create") && g.new_mod[0] && !g.set.mods_dir.empty()) {
-            std::string d = g.set.mods_dir + "/" + g.new_mod + "/romfs";
+        if (ImGui::Button("Create") && g.new_mod[0] && !mods_dir().empty()) {
+            std::string d = mods_dir() + "/" + g.new_mod + "/romfs";
             std::error_code ec;
             fs::create_directories(d, ec);
             if (ec) logf("Could not make %s", d.c_str());
@@ -301,6 +350,35 @@ void tree(const fb::Node &n) {
     }
 }
 
+// the schema view: a property grid; scalars the file holds are editable (Enter applies), the rest is shown
+void value_rows(const fb::Value &v, int depth) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    bool open = false;
+    ImGui::PushID(&v);
+    if (!v.kids.empty()) open = ImGui::TreeNodeEx("##n", depth < 1 ? ImGuiTreeNodeFlags_DefaultOpen : 0, "%s", v.name.c_str());
+    else ImGui::TreeNodeEx("##n", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen, "%s", v.name.c_str());
+    ImGui::TableSetColumnIndex(1);
+    ImGui::TextDisabled("%s", v.type.c_str());
+    ImGui::TableSetColumnIndex(2);
+    if (v.pos >= 0 && fb::scalar_size(v.scalar)) {
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%s", fb::scalar_text(v.scalar, g.sel_edit.data() + v.pos).c_str());
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputText("##v", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue)) {
+            if (fb::scalar_parse(v.scalar, buf, g.sel_edit.data() + v.pos)) g.sel_dirty = true;
+            else logf("\"%s\" is not a %s", buf, fb::base_type_name(v.scalar));
+        }
+        size_t en = v.text.find("  (");
+        if (en != std::string::npos && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", v.text.c_str() + en + 2);
+    } else ImGui::TextUnformatted(v.text.c_str());
+    if (open) {
+        for (const fb::Value &k : v.kids) value_rows(k, depth + 1);
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+}
+
 void inspector_panel() {
     ImGui::Begin("Inspector");
     if (g.busy) { ImGui::End(); return; }
@@ -310,7 +388,32 @@ void inspector_panel() {
     ImGui::TextDisabled("hash %s%s", hex64(f.hash).c_str(), f.modded ? "   (the mod's copy)" : "");
     if (!g.sel_err.empty()) { ImGui::TextColored(ImVec4(1, .5f, .4f, 1), "%s", g.sel_err.c_str()); ImGui::End(); return; }
     ImGui::TextDisabled("%zu bytes", g.sel_data.size());
+    if (!g.schema_note.empty()) ImGui::TextDisabled("schema: %s", g.schema_note.c_str());
     if (ImGui::BeginTabBar("views")) {
+        if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
+            if (ImGui::Button("Save to mod") && g.sel_dirty) {
+                std::string err;
+                if (g.game->write_mod(f, g.sel_edit, err)) {
+                    logf("Saved %s into the mod", f.path.c_str());
+                    g.sel_dirty = false;
+                    g.game->refresh_names();
+                } else logf("Not saved: %s", err.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
+            ImGui::SameLine();
+            ImGui::TextDisabled(g.sel_dirty ? "changed (not saved)" : "values the file leaves at their defaults can't be changed yet");
+            if (ImGui::BeginTable("tbl", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 0.4f);
+                ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 0.25f);
+                ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.35f);
+                ImGui::TableHeadersRow();
+                value_rows(g.sel_value, 0);
+                ImGui::EndTable();
+            }
+            ImGui::EndTabItem();
+        }
         if (g.sel_is_fb && ImGui::BeginTabItem("FlatBuffer")) {
             ImGui::BeginChild("fb");
             tree(g.sel_tree);
@@ -358,7 +461,7 @@ void log_panel() {
 
 }  // namespace
 
-int main(int, char **) {
+int main(int argc, char **argv) {
     if (!SDL_Init(SDL_INIT_VIDEO)) { SDL_Log("SDL_Init: %s", SDL_GetError()); return 1; }
     g.pending_lock = SDL_CreateMutex();
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -382,11 +485,6 @@ int main(int, char **) {
     ImGui_ImplOpenGL3_Init("#version 330");
 
     g.set.load();
-    if (!g.set.recomp_za.empty()) {
-        std::string err;
-        if (oodle_server_start(g.set.recomp_za, err)) logf("Z-A recomp's Oodle decoder running (%s)", g.set.recomp_za.c_str());
-        else logf("%s", err.c_str());
-    }
     if (!g.set.oodle_lib.empty()) {
         std::string err;
         if (oodle_load(g.set.oodle_lib, err)) logf("Oodle loaded from %s", g.set.oodle_lib.c_str());
@@ -395,6 +493,16 @@ int main(int, char **) {
     logf("Legends Studio. Settings: %s", Settings::dir().c_str());
     if (g.set.last_game == "za" && !g.set.romfs_za.empty()) open_game(GameKind::ZA);
     else if (g.set.last_game == "pla" && !g.set.romfs_pla.empty()) open_game(GameKind::Arceus);
+    for (int i = 1; i + 1 < argc; i++)  // --select <game path>: open that file (and show it in the list)
+        if (!std::strcmp(argv[i], "--select") && g.game) {
+            int fi = g.game->find(fnv1a64(argv[i + 1]));
+            if (fi < 0) { logf("%s: no such file", argv[i + 1]); continue; }
+            g.game->names().add(argv[i + 1]);  // (a path given here is a name learnt)
+            g.game->refresh_names();
+            std::snprintf(g.filter, sizeof g.filter, "%s", argv[i + 1]);
+            g.shown_dirty = true;
+            select_file(fi);
+        }
 
     for (bool run = true; run;) {
         for (SDL_Event e; SDL_PollEvent(&e);) {

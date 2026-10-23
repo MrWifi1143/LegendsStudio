@@ -6,6 +6,7 @@
 #include <lz4.h>
 #include <zlib.h>
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -69,9 +70,28 @@ static bool io_read(SDL_IOStream *s, void *p, size_t n) {
     return true;
 }
 
+static bool io_write(SDL_IOStream *s, const void *p, size_t n) {  // (the pipe is non-blocking: partial writes)
+    const uint8_t *b = (const uint8_t *)p;
+    while (n) {
+        size_t w = SDL_WriteIO(s, b, n);
+        if (!w) {
+            if (SDL_GetIOStatus(s) == SDL_IO_STATUS_NOT_READY) { SDL_Delay(1); continue; }
+            return false;
+        }
+        b += w, n -= w;
+    }
+    return SDL_FlushIO(s);
+}
+
+static std::string g_proc_root;
+
 bool oodle_server_start(const std::string &root, std::string &err) {
     std::lock_guard<std::mutex> g(g_proc_lock);
-    if (g_proc) return true;
+    if (g_proc && g_proc_root == root) return true;
+    if (g_proc) {  // (another game's recomp: closing its stdin ends it)
+        SDL_DestroyProcess(g_proc);
+        g_proc = nullptr;
+    }
     namespace fs = std::filesystem;
     std::error_code ec;
     std::string exe;
@@ -87,13 +107,14 @@ bool oodle_server_start(const std::string &root, std::string &err) {
     SDL_SetStringProperty(pr, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, root.c_str());
     SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, getenv("LS_DECODER_LOG") ? SDL_PROCESS_STDIO_INHERITED : SDL_PROCESS_STDIO_NULL);
     g_proc = SDL_CreateProcessWithProperties(pr);
     SDL_DestroyProperties(pr);
     SDL_DestroyEnvironment(env);
     if (!g_proc) { err = std::string("could not start the recomp: ") + SDL_GetError(); return false; }
     g_to = SDL_GetProcessInput(g_proc);
     g_from = SDL_GetProcessOutput(g_proc);
+    g_proc_root = root;
     int64_t ready = 0;
     if (!io_read(g_from, &ready, 8) || ready != 1) {
         err = ready == 0 ? "this recomp's game build has no known Oodle decoder" : "the recomp's decoder did not start";
@@ -109,7 +130,7 @@ static bool server_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size
     std::lock_guard<std::mutex> g(g_proc_lock);
     uint64_t hdr[2] = {in_n, out_n};
     int64_t r = 0;
-    if (SDL_WriteIO(g_to, hdr, 16) != 16 || SDL_WriteIO(g_to, in, in_n) != in_n || !SDL_FlushIO(g_to) || !io_read(g_from, &r, 8)) {
+    if (!io_write(g_to, hdr, 16) || !io_write(g_to, in, in_n) || !io_read(g_from, &r, 8)) {
         err = "the recomp's decoder stopped";
         return false;
     }
