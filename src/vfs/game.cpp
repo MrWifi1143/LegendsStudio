@@ -1,6 +1,7 @@
 #include "game.h"
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -116,11 +117,27 @@ bool Game::update_mod_trpfd(std::string &err) {
         std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
         if (rel != "arc/data.trpfd" && trinity_.has(fnv1a64(rel))) in_mod.insert(fnv1a64(rel));
     }
-    std::string fd = mod_ + "/arc/data.trpfd";
-    if (in_mod.empty()) { fs::remove(fd, ec); return true; }
+    std::string fd = mod_ + "/arc/data.trpfd", bp = mod_ + "/arc/data.trpfs.bpatch";
+    if (in_mod.empty()) { fs::remove(fd, ec); fs::remove(bp, ec); return true; }
     Bytes out;
     if (!trinity_.trpfd_without(in_mod, out, err)) return false;
     if (!write_file(fd, out.data(), out.size())) { err = "can't write " + fd; return false; }
+    // the recomp's byte patches: each file's entry in its pack renamed ("LSBP", 1, count, {u64 offset, u32 8, u64 hash})
+    std::vector<std::pair<uint64_t, uint64_t>> ren;
+    if (!trinity_.pack_renames(in_mod, ren, err)) return false;
+    Bytes b(12);
+    std::memcpy(b.data(), "LSBP", 4);
+    uint32_t ver = 1, cnt = (uint32_t)ren.size(), sz = 8;
+    std::memcpy(b.data() + 4, &ver, 4);
+    std::memcpy(b.data() + 8, &cnt, 4);
+    for (auto &r : ren) {
+        size_t at = b.size();
+        b.resize(at + 20);
+        std::memcpy(b.data() + at, &r.first, 8);
+        std::memcpy(b.data() + at + 8, &sz, 4);
+        std::memcpy(b.data() + at + 12, &r.second, 8);
+    }
+    if (!write_file(bp, b.data(), b.size())) { err = "can't write " + bp; return false; }
     return true;
 }
 

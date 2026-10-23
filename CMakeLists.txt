@@ -12,7 +12,7 @@ find_package(ZLIB REQUIRED)
 find_package(SDL3 REQUIRED CONFIG)
 
 add_library(lscore STATIC
-  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp
+  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp
   src/vfs/codec.cpp src/vfs/nso.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp)
 target_include_directories(lscore PUBLIC src ${LZ4_INCLUDE_DIRS})
 target_link_libraries(lscore PUBLIC ${LZ4_LINK_LIBRARIES} ZLIB::ZLIB SDL3::SDL3 ${CMAKE_DL_LIBS})
@@ -29,6 +29,8 @@ add_library(imgui STATIC ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/img
 target_include_directories(imgui PUBLIC ${IMGUI} ${IMGUI}/backends)
 target_link_libraries(imgui PUBLIC SDL3::SDL3 OpenGL::GL)
 
-add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/fb/inspect.cpp)
+add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp
+  third_party/imguizmo/src/ImGuizmo.cpp)
+target_include_directories(legends-studio PRIVATE third_party/imguizmo/src)
 target_link_libraries(legends-studio lscore imgui)
 target_compile_options(legends-studio PRIVATE -Wall -Wextra)

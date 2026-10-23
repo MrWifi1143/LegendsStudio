@@ -22,8 +22,12 @@
 #include "../vfs/game.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // (DockBuilder: the first start's layout)
+// (after imgui.h)
+#include "ImGuizmo.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
+#include "gl.h"
+#include "levelview.h"
 #include "settings.h"
 
 namespace fs = std::filesystem;
@@ -57,6 +61,10 @@ struct App {
     bool show_settings = false, show_new_mod = false;
     char new_mod[128] = "";
     std::atomic<bool> busy{false};  // (a background job owns the game: the panels wait)
+    LevelView lv;                   // the level editor
+    bool show_open_scene = false;
+    char scene_filter[256] = "";
+    std::vector<int> scenes;        // files() indices of the named scenes
 };
 
 App g;
@@ -182,6 +190,63 @@ void discover_all() {
     g.busy = false;
 }
 
+void open_level(const std::string &path) {
+    if (!g.game) return;
+    std::string err;
+    if (g.lv.open(*g.game, path, err)) {
+        logf("Level %s: %s", path.c_str(), g.lv.status.c_str());
+        for (size_t i = 0; i < g.lv.level()->warnings.size() && i < 5; i++) logf("  %s", g.lv.level()->warnings[i].c_str());
+    } else logf("Could not open %s: %s", path.c_str(), err.c_str());
+}
+
+void save_level() {
+    Level *lv = g.lv.level();
+    if (!lv || !g.game) return;
+    int saved = 0;
+    for (LevelFile &f : lv->files) {
+        if (!f.dirty) continue;
+        int fi = g.game->find(fnv1a64(f.path));
+        if (fi < 0) continue;
+        g.game->names().add(f.path);
+        g.game->refresh_names();
+        std::string err;
+        if (g.game->write_mod(g.game->files()[fi], f.data, err)) f.dirty = false, saved++;
+        else { logf("Not saved: %s", err.c_str()); return; }
+    }
+    g.shown_dirty = true;
+    logf(saved ? "Saved %d level file(s) into the mod" : "Nothing changed in the level", saved);
+}
+
+void open_scene_window() {
+    if (!g.show_open_scene || !g.game) return;
+    ImGui::SetNextWindowSize(ImVec2(760, 480), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Open scene", &g.show_open_scene)) {
+        if (g.scenes.empty())
+            for (int i = 0; i < (int)g.game->files().size(); i++) {
+                const std::string &p = g.game->files()[i].path;
+                if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) g.scenes.push_back(i);
+            }
+        ImGui::InputTextWithHint("##sf", "search (t1_ = Lumiose, streaming blocks, sub scenes...)", g.scene_filter, sizeof g.scene_filter);
+        ImGui::TextDisabled("%zu scenes with known names (Tools > Load hash list names the rest)", g.scenes.size());
+        ImGui::BeginChild("sl");
+        for (int i : g.scenes) {
+            const std::string &p = g.game->files()[i].path;
+            if (g.scene_filter[0] && p.find(g.scene_filter) == std::string::npos) continue;
+            if (ImGui::Selectable(p.c_str())) { open_level(p); g.show_open_scene = false; }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+void list_cb(void *, const char *const *list, int) {
+    if (!list || !list[0] || !g.game) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 7;  // (a hash list to load)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
 void folder_cb(void *kind, const char *const *list, int) {
     if (!list || !list[0]) return;
     SDL_LockMutex(g.pending_lock);
@@ -198,6 +263,17 @@ void apply_pending_folder() {
     g.pending_kind = 0;
     SDL_UnlockMutex(g.pending_lock);
     if (!k) return;
+    if (k == 7) {  // a hash list
+        if (!g.game) return;
+        size_t n = g.game->names().load_list(f);
+        n += g.game->names().expand([&](uint64_t h) { return g.game->has_hash(h); });
+        g.game->refresh_names();
+        g.game->names().save(names_file(g.game->kind()));
+        g.scenes.clear();
+        g.shown_dirty = true;
+        logf("%zu names from %s", n, f.c_str());
+        return;
+    }
     if (k == 1) g.set.romfs_za = f;
     else if (k == 2) g.set.romfs_pla = f;
     else if (k == 3) g.set.mods_za = f, scan_mods();
@@ -227,7 +303,16 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::MenuItem("Settings...")) g.show_settings = true;
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Level", g.game != nullptr && !g.busy)) {
+        if (ImGui::MenuItem("Open scene...")) g.show_open_scene = true;
+        if (ImGui::MenuItem("Save level into the mod", nullptr, false, g.lv.is_open())) save_level();
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("Tools", g.game != nullptr && !g.busy)) {
+        if (ImGui::MenuItem("Load hash list...")) {
+            static const SDL_DialogFileFilter flt[] = {{"Hash lists", "txt"}, {"All files", "*"}};
+            SDL_ShowOpenFileDialog(list_cb, nullptr, win, flt, 2, nullptr, false);
+        }
         if (ImGui::MenuItem("Discover file names", nullptr, false, !g.busy)) {
             g.busy = true;
             logf("Reading every file for the names they mention...");
@@ -389,6 +474,7 @@ void inspector_panel() {
     if (!g.sel_err.empty()) { ImGui::TextColored(ImVec4(1, .5f, .4f, 1), "%s", g.sel_err.c_str()); ImGui::End(); return; }
     ImGui::TextDisabled("%zu bytes", g.sel_data.size());
     if (!g.schema_note.empty()) ImGui::TextDisabled("schema: %s", g.schema_note.c_str());
+    if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trscn") == 0 && ImGui::Button("Open in level editor")) open_level(f.path);
     if (ImGui::BeginTabBar("views")) {
         if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
             if (ImGui::Button("Save to mod") && g.sel_dirty) {
@@ -472,12 +558,13 @@ int main(int argc, char **argv) {
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     SDL_GL_MakeCurrent(win, gl);
     SDL_GL_SetSwapInterval(1);
+    if (!gl_load()) SDL_Log("some OpenGL 3.3 functions are missing: the level view may not work");
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout.ini";
+    static std::string ini = Settings::dir() + "/layout3.ini";  // (3: with the level editor's windows)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui::StyleColorsDark();
@@ -502,6 +589,8 @@ int main(int argc, char **argv) {
             std::snprintf(g.filter, sizeof g.filter, "%s", argv[i + 1]);
             g.shown_dirty = true;
             select_file(fi);
+            std::string p = argv[i + 1];
+            if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) open_level(p);
         }
 
     for (bool run = true; run;) {
@@ -513,17 +602,23 @@ int main(int argc, char **argv) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        ImGuizmo::BeginFrame();
         ImGuiID dock = ImHashStr("LegendsStudioDock");
         if (first_layout) {  // (before the dockspace is submitted) Files left, Inspector right, Log along the bottom
             first_layout = false;
             ImGui::DockBuilderRemoveNode(dock);
             ImGui::DockBuilderAddNode(dock, ImGuiDockNodeFlags_DockSpace);
             ImGui::DockBuilderSetNodeSize(dock, ImGui::GetMainViewport()->WorkSize);
-            ImGuiID bottom, right;
-            ImGuiID top = ImGui::DockBuilderSplitNode(dock, ImGuiDir_Up, 0.78f, nullptr, &bottom);
-            ImGuiID left = ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.38f, nullptr, &right);
+            ImGuiID bottom, rest, right, center;
+            ImGuiID top = ImGui::DockBuilderSplitNode(dock, ImGuiDir_Up, 0.8f, nullptr, &bottom);
+            ImGuiID left = ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.22f, nullptr, &rest);
+            ImGuiID rcol = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.3f, nullptr, &center);
+            ImGuiID rtop = ImGui::DockBuilderSplitNode(rcol, ImGuiDir_Up, 0.5f, nullptr, &right);
             ImGui::DockBuilderDockWindow("Files", left);
-            ImGui::DockBuilderDockWindow("Inspector", right);
+            ImGui::DockBuilderDockWindow("Level", center);
+            ImGui::DockBuilderDockWindow("Objects", rtop);
+            ImGui::DockBuilderDockWindow("Inspector", rtop);
+            ImGui::DockBuilderDockWindow("Properties", right);
             ImGui::DockBuilderDockWindow("Log", bottom);
             ImGui::DockBuilderFinish(dock);
         }
@@ -531,6 +626,12 @@ int main(int argc, char **argv) {
         menu_bar(win);
         files_panel();
         inspector_panel();
+        if (g.game && !g.busy) {
+            g.lv.window(*g.game);
+            g.lv.objects_window();
+            g.lv.properties_window(*g.game);
+        }
+        open_scene_window();
         log_panel();
         settings_window(win);
         new_mod_window();

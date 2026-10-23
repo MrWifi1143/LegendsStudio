@@ -1,0 +1,54 @@
+// The level editor's 3D view: a level's models drawn into a texture shown in an ImGui window, an orbit / fly camera,
+// click to select (a ray against each object's box in its own space), and a gizmo that moves, turns or scales the
+// selection (Level::set_world writes the game's own placement bytes).
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "../formats/level.h"
+#include "../formats/model.h"
+
+namespace ls {
+
+class LevelView {
+public:
+    ~LevelView();
+    bool open(Game &g, const std::string &scene, std::string &err);  // (loads the level; models upload over the next frames)
+    bool is_open() const { return level_ != nullptr; }
+    Level *level() { return level_.get(); }
+    int selected() const { return sel_; }
+    void select(int obj);
+    void frame_selection();
+    // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
+    bool window(Game &g);
+    void objects_window();
+    void properties_window(Game &g);
+    std::string status;
+    bool focus = false;  // (bring the Level window to the front next frame)
+
+private:
+    struct GpuPart { int first, count; float color[3]; };
+    struct GpuModel { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; std::vector<GpuPart> parts; float lo[3], hi[3]; bool tried = false, ok = false; };
+    void ensure_gl();
+    void ensure_target(int w, int h);
+    void upload_some(Game &g, int budget);
+    void render(int w, int h);
+    int pick(float mx, float my, int w, int h);
+    void view_proj(int w, int h, float view[16], float proj[16]);
+    bool shown(int layer) const;
+    std::unique_ptr<Level> level_;
+    std::vector<GpuModel> gpu_;
+    int sel_ = -1;
+    unsigned prog_ = 0, fbo_ = 0, tex_ = 0, depth_ = 0;
+    int tw_ = 0, th_ = 0;
+    int u_mvp_ = -1, u_model_ = -1, u_color_ = -1;
+    float target_[3] = {0, 0, 0}, yaw_ = 0.7f, pitch_ = 0.5f, dist_ = 60;
+    int op_ = 0;            // 0 move, 1 rotate, 2 scale
+    bool local_ = false;    // gizmo in the object's own axes
+    bool helpers_ = false;  // also draw shadow / occluder / dither meshes
+    bool see_in_ = true;    // back faces culled: walls facing away vanish, rooms are seen into
+    char filter_[128] = "";
+};
+
+}  // namespace ls

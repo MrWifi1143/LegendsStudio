@@ -52,6 +52,17 @@ size_t Names::expand(const std::function<bool(uint64_t)> &known) {
         paths.reserve(map_.size());
         for (const auto &kv : map_) paths.push_back(kv.second);
         for (const std::string &p : paths) {
+            // a folder named "x_" holds the scene "x_/x_0.trscn" (and a template "x_/x_0.trsot"): Z-A's rule
+            for (size_t sl = p.find('/'); sl != std::string::npos; sl = p.find('/', sl + 1)) {
+                if (sl == 0 || p[sl - 1] != '_') continue;
+                size_t st = p.rfind('/', sl - 1);
+                std::string dir = p.substr(0, sl), base = p.substr(st == std::string::npos ? 0 : st + 1, sl - (st == std::string::npos ? 0 : st + 1));
+                for (const char *e : {"0.trscn", "0.trsot"}) {
+                    std::string c = dir + "/" + base + e;
+                    uint64_t h = fnv1a64(c);
+                    if (!map_.count(h) && known(h)) map_.emplace(h, c), added++;
+                }
+            }
             size_t dot = p.rfind('.'), slash = p.rfind('/');
             if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) continue;
             std::string stem = p.substr(0, dot + 1);

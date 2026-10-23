@@ -33,6 +33,10 @@ public:
     // romfs/arc/data.trpfd without the given files: the game then loads them as loose files (romfs/<path>), the way
     // Trinity mods work. Built from the game's own trpfd; elements are removed in place (offsets re-based).
     bool trpfd_without(const std::unordered_set<uint64_t> &remove, Bytes &out, std::string &err) const;
+    // ... but Z-A loads whole packs, and a file found in a loaded pack is never looked up there: each one's entry in
+    // its pack gets an unused hash instead (one that keeps the pack's hashes sorted). Returns {offset in
+    // data.trpfs, new hash} pairs for the recomp's byte patches (romfs/arc/data.trpfs.bpatch)
+    bool pack_renames(const std::unordered_set<uint64_t> &files, std::vector<std::pair<uint64_t, uint64_t>> &out, std::string &err);
 
 private:
     std::string romfs_;

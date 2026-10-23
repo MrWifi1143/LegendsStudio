@@ -22,7 +22,7 @@ static bool offset_node(Buf b, size_t p, int depth, size_t max_items, Node &out)
     uint32_t len = b.at<uint32_t>(t);
     if (len < b.n - t - 4) {  // string: len chars + NUL
         std::string_view s((const char *)b.p + t + 4, len);
-        if (len && t + 4 + len < b.n && b.p[t + 4 + len] == 0 && printable(s)) { out.value = "\"" + std::string(s) + "\""; return true; }
+        if (len >= 2 && t + 4 + len < b.n && b.p[t + 4 + len] == 0 && printable(s)) { out.value = "\"" + std::string(s) + "\""; return true; }
     }
     Table tb = Table::at(b, t);
     if (tb.ok && tb.vt_len <= 4 + 2 * 64 && depth > 0) {
