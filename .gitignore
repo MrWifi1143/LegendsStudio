@@ -1,0 +1,10 @@
+build/
+*.tmp
+# never commit game files, keys, decoded game data or Oodle libraries
+romfs/
+exefs/
+*.nsp
+*.xci
+*.keys
+oo2core*
+liboo2core*

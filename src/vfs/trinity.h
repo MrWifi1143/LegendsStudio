@@ -1,0 +1,49 @@
+// Z-A's (and Scarlet / Violet's) Trinity file system: romfs/arc/data.trpfd (every file's path hash -> the pack holding
+// it), data.trpfs ("ONEPACK": the packs, found by the hash of their names) and the TRPAK packs (sorted file hashes,
+// each entry compressed on its own). Read-only: mods are written as loose files (vfs/game.h).
+#pragma once
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "../core/bytes.h"
+#include "codec.h"
+
+namespace ls {
+
+struct TrinityEntryInfo {
+    uint64_t hash;
+    uint32_t pack;  // index into packs()
+};
+
+class TrinityFs {
+public:
+    bool open(const std::string &romfs, std::string &err);
+    const std::vector<TrinityEntryInfo> &files() const { return files_; }
+    const std::vector<std::string> &packs() const { return pack_names_; }
+    bool has(uint64_t hash) const { return index_.count(hash) != 0; }
+    // the file's bytes, decompressed; false with err when it can't be read (Oodle without a decoder, damage)
+    bool read(uint64_t hash, Bytes &out, std::string &err, Codec *codec = nullptr);
+    // what a file's entry says without decompressing it
+    bool stat(uint64_t hash, uint64_t &size, Codec &codec, std::string &err);
+
+private:
+    struct Pack {
+        uint64_t offset = 0, size = 0;
+        Bytes data;  // (loaded on first use; the most recent few are kept)
+        uint64_t used = 0;
+    };
+    bool load_pack(uint32_t i, std::string &err);
+    bool entry(uint32_t pack, uint64_t hash, const uint8_t *&data, size_t &n, uint64_t &size, Codec &codec, std::string &err);
+    std::string trpfs_;
+    std::vector<TrinityEntryInfo> files_;
+    std::unordered_map<uint64_t, uint32_t> index_;  // hash -> files_ index
+    std::vector<std::string> pack_names_;
+    std::vector<Pack> packs_;
+    uint64_t clock_ = 0, cached_bytes_ = 0;
+    std::mutex lock_;
+};
+
+}  // namespace ls

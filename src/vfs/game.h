@@ -1,0 +1,58 @@
+// One game's files as the editor sees them: the user's own extracted RomFS (read-only) with the active mod's folder
+// over it (mods/<name>/romfs/<game path>, the layout the recomps' LayeredFS reads). Reads prefer the mod's copy; every
+// write goes to the mod folder, never to the game's files.
+//   Z-A:  files by path hash in the Trinity file system (names from vfs/names.h)
+//   PLA:  loose files under romfs/bin/..., and the files inside each .gfpak (names by hash, as for Z-A)
+#pragma once
+#include <memory>
+#include <unordered_set>
+#include <string>
+#include <vector>
+
+#include "../core/bytes.h"
+#include "gfpak.h"
+#include "names.h"
+#include "trinity.h"
+
+namespace ls {
+
+enum class GameKind { None, Arceus, ZA };
+const char *game_title(GameKind k);
+
+struct FileRef {
+    uint64_t hash = 0;     // FNV-1a 64 of the RomFS-relative path
+    std::string path;      // known name, or "" (shown by hash)
+    int container = -1;    // PLA: index of the .gfpak holding it (-1: a loose file / the Trinity FS)
+    uint32_t index = 0;    // its entry in that container
+    bool modded = false;   // the active mod has a copy
+};
+
+class Game {
+public:
+    bool open(const std::string &romfs, std::string &err);  // detects the game from the files
+    GameKind kind() const { return kind_; }
+    const std::string &romfs() const { return romfs_; }
+    Names &names() { return names_; }
+    const std::vector<FileRef> &files() const { return files_; }
+    bool has_hash(uint64_t h) const { return hashes_.count(h) != 0; }
+
+    void set_mod(const std::string &mod_romfs);  // "" none
+    const std::string &mod() const { return mod_; }
+    bool read(const FileRef &f, Bytes &out, std::string &err);
+    bool write_mod(const FileRef &f, const Bytes &data, std::string &err);  // (needs a path and an active mod)
+    std::string display_name(const FileRef &f) const;
+    void refresh_names();  // after Names learnt more
+
+private:
+    bool open_pla(std::string &err);
+    GameKind kind_ = GameKind::None;
+    std::string romfs_, mod_;
+    TrinityFs trinity_;
+    struct Container { std::string path; Gfpak pak; };
+    std::vector<std::unique_ptr<Container>> containers_;
+    std::vector<FileRef> files_;
+    std::unordered_set<uint64_t> hashes_;
+    Names names_;
+};
+
+}  // namespace ls
