@@ -76,6 +76,7 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
     fb::Vec meshes = m.vec(1);
     if (!m.ok || !meshes || !meshes.count) { err = path + ": no meshes"; return false; }
     std::string dir = path_dir(path), mesh_name(meshes.table(0).string(0));
+    std::string skl(m.table(2).string(0));
     std::string mesh_path = path_normalize(dir + mesh_name);
     if (!read_path(g, mesh_path, msh, err)) return false;
     fb::Table s = fb::Table::root(fb::Buf{msh.data(), msh.size()});
@@ -86,18 +87,21 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
     fb::Vec bufs = bf.vec(1);
     if (!shapes || !bufs) { err = path + ": unexpected mesh layout"; return false; }
     out = Model();
+    if (!skl.empty()) out.skeleton = path_normalize(dir + skl);
     for (uint32_t si = 0; si < shapes.count && si < bufs.count; si++) {
         fb::Table sh = shapes.table(si), bu = bufs.table(si);
         uint32_t itype = sh.scalar<uint32_t>(2);
         fb::Table acc = sh.vec(3).table(0);
         fb::Vec attrs = acc.vec(0), strides = acc.vec(1);
         uint32_t stride = strides ? strides.table(0).scalar<uint32_t>(0) : 0;
-        int pfmt = -1, poff = 0, nfmt = -1, noff = 0;
+        int pfmt = -1, poff = 0, nfmt = -1, noff = 0, jfmt = -1, joff = 0, wfmt = -1, woff = 0;
         for (uint32_t a = 0; a < attrs.count; a++) {
             fb::Table at = attrs.table(a);
             uint32_t kind = at.scalar<uint32_t>(1), layer = at.scalar<uint32_t>(2), fmt = at.scalar<uint32_t>(3), off = at.scalar<uint32_t>(4);
             if (kind == 1 && layer == 0 && pfmt < 0) pfmt = (int)fmt, poff = (int)off;
             if (kind == 2 && layer == 0 && nfmt < 0) nfmt = (int)fmt, noff = (int)off;
+            if (kind == 7 && layer == 0 && jfmt < 0) jfmt = (int)fmt, joff = (int)off;
+            if (kind == 8 && layer == 0 && wfmt < 0) wfmt = (int)fmt, woff = (int)off;
         }
         fb::Vec vbs = bu.vec(1), ibs = bu.vec(0);
         if (pfmt < 0 || !stride || !vbs || !ibs) continue;
@@ -112,6 +116,18 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
             if (nfmt >= 0) read3(nfmt, p + noff, avail > (size_t)noff ? avail - noff : 0, n);
             out.pos.insert(out.pos.end(), xyz, xyz + 3);
             out.nrm.insert(out.nrm.end(), n, n + 3);
+            if (jfmt >= 0 && wfmt >= 0) {  // skinning: 4 joints (RGBA 8 uint) and 4 weights (RGBA 16 / 8 unorm, or 32F)
+                if (out.joints.size() != (out.pos.size() / 3 - 1) * 4) {  // (earlier shapes had none: pad them)
+                    out.joints.resize((out.pos.size() / 3 - 1) * 4, 0);
+                    out.weights.resize((out.pos.size() / 3 - 1) * 4, 0);
+                }
+                for (int c = 0; c < 4; c++) out.joints.push_back(rd<uint8_t>(p, avail, joff + c));
+                float w[4];
+                for (int c = 0; c < 4; c++)
+                    w[c] = wfmt == 39 ? rd<uint16_t>(p, avail, woff + 2 * c) / 65535.0f
+                         : wfmt == 54 ? rd<float>(p, avail, woff + 4 * c) : rd<uint8_t>(p, avail, woff + c) / 255.0f;
+                out.weights.insert(out.weights.end(), w, w + 4);
+            }
         }
         int isz = itype == 0 ? 1 : itype == 2 ? 4 : 2;
         uint32_t ni = ib.count / isz, first = (uint32_t)out.idx.size();
@@ -130,6 +146,10 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
         }
     }
     if (out.idx.empty()) { err = path + ": no triangles read"; return false; }
+    if (!out.joints.empty()) {
+        out.joints.resize(out.pos.size() / 3 * 4, 0);
+        out.weights.resize(out.pos.size() / 3 * 4, 0);
+    }
     for (int c = 0; c < 3; c++) out.lo[c] = INFINITY, out.hi[c] = -INFINITY;
     for (size_t i = 0; i < out.pos.size(); i += 3)
         for (int c = 0; c < 3; c++) out.lo[c] = std::min(out.lo[c], out.pos[i + c]), out.hi[c] = std::max(out.hi[c], out.pos[i + c]);

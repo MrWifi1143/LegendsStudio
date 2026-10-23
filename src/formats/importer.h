@@ -1,0 +1,32 @@
+// The custom model importer: a mesh from glTF / GLB / OBJ put in place of an existing game model's geometry. The
+// model keeps its files, skeleton, materials and vertex layout; every LOD's .trmsh / .trmbf is rebuilt with the
+// imported triangles.
+//   - imported meshes go to the shape with the same name (as exported: "<model>_body_mesh_shape"; Blender's ".001"
+//     endings and "_lodN" ignored), anything else to the model's biggest shape; shapes nothing goes to are emptied
+//     (or kept, keep_unmatched)
+//   - within a shape, to the part using the material of the same name, else its first part
+//   - skin weights by joint name (the skeleton's bone, or its nearest parent that is a joint); an unskinned mesh on
+//     a skinned shape follows the joint nearest each vertex
+#pragma once
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gltf.h"
+
+namespace ls {
+
+struct ImportOptions {
+    float scale = 1;
+    bool keep_unmatched = false;
+};
+
+struct ImportResult {
+    std::vector<std::pair<std::string, Bytes>> files;  // game path -> new contents
+    std::vector<std::string> notes;
+};
+
+bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, const ImportOptions &opt, ImportResult &out,
+                  std::string &err);
+
+}  // namespace ls

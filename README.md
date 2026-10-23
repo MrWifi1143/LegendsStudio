@@ -8,7 +8,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.1, early)
+## Status (v0.2, early)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -18,9 +18,11 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Level editor** | Trinity scenes (`.trscn`): objects, model instancers (`.trins`), object templates (`.trsot`), sub-scenes as layers. Open Lumiose's `field_0` scene for the whole city (78,000 objects) or any interior | areas (`ha_area00` Jubilife ...): the terrain (heightfield), its trees, and the placed props (`bg_parts`) |
 | Edit and save | select (click), move / rotate / scale with the gizmo or the Properties panel; Level > Save into the mod. Verified in game: lamps raised across Lumiose float | the same; the mod gets the edited packs. Verified in game: Jubilife's water wheel, bridge and houses raised |
 | Tables | Z-A ships FlatBuffers schemas (`.bfbs`) beside its tables: every field by name (encounters, items, Pokémon, the player's movement...), values edited in place | schema-less view (Arceus ships no schemas) |
+| **Animation editor** | any model with its skeleton (`.trskl`): the skinned mesh, its bones, a bone's weights as a heat map, every animation (`.tranm`) beside it played / scrubbed. Edit a bone's rest pose and an animation's rotation keys; Model > Save into the mod. Verified in game: the player's idle with a raised arm | the same; a Pokémon's animations are found inside its `.gfpak` (named from Z-A's naming, the rest by content) |
+| **Model import / export** | export any model to glTF (`.glb` / `.gltf`: mesh, skeleton, skin weights, UVs, material names) for Blender; import glTF / GLB / OBJ over a model: every LOD rebuilt in the model's own vertex layout, skinned by bone name. Verified in game: a Blender mesh in place of a Lumiose street lamp | the same (the edited `.gfpak`). Verified in game: Galaxy Team's building replaced |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs) | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: textures and the game's materials in the view, adding / removing / duplicating objects (needs
+Planned next: textures (import / export) and the game's materials in the view, new bones and animations, adding / removing / duplicating objects (needs
 re-writing the FlatBuffers rather than patching values), NPC / spawner / item placement, values a table leaves at
 their defaults, Arceus's other placement kinds, behaviour (Lua event scripts), and a live link to the running recomp.
 
@@ -30,6 +32,25 @@ middle-drag pans, the wheel zooms, F frames the selection. Click an object, then
 scale. "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
 occluders. Objects lists everything (and the scene's layers), Properties edits the numbers. Level > Save into the
 mod writes what changed; pick the mod on the recomp's start screen to play it.
+
+### Using the animation editor
+Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in
+Arceus) and press **Open in animation editor**. Drag to orbit, the wheel zooms; click a bone (in the view or the
+Bones tree) to see its weights in red. Pick an animation, play / pause / scrub it, change its speed. The Bone panel
+edits the rest pose (translation, rotation, scale) and the rotation key at the current frame; Model > Save skeleton /
+animations into the mod writes them.
+
+### Importing a model
+1. Select the model to replace and press **Export to glTF...** (a `.glb`): it opens in Blender with its armature,
+   weights, UVs and material slots.
+2. Edit it, or make a new mesh: keep the armature and vertex groups (bone names) for skinned models, and use the
+   model's material names (each mesh part uses the game's material of that name, textures included).
+3. Export a `.glb` from Blender, select the same model in Legends Studio, **Import model...**, and import into the mod.
+   Meshes named like the model's shapes replace them; other meshes go into its biggest shape; shapes nothing
+   replaces are emptied (or kept, if you tick that). Every LOD gets the new mesh.
+
+The model keeps its skeleton and materials: a new character is a new mesh on the existing rig, textured with the
+game's textures (custom textures are planned).
 
 ## Building (Linux)
 
@@ -54,6 +75,10 @@ Windows, cross-built on Linux with zig (the recomps' toolchain):
     legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> set <table.bin> Field.Field <value>
     legends-studio-cli --recomp <recomp folder> <romfs> level <scene.trscn | Arceus area>
     legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> move <scene | area> <name part> dx dy dz
+    legends-studio-cli --recomp <recomp folder> <romfs> rig <model.trmdl> [anim.tranm]
+    legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> turn <anim.tranm> <bone> rx ry rz
+    legends-studio-cli --recomp <recomp folder> <romfs> export <model.trmdl> out.glb
+    legends-studio-cli --recomp <recomp folder> --mod <mods>/<name>/romfs <romfs> import <model.trmdl> in.glb [scale] [keep]
 
 ## Setting up
 

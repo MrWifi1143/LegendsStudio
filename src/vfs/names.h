@@ -22,6 +22,7 @@ public:
         return it == map_.end() ? nullptr : &it->second;
     }
     size_t size() const { return map_.size(); }
+    const auto &all() const { return map_; }  // hash -> path
     // strings in data that look like RomFS paths ("dir/name.ext"), added when known(hash) says the game has them
     size_t discover(const uint8_t *data, size_t n, const std::function<bool(uint64_t)> &known);
     // every known path with other extensions the game uses (a table's .bfbs schema, a model's mesh / skeleton...),

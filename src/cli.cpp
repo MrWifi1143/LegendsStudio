@@ -11,16 +11,22 @@
 // whose game code decodes them instead.
 #include <algorithm>
 #include <map>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
+#include "fb/flatbuf.h"
 #include "fb/inspect.h"
 #include "fb/reflection.h"
 #include "formats/level.h"
+#include "formats/gltf.h"
+#include "formats/importer.h"
+#include "formats/meshio.h"
 #include "formats/model.h"
 #include "formats/scene.h"
+#include "formats/skeleton.h"
 #include "vfs/game.h"
 
 using namespace ls;
@@ -181,6 +187,80 @@ int main(int argc, char **argv) {
             saved++;
         }
         std::printf("%d objects moved, %d files saved into %s\n", moved, saved, g.mod().c_str());
+    } else if (cmd == "turn" && argc - a > 6) {  // --mod <dir> turn <anim.tranm> <bone> rx ry rz: a bone's keys turned (degrees)
+        std::string p = argv[a + 2];
+        int fi = g.find(fnv1a64(p));
+        Bytes b;
+        Animation an;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !an.parse(b, err)) { std::fprintf(stderr, "%s: %s\n", p.c_str(), fi < 0 ? "no such file" : err.c_str()); return 1; }
+        int t = an.find(argv[a + 3]);
+        if (t < 0) { std::fprintf(stderr, "%s doesn't animate %s\n", p.c_str(), argv[a + 3]); return 1; }
+        float e[3], dq[4];
+        for (int c = 0; c < 3; c++) e[c] = (float)std::atof(argv[a + 4 + c]) * 3.14159265f / 180;
+        quat_from_euler_xyz(e, dq);
+        int n = an.turn(t, dq);
+        g.names().add(p);
+        g.refresh_names();
+        if (!g.write_mod(g.files()[fi], an.file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Animation back;  // (read back from the mod)
+        Bytes rb;
+        if (!g.read(g.files()[fi], rb, err) || !back.parse(rb, err)) { std::fprintf(stderr, "read back: %s\n", err.c_str()); return 1; }
+        const float *q0 = back.tracks[t].r.q.data();
+        std::printf("%d keys turned, saved into %s; first key now %.3f %.3f %.3f %.3f\n", n, g.mod().c_str(), q0[0], q0[1], q0[2], q0[3]);
+    } else if (cmd == "meshstats" && argc - a > 2) {  // meshstats <max files>: vertex formats in use; each mesh rebuilt and compared
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::map<std::string, int> use;
+        int n = 0, max = std::atoi(argv[a + 2]), same = 0, bad = 0, msh_same = 0;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (n >= max || f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trmsh")) continue;
+            MeshFile m;
+            if (!read_mesh(g, f.path, m, err)) { if (bad++ < 5) std::printf("  %s\n", err.c_str()); continue; }
+            n++;
+            for (const Shape &s : m.shapes)
+                for (const VAttr &va : s.attrs) use["kind " + std::to_string(va.kind) + " layer " + std::to_string(va.layer) + " format " + std::to_string(va.format)]++;
+            Bytes msh, mbf;  // (rebuilt unchanged: the same decoded data back?)
+            if (!write_mesh(m, msh, mbf, err)) { std::printf("  write %s: %s\n", f.path.c_str(), err.c_str()); continue; }
+            Game *gp = &g;
+            (void)gp;
+            fb::Table r = fb::Table::root(fb::Buf{mbf.data(), mbf.size()});
+            fb::Table o = fb::Table::root(fb::Buf{m.mbf.data(), m.mbf.size()});
+            bool eq = r.vec(1).count == o.vec(1).count;
+            msh_same += msh == m.msh;
+            for (uint32_t k = 0; eq && k < r.vec(1).count; k++)
+                for (int part = 0; part < 2 && eq; part++) {
+                    fb::Vec rv = r.vec(1).table(k).vec(part), ov = o.vec(1).table(k).vec(part);
+                    for (uint32_t q = 0; eq && q < ov.count; q++) {
+                        fb::Vec rb = rv.table(q).vec(0), ob = ov.table(q).vec(0);
+                        eq = rb.count == ob.count && !std::memcmp(rb.bytes(), ob.bytes(), ob.count);
+                    }
+                }
+            same += eq;
+            if (!eq && n - same < 4) std::printf("  rebuilt differs: %s\n", f.path.c_str());
+        }
+        for (auto &[k, c] : use) std::printf("%6d  %s\n", c, k.c_str());
+        std::printf("%d meshes, %d buffers rebuilt identically, %d .trmsh unchanged (bounds recomputed), %d unreadable\n", n, same, msh_same, bad);
+    } else if (cmd == "export" && argc - a > 3) {  // export <model.trmdl> <out.glb | out.gltf>: for Blender and the like
+        if (!export_gltf(g, argv[a + 2], argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s written\n", argv[a + 3]);
+    } else if (cmd == "import" && argc - a > 3) {  // --mod <dir> import <model.trmdl> <in.glb|gltf|obj> [scale] [keep]: geometry replaced
+        ImportScene sc;
+        if (!load_import(argv[a + 3], sc, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &w : sc.warnings) std::printf("  warning: %s\n", w.c_str());
+        ImportOptions opt;
+        if (argc - a > 4) opt.scale = (float)std::atof(argv[a + 4]);
+        opt.keep_unmatched = argc - a > 5 && !std::strcmp(argv[a + 5], "keep");
+        ImportResult r;
+        if (!import_model(g, argv[a + 2], sc, opt, r, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &n : r.notes) std::printf("%s\n", n.c_str());
+        for (auto &[path, data] : r.files) {
+            int fi = g.find(fnv1a64(path));
+            g.names().add(path);
+            g.refresh_names();
+            if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), fi < 0 ? "no such file" : err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+        }
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];
@@ -199,6 +279,62 @@ int main(int argc, char **argv) {
         std::printf("%zu vertices, %zu triangles, %zu parts, %.1f x %.1f x %.1f\n", md.pos.size() / 3, md.idx.size() / 3, md.parts.size(),
                     md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2]);
         for (const MeshPart &p : md.parts) std::printf("  %s: %u triangles\n", p.material.c_str(), p.count / 3);
+    } else if (cmd == "rig" && argc - a > 2) {  // rig <model.trmdl> [anim.tranm]: skeleton, skinning and a pose check
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        Model md;
+        if (!load_model(g, argv[a + 2], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bytes sb;
+        int si = g.find(fnv1a64(md.skeleton));
+        if (si < 0 || !g.read(g.files()[si], sb, err)) { std::fprintf(stderr, "no skeleton %s\n", md.skeleton.c_str()); return 1; }
+        Skeleton sk;
+        if (!sk.parse(sb, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<float> world, skin;
+        evaluate_pose(sk, nullptr, 0, world);
+        skin_matrices(sk, world, skin);
+        float worst = 0;
+        for (size_t j = 0; j < sk.inverse_bind.size(); j++)
+            for (int k = 0; k < 16; k++) worst = std::max(worst, std::fabs(skin[j * 16 + k] - (k % 5 == 0 ? 1.0f : 0.0f)));
+        std::printf("%zu bones, %zu joints, %zu vertices (%s), rest pose vs bind matrices: max error %g\n", sk.bones.size(),
+                    sk.inverse_bind.size(), md.pos.size() / 3, md.joints.empty() ? "not skinned" : "skinned", worst);
+        if (argc - a > 3) {
+            Bytes ab;
+            int ai = g.find(fnv1a64(argv[a + 3]));
+            Animation an;
+            if (ai < 0 || !g.read(g.files()[ai], ab, err) || !an.parse(ab, err)) { std::fprintf(stderr, "animation: %s\n", err.c_str()); return 1; }
+            int matched = 0;
+            for (const BoneTrack &t : an.tracks) matched += sk.find(t.bone) >= 0;
+            std::printf("animation: %u frames at %u fps%s, %zu tracks (%d bones matched)\n", an.frames, an.fps, an.loops ? ", loops" : "",
+                        an.tracks.size(), matched);
+            std::vector<float> posed;  // (bones the first frame moves far from their rest place)
+            float fr0 = getenv("RIG_FRAME") ? (float)atof(getenv("RIG_FRAME")) : 0;
+            evaluate_pose(sk, &an, fr0, posed);
+            std::vector<float> pskin;  // (the skinned vertex that moves furthest)
+            skin_matrices(sk, posed, pskin);
+            float far = 0;
+            size_t farv = 0;
+            for (size_t v = 0; v < md.joints.size() / 4; v++) {
+                float P[3] = {0, 0, 0};
+                for (int k = 0; k < 4; k++) {
+                    float wt = md.weights[v * 4 + k];
+                    const float *M = &pskin[md.joints[v * 4 + k] * 16], *p = &md.pos[v * 3];
+                    for (int r = 0; r < 3; r++) P[r] += wt * (M[r] * p[0] + M[4 + r] * p[1] + M[8 + r] * p[2] + M[12 + r]);
+                }
+                float d = std::sqrt((P[0] - md.pos[v * 3]) * (P[0] - md.pos[v * 3]) + (P[1] - md.pos[v * 3 + 1]) * (P[1] - md.pos[v * 3 + 1]) +
+                                    (P[2] - md.pos[v * 3 + 2]) * (P[2] - md.pos[v * 3 + 2]));
+                if (d > far) far = d, farv = v;
+            }
+            if (!md.joints.empty())
+                std::printf("furthest vertex %zu moved %.3f: joints %d %d %d %d weights %.3f %.3f %.3f %.3f\n", farv, far, md.joints[farv * 4],
+                            md.joints[farv * 4 + 1], md.joints[farv * 4 + 2], md.joints[farv * 4 + 3], md.weights[farv * 4],
+                            md.weights[farv * 4 + 1], md.weights[farv * 4 + 2], md.weights[farv * 4 + 3]);
+            for (size_t b = 0; b < sk.bones.size(); b++) {
+                float d = 0;
+                for (int c = 12; c < 15; c++) d += (posed[b * 16 + c] - world[b * 16 + c]) * (posed[b * 16 + c] - world[b * 16 + c]);
+                if (std::sqrt(d) > 0.05f)
+                    std::printf("  %s moved %.3f: rest %.3f %.3f %.3f, frame 0 %.3f %.3f %.3f\n", sk.bones[b].name.c_str(), std::sqrt(d),
+                                world[b * 16 + 12], world[b * 16 + 13], world[b * 16 + 14], posed[b * 16 + 12], posed[b * 16 + 13], posed[b * 16 + 14]);
+            }
+        }
     } else if (cmd == "names" && argc - a > 2) {
         std::printf("%zu names loaded\n", g.names().load_list(argv[a + 2]));
         g.refresh_names();

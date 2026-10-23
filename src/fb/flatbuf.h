@@ -25,6 +25,7 @@ struct Vec {
     std::string_view string(uint32_t i) const;
     const uint8_t *bytes() const { return pos <= b.n ? b.p + pos : nullptr; }  // (a [ubyte] vector)
     bool bytes_ok() const { return pos <= b.n && count <= b.n - pos; }
+    bool fits(size_t elem) const { return pos <= b.n && count <= (b.n - pos) / elem; }  // (count elements in the buffer)
 };
 
 struct Table {

@@ -9,7 +9,7 @@ endif()
 find_package(SDL3 REQUIRED CONFIG)
 
 add_library(lscore STATIC
-  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp
+  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp src/formats/skeleton.cpp src/formats/meshio.cpp src/formats/gltf.cpp src/formats/importer.cpp src/fb/builder.cpp src/core/json.cpp
   third_party/lz4/lz4.c third_party/miniz/miniz.c
   src/vfs/codec.cpp src/vfs/nso.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp)
 target_include_directories(lscore PUBLIC src third_party/lz4 third_party/miniz)
@@ -33,7 +33,7 @@ else()
   target_link_libraries(imgui PUBLIC SDL3::SDL3 OpenGL::GL)
 endif()
 
-add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp
+add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp src/app/animview.cpp
   third_party/imguizmo/src/ImGuizmo.cpp)
 target_include_directories(legends-studio PRIVATE third_party/imguizmo/src)
 target_link_libraries(legends-studio lscore imgui)

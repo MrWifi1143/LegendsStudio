@@ -27,6 +27,9 @@
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
 #include "gl.h"
+#include "animview.h"
+#include "formats/gltf.h"
+#include "formats/importer.h"
 #include "levelview.h"
 #include "settings.h"
 
@@ -58,10 +61,16 @@ struct App {
     std::string pending_folder;  // (folder dialog results, from SDL's callback thread)
     int pending_kind = 0;        // 1 Z-A romfs, 2 Arceus romfs, 3 / 6 Z-A / Arceus mods folder, 4 / 5 Z-A / Arceus recomp folder
     SDL_Mutex *pending_lock = nullptr;
+    SDL_Window *win = nullptr;
+    std::string model_target;       // the .trmdl being exported / imported over
+    std::string import_file;        // (the import window: a file chosen)
+    float import_scale = 1;
+    bool import_keep = false, show_import = false;
     bool show_settings = false, show_new_mod = false;
     char new_mod[128] = "";
     std::atomic<bool> busy{false};  // (a background job owns the game: the panels wait)
     LevelView lv;                   // the level editor
+    AnimView av;                    // the animation editor
     bool show_open_scene = false;
     char scene_filter[256] = "";
     std::vector<int> scenes;        // files() indices of the named scenes
@@ -82,6 +91,8 @@ void logf(const char *fmt, ...) {
 }
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
+
+static const char *kVersion = "0.2.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -218,6 +229,33 @@ void save_level() {
     logf(saved ? "Saved %d level file(s) into the mod" : "Nothing changed in the level", saved);
 }
 
+void open_anim(const std::string &path) {
+    if (!g.game) return;
+    std::string err;
+    if (g.av.hint_names.empty()) {  // (the other game's animation names: Arceus's packs share Z-A's naming)
+        Names other;
+        other.load_list(names_file(g.game->kind() == GameKind::ZA ? GameKind::Arceus : GameKind::ZA));
+        for (const auto &[h, n] : other.all())
+            if (n.size() > 6 && n.compare(n.size() - 6, 6, ".tranm") == 0) g.av.hint_names.push_back(n);
+        if (g.av.hint_names.empty()) g.av.hint_names.push_back("");
+    }
+    if (g.av.open(*g.game, path, err)) {
+        logf("Animation editor %s: %s", path.c_str(), g.av.status.c_str());
+        if (g.av.names_learnt) {
+            g.game->names().save(names_file(g.game->kind()));
+            g.shown_dirty = true;
+            logf("  %zu animation names found in its pack", g.av.names_learnt);
+        }
+    } else logf("Could not open %s: %s", path.c_str(), err.c_str());
+}
+
+void save_anim() {
+    if (!g.game || !g.av.is_open()) return;
+    std::string err;
+    if (g.av.save(*g.game, err)) logf("%s", g.av.status.c_str()), g.shown_dirty = true;
+    else logf("Not saved: %s", err.c_str());
+}
+
 void open_scene_window() {
     if (!g.show_open_scene || !g.game) return;
     ImGui::SetNextWindowSize(ImVec2(760, 480), ImGuiCond_FirstUseEver);
@@ -274,6 +312,62 @@ void folder_cb(void *kind, const char *const *list, int) {
     SDL_UnlockMutex(g.pending_lock);
 }
 
+void export_cb(void *, const char *const *list, int) {
+    if (!list || !list[0]) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 8;  // (glTF to write)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
+void import_cb(void *, const char *const *list, int) {
+    if (!list || !list[0]) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 9;  // (a model file to import)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
+void run_import() {
+    if (!g.game || g.model_target.empty() || g.import_file.empty()) return;
+    std::string err;
+    ImportScene sc;
+    if (!load_import(g.import_file, sc, err)) { logf("Import: %s", err.c_str()); return; }
+    for (const std::string &w : sc.warnings) logf("  %s", w.c_str());
+    ImportOptions opt;
+    opt.scale = g.import_scale, opt.keep_unmatched = g.import_keep;
+    ImportResult r;
+    if (!import_model(*g.game, g.model_target, sc, opt, r, err)) { logf("Import: %s", err.c_str()); return; }
+    for (auto &[path, data] : r.files) {
+        int fi = g.game->find(fnv1a64(path));
+        g.game->names().add(path);
+        g.game->refresh_names();
+        if (fi < 0 || !g.game->write_mod(g.game->files()[fi], data, err)) { logf("Import: not saved (%s): %s", path.c_str(), err.c_str()); return; }
+    }
+    for (const std::string &n : r.notes) logf("Import: %s", n.c_str());
+    logf("Import: %zu files saved into the mod", r.files.size());
+    g.shown_dirty = true;
+    g.show_import = false;
+    open_anim(g.model_target);  // (to look at it)
+}
+
+void import_window() {
+    if (!g.show_import || !g.game) return;
+    ImGui::SetNextWindowSize(ImVec2(620, 260), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Import model", &g.show_import)) {
+        ImGui::TextWrapped("Replaces the geometry of %s with the meshes of", g.model_target.c_str());
+        ImGui::TextColored(ImVec4(.6f, .85f, 1, 1), "%s", g.import_file.c_str());
+        ImGui::TextDisabled("Meshes named like the model's shapes (as exported) replace those shapes; others go to its biggest one.");
+        ImGui::TextDisabled("Materials and joints are matched by name. Textures stay the game's own.");
+        ImGui::SetNextItemWidth(120);
+        ImGui::InputFloat("Scale", &g.import_scale, 0.1f, 1, "%.3f");
+        ImGui::Checkbox("Keep shapes the file doesn't replace", &g.import_keep);
+        if (g.game->mod().empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "Open or make a mod first (File > New mod).");
+        else if (ImGui::Button("Import into the mod")) run_import();
+    }
+    ImGui::End();
+}
+
 void apply_pending_folder() {
     SDL_LockMutex(g.pending_lock);
     std::string f = g.pending_folder;
@@ -282,6 +376,17 @@ void apply_pending_folder() {
     g.pending_kind = 0;
     SDL_UnlockMutex(g.pending_lock);
     if (!k) return;
+    if (k == 8) {  // export
+        std::string err;
+        if (g.game && export_gltf(*g.game, g.model_target, f, err)) logf("Exported %s to %s", g.model_target.c_str(), f.c_str());
+        else logf("Export: %s", err.c_str());
+        return;
+    }
+    if (k == 9) {  // import: options first
+        g.import_file = f;
+        g.show_import = true;
+        return;
+    }
     if (k == 7) {  // a hash list
         if (!g.game) return;
         size_t n = g.game->names().load_list(f);
@@ -325,6 +430,11 @@ void menu_bar(SDL_Window *win) {
     if (ImGui::BeginMenu("Level", g.game != nullptr && !g.busy)) {
         if (ImGui::MenuItem(g.game && g.game->kind() == GameKind::Arceus ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         if (ImGui::MenuItem("Save level into the mod", nullptr, false, g.lv.is_open())) save_level();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Model", g.game != nullptr && !g.busy)) {
+        ImGui::TextDisabled("Select a .trmdl in Files: Inspector opens it, exports it or imports over it.");
+        if (ImGui::MenuItem("Save skeleton / animations into the mod", nullptr, false, g.av.is_open())) save_anim();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools", g.game != nullptr && !g.busy)) {
@@ -494,6 +604,21 @@ void inspector_panel() {
     ImGui::TextDisabled("%zu bytes", g.sel_data.size());
     if (!g.schema_note.empty()) ImGui::TextDisabled("schema: %s", g.schema_note.c_str());
     if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trscn") == 0 && ImGui::Button("Open in level editor")) open_level(f.path);
+    if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trmdl") == 0 && ImGui::Button("Open in animation editor")) open_anim(f.path);
+    if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trmdl") == 0) {
+        ImGui::SameLine();
+        if (ImGui::Button("Export to glTF...")) {
+            static const SDL_DialogFileFilter flt[] = {{"glTF binary", "glb"}, {"glTF", "gltf"}};
+            g.model_target = f.path;
+            SDL_ShowSaveFileDialog(export_cb, nullptr, g.win, flt, 2, nullptr);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Import model...")) {
+            static const SDL_DialogFileFilter flt[] = {{"3D models", "glb;gltf;obj"}, {"All files", "*"}};
+            g.model_target = f.path;
+            SDL_ShowOpenFileDialog(import_cb, nullptr, g.win, flt, 2, nullptr, false);
+        }
+    }
     if (ImGui::BeginTabBar("views")) {
         if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
             if (ImGui::Button("Save to mod") && g.sel_dirty) {
@@ -572,7 +697,8 @@ int main(int argc, char **argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_Window *win = SDL_CreateWindow("Legends Studio", 1600, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_Window *win = SDL_CreateWindow((std::string("Legends Studio ") + kVersion).c_str(), 1600, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    g.win = win;
     if (!win) { SDL_Log("SDL_CreateWindow: %s", SDL_GetError()); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     SDL_GL_MakeCurrent(win, gl);
@@ -583,7 +709,7 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout3.ini";  // (3: with the level editor's windows)
+    static std::string ini = Settings::dir() + "/layout4.ini";  // (4: with the level and animation editors' windows)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui::StyleColorsDark();
@@ -596,9 +722,14 @@ int main(int argc, char **argv) {
         if (oodle_load(g.set.oodle_lib, err)) logf("Oodle loaded from %s", g.set.oodle_lib.c_str());
     }
     scan_mods();
-    logf("Legends Studio. Settings: %s", Settings::dir().c_str());
+    logf("Legends Studio %s. Settings: %s", kVersion, Settings::dir().c_str());
     if (g.set.last_game == "za" && !g.set.romfs_za.empty()) open_game(GameKind::ZA);
     else if (g.set.last_game == "pla" && !g.set.romfs_pla.empty()) open_game(GameKind::Arceus);
+    for (int i = 1; i + 1 < argc; i++)  // --mod <name>: that mod open
+        if (!std::strcmp(argv[i], "--mod") && g.game) {
+            g.game->set_mod(mods_dir() + "/" + argv[i + 1] + "/romfs");
+            logf("Mod %s open", argv[i + 1]);
+        }
     for (int i = 1; i + 1 < argc; i++)  // --area <name>: open an Arceus area in the level editor
         if (!std::strcmp(argv[i], "--area") && g.game) open_level(argv[i + 1]);
     for (int i = 1; i + 1 < argc; i++)  // --select <game path>: open that file (and show it in the list)
@@ -612,7 +743,10 @@ int main(int argc, char **argv) {
             select_file(fi);
             std::string p = argv[i + 1];
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) open_level(p);
+            if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmdl") == 0) open_anim(p);
         }
+    for (int i = 1; i + 1 < argc; i++)  // --bone <name>: select a bone in the animation editor
+        if (!std::strcmp(argv[i], "--bone") && !g.av.select_bone(argv[i + 1])) logf("%s: no such bone", argv[i + 1]);
 
     for (bool run = true; run;) {
         for (SDL_Event e; SDL_PollEvent(&e);) {
@@ -637,6 +771,9 @@ int main(int argc, char **argv) {
             ImGuiID rtop = ImGui::DockBuilderSplitNode(rcol, ImGuiDir_Up, 0.5f, nullptr, &right);
             ImGui::DockBuilderDockWindow("Files", left);
             ImGui::DockBuilderDockWindow("Level", center);
+            ImGui::DockBuilderDockWindow("Animation", center);
+            ImGui::DockBuilderDockWindow("Bones", rtop);
+            ImGui::DockBuilderDockWindow("Bone", right);
             ImGui::DockBuilderDockWindow("Objects", rtop);
             ImGui::DockBuilderDockWindow("Inspector", rtop);
             ImGui::DockBuilderDockWindow("Properties", right);
@@ -651,11 +788,13 @@ int main(int argc, char **argv) {
             g.lv.window(*g.game);
             g.lv.objects_window();
             g.lv.properties_window(*g.game);
+            if (g.av.is_open()) g.av.windows(*g.game);
         }
         open_scene_window();
         log_panel();
         settings_window(win);
         new_mod_window();
+        import_window();
         ImGui::Render();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);

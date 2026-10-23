@@ -17,6 +17,9 @@ struct MeshPart {
 
 struct Model {
     std::vector<float> pos, nrm;      // xyz per vertex
+    std::vector<uint8_t> joints;      // 4 joint indices per vertex (skinned models; empty otherwise)
+    std::vector<float> weights;       // 4 weights per vertex
+    std::string skeleton;             // the .trskl the .trmdl names ("" none)
     std::vector<uint32_t> idx;
     std::vector<MeshPart> parts;
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};  // bounds
