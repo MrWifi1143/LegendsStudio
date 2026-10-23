@@ -1,6 +1,7 @@
 #include "levelview.h"
 
 #include <algorithm>
+#include "../formats/material.h"
 #include <cctype>
 #include <cstdlib>
 #include <cmath>
@@ -338,8 +339,100 @@ bool LevelView::window(Game &g) {
     }
     if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         sel_ = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);
+    // a right click that didn't turn the camera: the menu of the object under the mouse
+    if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+        ImVec2 d = io.MouseClickedPos[ImGuiMouseButton_Right];
+        if (std::fabs(io.MousePos.x - d.x) < 4 && std::fabs(io.MousePos.y - d.y) < 4) {
+            int hit = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);
+            if (hit >= 0) sel_ = hit, ImGui::OpenPopup("##object");
+        }
+    }
+    context_menu(g);
     ImGui::End();
     return changed;
+}
+
+void LevelView::context_menu(Game &g) {
+    static const bool test = std::getenv("LS_TEST_MENU") != nullptr;  // (screenshots: the menu opens by itself)
+    static int frames = 0;
+    if (test && sel_ >= 0 && ++frames == 120) ImGui::OpenPopup("##object");
+    if (test) ImGui::SetNextWindowPos(ImVec2(ImGui::GetMainViewport()->Pos.x + 700, ImGui::GetMainViewport()->Pos.y + 260), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopup("##object")) return;
+    if (sel_ < 0 || !level_) { ImGui::EndPopup(); return; }
+    const LevelObject &o = level_->objects[sel_];
+    std::string title = o.name.empty() || o.name == "none" ? o.model.substr(o.model.rfind('/') + 1) : o.name;
+    ImGui::TextDisabled("%s", title.c_str());
+    ImGui::Separator();
+    if (ImGui::MenuItem("Frame", "F")) frame_selection();
+    if (o.kind != PlaceKind::None) {
+        if (ImGui::MenuItem("Move", "W", op_ == 0)) op_ = 0;
+        if (ImGui::MenuItem("Rotate", "E", op_ == 1)) op_ = 1;
+        if (ImGui::MenuItem("Scale", "R", op_ == 2)) op_ = 2;
+    } else ImGui::TextDisabled("(its placement can't be changed)");
+    std::vector<std::string> models;  // (its own model and its parts')
+    for (const LevelObject &x : level_->objects)
+        if ((&x == &o || x.owner == sel_) && !x.model.empty() && x.model[0] != '@' && x.model[0] != '#' &&
+            std::find(models.begin(), models.end(), x.model) == models.end())
+            models.push_back(x.model);
+    for (const std::string &m : models) {
+        ImGui::Separator();
+        ImGui::PushID(m.c_str());
+        std::string label = m.substr(m.rfind('/') + 1);
+        if (models.size() > 1) {
+            if (!ImGui::BeginMenu(label.c_str())) { ImGui::PopID(); continue; }
+        } else if (label != title) ImGui::TextDisabled("%s", label.c_str());
+        auto it = menu_mats_.find(m);
+        if (it == menu_mats_.end()) {
+            std::string err;
+            it = menu_mats_.emplace(m, std::map<std::string, Material>{}).first;
+            load_materials(g, m, it->second, err);
+        }
+        if (test && frames > 125 && !ImGui::IsPopupOpen("Textures")) ImGui::OpenPopup("Textures");
+        if (ImGui::BeginMenu("Textures", !it->second.empty())) {
+            bool first = true;
+            int with_tex = 0;
+            for (auto &[mn, mat] : it->second) with_tex += !mat.textures.empty();
+            bool grouped = with_tex > 2;  // (many materials: one submenu each)
+            for (auto &[mn, mat] : it->second) {
+                if (mat.textures.empty()) continue;
+                if (grouped) {
+                    if (test && first && frames > 128 && !ImGui::IsPopupOpen(mn.c_str())) ImGui::OpenPopup(mn.c_str());
+                    if (!ImGui::BeginMenu(mn.c_str())) continue;
+                } else ImGui::SeparatorText(mn.c_str());
+                std::vector<std::pair<std::string, std::string>> slots(mat.textures.begin(), mat.textures.end());
+                std::stable_partition(slots.begin(), slots.end(), [](auto &x) { return x.first == "BaseColorMap"; });  // (the colour map first)
+                for (auto &[slot, path] : slots) {
+                    std::string file = path.substr(path.rfind('/') + 1), lbl = slot + "   " + file;
+                    if (test && first && frames > 130 && !ImGui::IsPopupOpen(lbl.c_str())) ImGui::OpenPopup(lbl.c_str());
+                    first = false;
+                    if (ImGui::BeginMenu(lbl.c_str())) {
+                        unsigned id = textures().get(path);
+                        textures().pump(g, 20);
+                        const TexCache::Entry *e = textures().entry(path);
+                        if (id) ImGui::Image((ImTextureID)(intptr_t)id, ImVec2(128, 128 * (float)e->h / (float)std::max(1u, e->w)));
+                        if (e && e->id) ImGui::TextDisabled("%ux%u %s", e->w, e->h, e->format.c_str());
+                        else if (e && !e->err.empty()) ImGui::TextDisabled("%s", e->err.c_str());
+                        if (ImGui::MenuItem("Export PNG...")) ask = Ask::ExportTexture, ask_path = path;
+                        if (ImGui::MenuItem("Replace with PNG...")) ask = Ask::ReplaceTexture, ask_path = path;
+                        if (ImGui::MenuItem("Show in Files")) ask = Ask::ShowFile, ask_path = path;
+                        ImGui::EndMenu();
+                    }
+                }
+                if (grouped) ImGui::EndMenu();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("All in the Materials panel")) ask = Ask::Materials, ask_path = m;
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Edit model (rig, materials, animations)")) want_model = m;
+        if (ImGui::MenuItem("Export to glTF...")) ask = Ask::ExportModel, ask_path = m;
+        if (ImGui::MenuItem("Import model over it...")) ask = Ask::ImportModel, ask_path = m;
+        if (ImGui::MenuItem("Show in Files")) ask = Ask::ShowFile, ask_path = m;
+        if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(m.c_str());
+        if (models.size() > 1) ImGui::EndMenu();
+        ImGui::PopID();
+    }
+    ImGui::EndPopup();
 }
 
 void LevelView::objects_window() {

@@ -2,6 +2,7 @@
 // click to select (a ray against each object's box in its own space), and a gizmo that moves, turns or scales the
 // selection (Level::set_world writes the game's own placement bytes).
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +37,10 @@ public:
     void properties_window(Game &g);
     std::string status;
     std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
+    // the right-click menu's requests, carried out by main (file dialogs, the other editors)
+    enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile };
+    Ask ask = Ask::None;
+    std::string ask_path;
     bool focus = false;  // (bring the Level window to the front next frame)
 
 private:
@@ -48,6 +53,8 @@ private:
     int pick(float mx, float my, int w, int h);
     void view_proj(int w, int h, float view[16], float proj[16]);
     bool shown(int layer) const;
+    void context_menu(Game &g);
+    std::map<std::string, std::map<std::string, Material>> menu_mats_;  // (materials of the models a menu showed)
     std::unique_ptr<Level> level_;
     std::vector<GpuModel> gpu_;
     int sel_ = -1;

@@ -129,7 +129,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.3.0-alpha";
+static const char *kVersion = "0.3.1-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1154,6 +1154,38 @@ int main(int argc, char **argv) {
             g.lv.objects_window();
             g.lv.properties_window(*g.game);
             if (!g.lv.want_model.empty()) open_anim(g.lv.want_model), g.lv.want_model.clear();
+            if (g.lv.ask != LevelView::Ask::None) {  // (the level view's right-click menu)
+                const std::string p = g.lv.ask_path;
+                switch (g.lv.ask) {
+                case LevelView::Ask::Materials: open_anim(p), g.av.focus_materials = 10; break;
+                case LevelView::Ask::ExportTexture: ask_texture_export(p); break;
+                case LevelView::Ask::ReplaceTexture: ask_texture_replace(p); break;
+                case LevelView::Ask::ExportModel: {
+                    static const SDL_DialogFileFilter flt[] = {{"glTF binary", "glb"}, {"glTF", "gltf"}};
+                    g.model_target = p;
+                    SDL_ShowSaveFileDialog(export_cb, nullptr, g.win, flt, 2, nullptr);
+                    break;
+                }
+                case LevelView::Ask::ImportModel: {
+                    static const SDL_DialogFileFilter flt[] = {{"3D models", "glb;gltf;obj"}, {"All files", "*"}};
+                    g.model_target = p;
+                    SDL_ShowOpenFileDialog(import_cb, nullptr, g.win, flt, 2, nullptr, false);
+                    break;
+                }
+                case LevelView::Ask::ShowFile: {
+                    int fi = g.game->find(fnv1a64(p));
+                    if (fi >= 0) {
+                        std::snprintf(g.filter, sizeof g.filter, "%s", p.c_str());
+                        g.type_filter = 0, g.shown_dirty = true;
+                        select_file(fi);
+                        ImGui::SetWindowFocus("Inspector");
+                    }
+                    break;
+                }
+                default: break;
+                }
+                g.lv.ask = LevelView::Ask::None;
+            }
             if (g.av.is_open()) {
                 g.av.windows(*g.game);
                 g.av.textures_window();

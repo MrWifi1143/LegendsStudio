@@ -36,7 +36,9 @@ start. File > Settings > Interface sets the size and the theme (dark / light / c
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
 middle-drag pans, the wheel zooms, F frames the selection. Click an object, then W / E / R for move / rotate /
-scale. "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
+scale. Right-click an object (without dragging) for its menu: frame it, move / rotate /
+scale, its model's **Textures** (each with a preview, Export PNG and Replace with PNG), edit the model, export it to
+glTF or import a model over it. "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
 occluders. Objects lists everything (and the scene's layers), Properties edits the numbers. Level > Save into the
 mod writes what changed; pick the mod on the recomp's start screen to play it.
 
