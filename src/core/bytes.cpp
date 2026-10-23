@@ -3,6 +3,12 @@
 #include <cstdio>
 #include <filesystem>
 
+#ifdef _WIN32
+#define fseeko _fseeki64  // (64-bit offsets: Z-A's data.trpfs is 4.7 GB)
+#define ftello _ftelli64
+
+#endif
+
 namespace ls {
 
 bool read_file(const std::string &path, Bytes &out, uint64_t offset, uint64_t size) {
@@ -14,7 +20,7 @@ bool read_file(const std::string &path, Bytes &out, uint64_t offset, uint64_t si
         size = end > (long long)offset ? (uint64_t)end - offset : 0;
     }
     out.resize(size);
-    bool ok = fseeko(f, (off_t)offset, SEEK_SET) == 0 && std::fread(out.data(), 1, size, f) == size;
+    bool ok = fseeko(f, (long long)offset, SEEK_SET) == 0 && std::fread(out.data(), 1, size, f) == size;
     std::fclose(f);
     if (!ok) out.clear();
     return ok;

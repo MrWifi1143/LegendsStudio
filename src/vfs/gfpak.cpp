@@ -1,5 +1,7 @@
 #include "gfpak.h"
 
+#include "lz4.h"
+
 #include <algorithm>
 
 namespace ls {
@@ -69,6 +71,29 @@ bool Gfpak::read(size_t i, Bytes &out, std::string &err) const {
     if (!read_file(path_, in, e.offset, e.packed)) { err = "GFPAK: read failed"; return false; }
     out.resize(e.size);
     return decompress(e.codec, in.data(), in.size(), out.data(), e.size, err);
+}
+
+bool Gfpak::replace_entry(Bytes &pack, size_t i, const Bytes &data, std::string &err) {
+    const uint8_t *p = pack.data();
+    size_t n = pack.size();
+    if (n < 0x28 || std::memcmp(p, "GFLXPACK", 8)) { err = "not a GFPAK"; return false; }
+    int32_t files = rd<int32_t>(p, n, 0x10);
+    uint64_t ftab = rd<uint64_t>(p, n, 0x18);
+    if (i >= (size_t)files || ftab + (i + 1) * 0x18 > n) { err = "GFPAK: no such entry"; return false; }
+    Bytes comp((size_t)LZ4_compressBound((int)data.size()));
+    int cn = LZ4_compress_default((const char *)data.data(), (char *)comp.data(), (int)data.size(), (int)comp.size());
+    if (cn <= 0) { err = "LZ4 compression failed"; return false; }
+    uint64_t at = (pack.size() + 0xF) & ~0xFull;  // (payloads are 16-aligned)
+    pack.resize(at + (size_t)cn, 0);
+    std::memcpy(pack.data() + at, comp.data(), (size_t)cn);
+    uint8_t *e = pack.data() + ftab + i * 0x18;  // {u16 level, u16 compression, i32 size, i32 packed, i32 pad, i64 offset}
+    uint16_t ctype = 2;  // LZ4
+    int32_t size = (int32_t)data.size(), packed = cn;
+    std::memcpy(e + 2, &ctype, 2);
+    std::memcpy(e + 4, &size, 4);
+    std::memcpy(e + 8, &packed, 4);
+    std::memcpy(e + 0x10, &at, 8);
+    return true;
 }
 
 }  // namespace ls

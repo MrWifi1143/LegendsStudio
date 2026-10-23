@@ -184,6 +184,7 @@ void discover_all() {
     }
     found += gm->names().expand([&](uint64_t h) { return gm->has_hash(h); });
     gm->refresh_names();
+    found += gm->follow_scenes();
     gm->names().save(names_file(gm->kind()));
     g.shown_dirty = true;
     logf("Name discovery: %zu files read, %zu unreadable, %zu new names", read, failed, found);
@@ -221,6 +222,24 @@ void open_scene_window() {
     if (!g.show_open_scene || !g.game) return;
     ImGui::SetNextWindowSize(ImVec2(760, 480), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Open scene", &g.show_open_scene)) {
+        bool pla = g.game->kind() == GameKind::Arceus;
+        static std::vector<std::string> areas;  // (Arceus: the areas with placement)
+        if (pla && areas.empty()) {
+            const std::string pre = "bin/field/param/placement/";
+            for (const FileRef &f : g.game->files())
+                if (f.path.rfind(pre, 0) == 0) {
+                    std::string a = f.path.substr(pre.size(), f.path.find('/', pre.size()) - pre.size());
+                    if (std::find(areas.begin(), areas.end(), a) == areas.end()) areas.push_back(a);
+                }
+            std::sort(areas.begin(), areas.end());
+        }
+        if (pla) {
+            ImGui::TextDisabled("Arceus areas (ha_area00 = Jubilife Village, 01 Obsidian Fieldlands, 02 Crimson Mirelands, ...)");
+            for (const std::string &a : areas)
+                if (ImGui::Selectable(a.c_str())) { open_level(a); g.show_open_scene = false; }
+            ImGui::End();
+            return;
+        }
         if (g.scenes.empty())
             for (int i = 0; i < (int)g.game->files().size(); i++) {
                 const std::string &p = g.game->files()[i].path;
@@ -304,7 +323,7 @@ void menu_bar(SDL_Window *win) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Level", g.game != nullptr && !g.busy)) {
-        if (ImGui::MenuItem("Open scene...")) g.show_open_scene = true;
+        if (ImGui::MenuItem(g.game && g.game->kind() == GameKind::Arceus ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         if (ImGui::MenuItem("Save level into the mod", nullptr, false, g.lv.is_open())) save_level();
         ImGui::EndMenu();
     }
@@ -580,6 +599,8 @@ int main(int argc, char **argv) {
     logf("Legends Studio. Settings: %s", Settings::dir().c_str());
     if (g.set.last_game == "za" && !g.set.romfs_za.empty()) open_game(GameKind::ZA);
     else if (g.set.last_game == "pla" && !g.set.romfs_pla.empty()) open_game(GameKind::Arceus);
+    for (int i = 1; i + 1 < argc; i++)  // --area <name>: open an Arceus area in the level editor
+        if (!std::strcmp(argv[i], "--area") && g.game) open_level(argv[i + 1]);
     for (int i = 1; i + 1 < argc; i++)  // --select <game path>: open that file (and show it in the list)
         if (!std::strcmp(argv[i], "--select") && g.game) {
             int fi = g.game->find(fnv1a64(argv[i + 1]));

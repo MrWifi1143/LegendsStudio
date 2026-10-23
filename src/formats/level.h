@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../vfs/game.h"
+#include "model.h"
 #include "scene.h"
 
 namespace ls {
@@ -23,7 +24,9 @@ struct LevelFile {
 };
 
 // where an object's placement is stored
-enum class PlaceKind { None, Srt, Matrix };  // Srt: 9 floats scale / rotation / translation; Matrix: 16 floats
+// Srt: 3 x 3 floats scale / rotation / translation (Z-A); Matrix: 16 floats; Fields: Arceus's placement tables - nine
+// separate float fields (position, rotation in degrees, scale; at[] -1 where the file leaves one at its default)
+enum class PlaceKind { None, Srt, Matrix, Fields };
 
 struct LevelObject {
     std::string name, type, model;  // type: "object", "group", "instance", "template", "template part"
@@ -34,7 +37,8 @@ struct LevelObject {
     PlaceKind kind = PlaceKind::None;
     int layer = 0;                  // Level::layers: the (sub-)scene it comes from
     int file = -1;                  // Level::files
-    size_t at[3] = {0, 0, 0};       // Srt: byte offsets of scale, rotation, translation; Matrix: at[0]
+    int64_t at[9] = {0, 0, 0, -1, -1, -1, -1, -1, -1};  // Srt: offsets of scale, rotation, translation; Matrix: at[0];
+                                                       // Fields: position x y z, rotation x y z, scale x y z
 };
 
 // a scene or sub-scene of the level (SubScene entries: the room, its gimmicks, alternative "replace" states...)
@@ -52,7 +56,10 @@ struct Level {
     std::vector<LevelObject> objects;
     std::vector<std::string> models;  // distinct .trmdl paths (objects refer by index)
     std::vector<std::string> warnings;
+    std::vector<Model> inline_models;  // models made here (Arceus's terrain): models[] entries "@<index>"
     bool load(Game &g, const std::string &scene_path, std::string &err);
+    // Arceus: an area ("ha_area00"): its terrain (heightfield, trees) and its placed props (bg_parts)
+    bool load_area(Game &g, const std::string &area, std::string &err);
     // an editable object's placement -> its bytes (and the world matrices of everything it moves)
     void set_world(int obj, const float m[16]);
 };

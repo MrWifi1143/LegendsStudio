@@ -3,8 +3,8 @@
 #include "../core/bytes.h"
 
 #include <SDL3/SDL.h>
-#include <lz4.h>
-#include <zlib.h>
+#include "lz4.h"
+#include "miniz.h"  // (zlib-compatible: uncompress)
 
 #include <cstdlib>
 #include <cstring>
@@ -95,7 +95,7 @@ bool oodle_server_start(const std::string &root, std::string &err) {
     namespace fs = std::filesystem;
     std::error_code ec;
     std::string exe;
-    for (const char *rel : {"/build/lasrecomp", "/lasrecomp", "/build/lasrecomp.exe", "/lasrecomp.exe", "/LZA-Recomp.exe"})
+    for (const char *rel : {"/build/lasrecomp", "/lasrecomp", "/ZARecomp.exe", "/PLARecomp.exe", "/build/lasrecomp.exe", "/lasrecomp.exe"})
         if (fs::exists(root + rel, ec)) { exe = root + rel; break; }
     if (exe.empty()) { err = "no recomp (build/lasrecomp) in " + root; return false; }
     const char *args[] = {exe.c_str(), "extracted", "--oodle-server", nullptr};

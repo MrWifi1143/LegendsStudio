@@ -8,3 +8,5 @@ exefs/
 *.keys
 oo2core*
 liboo2core*
+build-win/
+build-*/

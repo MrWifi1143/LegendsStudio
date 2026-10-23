@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 #include "../fb/flatbuf.h"
 #include "model.h"
@@ -141,7 +143,7 @@ struct Loader {
             if (!fo) { all = false; continue; }
             float *dst = k == 0 ? s : k == 1 ? r : t;
             std::memcpy(dst, d.data() + base + tr.pos + fo, 12);
-            o.at[k] = base + tr.pos + fo;
+            o.at[k] = (int64_t)(base + tr.pos + fo);
         }
         mat_from_srt(s, r, t, o.local);
         if (all) o.kind = PlaceKind::Srt, o.file = fi;
@@ -169,7 +171,7 @@ struct Loader {
             o.parent = parent;
             o.kind = PlaceKind::Matrix;
             o.file = fi;
-            o.at[0] = (size_t)(v.bytes() - d.data()) + i;
+            o.at[0] = (int64_t)(v.bytes() - d.data()) + i;
             o.owner = (int)lv.objects.size();
             o.layer = layer;
             update_world(o);
@@ -270,6 +272,159 @@ bool Level::load(Game &g, const std::string &path, std::string &err) {
     return true;
 }
 
+// ---- Arceus
+// bin/field/terrain/<area>/<area>_terrain_table.bin {0 terrain base path}; <base>.trhf {..., 1 cell size {x, height, z},
+// 3 / 4 samples per side, 5 heights: [f32] 0..1}; <base>.trtrr {..., 4 [{0 model, 1 [.trins]}]} (trees, beside it);
+// bin/field/param/placement/<area>/bg_parts/bg_parts.bin {0 [{0 name, 2 FNV of the model's name, 4 [{7 position,
+// 8 rotation (degrees), 9 scale: {0 x, 1 y, 2 z}}]}]}: models in bin/field/model/pack/<name>.trmdl
+static bool read_path(Game &g, const std::string &path, Bytes &out) {
+    int i = g.find(fnv1a64(path));
+    std::string err;
+    return i >= 0 && g.read(g.files()[i], out, err);
+}
+
+bool Level::load_area(Game &g, const std::string &area, std::string &err) {
+    *this = Level();
+    scene_path = area;
+    layers.push_back(LevelLayer{area, -1, true, 0});
+    Loader ld{g, *this, 0, 0, {}};
+    // terrain
+    Bytes tt;
+    std::string tdir = "bin/field/terrain/" + area + "/";
+    if (read_path(g, tdir + area + "_terrain_table.bin", tt)) {
+        // {2 width, 3 depth, 4 [{0 [chunk base paths]}]}: chunk "<name>_<x>_<z>"
+        fb::Table r = fb::Table::root(fb::Buf{tt.data(), tt.size()});
+        std::vector<std::string> bases;
+        fb::Vec rows = r.vec(4);
+        for (uint32_t i = 0; i < rows.count; i++) {
+            fb::Vec cs = rows.table(i).vec(0);
+            for (uint32_t k = 0; k < cs.count; k++) bases.emplace_back(cs.string(k));
+        }
+        for (const std::string &base : bases) {
+        float ox = 0, oz = 0;  // (the chunk's corner: its _x_z in the grid of chunks)
+        Bytes hf;
+        if (!base.empty() && read_path(g, base + ".trhf", hf)) {
+            fb::Table h = fb::Table::root(fb::Buf{hf.data(), hf.size()});
+            fb::Table cell = h.table(1);
+            float cx = cell.scalar<float>(0, 1), cy = cell.scalar<float>(1, 1), cz = cell.scalar<float>(2, 1);
+            uint32_t nx = h.scalar<uint32_t>(3), nz = h.scalar<uint32_t>(4);
+            fb::Vec hv = h.vec(5);
+            if (nx > 1 && nz > 1 && hv.count >= nx * nz && hv.bytes_ok()) {
+                Model m;  // every 4th sample: a 257 x 257 grid
+                const int step = 4;
+                uint32_t gx = (nx - 1) / step + 1, gz = (nz - 1) / step + 1;
+                auto H = [&](uint32_t x, uint32_t z) { return hv.scalar<float>(std::min(z, nz - 1) * nx + std::min(x, nx - 1)) * cy; };
+                for (uint32_t z = 0; z < gz; z++)
+                    for (uint32_t x = 0; x < gx; x++) {
+                        uint32_t sx = x * step, sz = z * step;
+                        float y = H(sx, sz);
+                        m.pos.insert(m.pos.end(), {sx * cx, y, sz * cz});
+                        float dx = (H(sx + step, sz) - H(sx >= (uint32_t)step ? sx - step : 0, sz)) / (2 * step * cx);
+                        float dz = (H(sx, sz + step) - H(sx, sz >= (uint32_t)step ? sz - step : 0)) / (2 * step * cz);
+                        float l = std::sqrt(dx * dx + 1 + dz * dz);
+                        m.nrm.insert(m.nrm.end(), {-dx / l, 1 / l, -dz / l});
+                    }
+                for (uint32_t z = 0; z + 1 < gz; z++)
+                    for (uint32_t x = 0; x + 1 < gx; x++) {
+                        uint32_t a = z * gx + x, b = a + 1, c = a + gx, d = c + 1;
+                        m.idx.insert(m.idx.end(), {a, c, b, b, c, d});
+                    }
+                m.parts.push_back(MeshPart{0, (uint32_t)m.idx.size(), "terrain"});
+                {
+                    size_t u2 = base.rfind('_'), u1 = u2 == std::string::npos ? u2 : base.rfind('_', u2 - 1);
+                    if (u1 != std::string::npos) ox = std::atoi(base.c_str() + u1 + 1) * (nx - 1) * cx, oz = std::atoi(base.c_str() + u2 + 1) * (nz - 1) * cz;
+                }
+                for (int c = 0; c < 3; c++) m.lo[c] = 0, m.hi[c] = c == 1 ? cy : (c == 0 ? nx * cx : nz * cz);
+                inline_models.push_back(std::move(m));
+                models.push_back("@" + std::to_string(inline_models.size() - 1));
+                LevelObject o;
+                o.name = area + " terrain";
+                o.type = "terrain";
+                o.model = base + ".trhf";
+                o.model_id = (int)models.size() - 1;
+                mat_identity(o.local);
+                o.local[12] = ox, o.local[14] = oz;
+                std::memcpy(o.world, o.local, 64);
+                o.owner = (int)objects.size();
+                objects.push_back(o);
+            }
+        }
+        // the terrain's trees: instancers beside it
+        Bytes tr;
+        if (!base.empty() && read_path(g, base + ".trtrr", tr)) {
+            fb::Table r2 = fb::Table::root(fb::Buf{tr.data(), tr.size()});
+            fb::Vec groups = r2.vec(4);
+            std::string dir = path_dir(base);
+            for (uint32_t i = 0; i < groups.count; i++) {
+                fb::Table gt = groups.table(i);
+                std::string model = dir + std::string(gt.string(0));
+                fb::Vec ins = gt.vec(1);
+                LevelObject grp;
+                grp.name = std::string(gt.string(0));
+                grp.type = "group";
+                mat_identity(grp.local);
+                std::memcpy(grp.world, grp.local, 64);
+                int me = (int)objects.size();
+                grp.owner = me;
+                objects.push_back(grp);
+                for (uint32_t k = 0; k < ins.count; k++) ld.instances(dir + std::string(ins.string(k)), model, me);
+            }
+        }
+        }
+    } else warnings.push_back("no terrain table for " + area);
+    // placed props
+    std::unordered_map<uint64_t, std::string> by_stem;  // FNV of a model's name -> its .trmdl
+    for (const FileRef &f : g.files()) {
+        const std::string &p = f.path;
+        if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmdl") == 0) {
+            size_t sl = p.rfind('/');
+            by_stem.emplace(fnv1a64(p.substr(sl + 1, p.size() - 6 - sl - 1)), p);
+        }
+    }
+    std::string bp = "bin/field/param/placement/" + area + "/bg_parts/bg_parts.bin";
+    int fi = ld.file(bp);
+    if (fi >= 0) {
+        const Bytes &d = files[fi].data;
+        fb::Table r = fb::Table::root(fb::Buf{d.data(), d.size()});
+        fb::Vec parts = r.vec(0);
+        for (uint32_t i = 0; i < parts.count; i++) {
+            fb::Table pt = parts.table(i);
+            std::string pname(pt.string(0));
+            auto mi = by_stem.find(pt.scalar<uint64_t>(2));
+            std::string model = mi == by_stem.end() ? "" : mi->second;
+            fb::Vec inst = pt.vec(4);
+            for (uint32_t k = 0; k < inst.count; k++) {
+                fb::Table it = inst.table(k);
+                LevelObject o;
+                o.name = pname + (inst.count > 1 ? " #" + std::to_string(k) : "");
+                o.type = "object";
+                o.model = model;
+                if (!model.empty()) o.model_id = ld.model_index(model);
+                float v[9] = {0, 0, 0, 0, 0, 0, 1, 1, 1};
+                for (int t = 0; t < 3; t++) {
+                    fb::Table vt = it.table(7 + t);
+                    for (int c = 0; c < 3; c++) {
+                        uint16_t fo = vt.ok ? vt.field_off(c) : 0;
+                        if (!fo) { o.at[t * 3 + c] = -1; continue; }
+                        o.at[t * 3 + c] = (int64_t)(vt.pos + fo);
+                        std::memcpy(&v[t * 3 + c], d.data() + vt.pos + fo, 4);
+                    }
+                }
+                float rr[3] = {v[3] / 57.2957795f, v[4] / 57.2957795f, v[5] / 57.2957795f};
+                mat_from_srt(v + 6, rr, v, o.local);
+                std::memcpy(o.world, o.local, 64);
+                o.kind = PlaceKind::Fields;
+                o.file = fi;
+                o.owner = (int)objects.size();
+                objects.push_back(o);
+            }
+        }
+    } else warnings.push_back("no placement " + bp);
+    layers[0].objects = (int)objects.size();
+    if (objects.empty()) { err = "nothing found for " + area; return false; }
+    return true;
+}
+
 void Level::set_world(int k, const float m[16]) {
     LevelObject &o = objects[k];
     if (o.kind == PlaceKind::None || o.file < 0) return;
@@ -279,7 +434,21 @@ void Level::set_world(int k, const float m[16]) {
     std::memcpy(o.local, local, 64);
     LevelFile &f = files[o.file];
     if (o.kind == PlaceKind::Matrix) std::memcpy(f.data.data() + o.at[0], local, 64);
-    else {
+    else if (o.kind == PlaceKind::Fields) {
+        float s[3], r[3], t[3], v[9];
+        mat_to_srt(local, s, r, t);
+        for (int c = 0; c < 3; c++) v[c] = t[c], v[3 + c] = r[c] * 57.2957795f, v[6 + c] = s[c];
+        for (int k = 0; k < 9; k++) {
+            float def = k >= 6 ? 1.0f : 0.0f;
+            if (o.at[k] >= 0) std::memcpy(f.data.data() + o.at[k], &v[k], 4);
+            else if (std::fabs(v[k] - def) > 1e-4f) {  // (the file has no field for it: it stays at its default)
+                v[k] = def;
+                if (warnings.empty() || warnings.back().rfind("can't store", 0)) warnings.push_back("can't store every rotation / scale axis of " + o.name);
+            }
+        }
+        for (int c = 0; c < 3; c++) t[c] = v[c], r[c] = v[3 + c] / 57.2957795f, s[c] = v[6 + c];
+        mat_from_srt(s, r, t, o.local);
+    } else {
         float s[3], r[3], t[3];
         mat_to_srt(local, s, r, t);
         std::memcpy(f.data.data() + o.at[0], s, 12);

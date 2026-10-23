@@ -51,6 +51,9 @@ public:
     bool update_mod_trpfd(std::string &err);
     std::string display_name(const FileRef &f) const;
     void refresh_names();  // after Names learnt more
+    // Z-A: scenes name their sub-scenes and templates by relative paths ("../x_/x.trscn", stored as "x_/x_0.trscn"):
+    // followed from every known scene until nothing new turns up. Returns the names learnt.
+    size_t follow_scenes();
 
 private:
     bool open_pla(std::string &err);

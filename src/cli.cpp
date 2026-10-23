@@ -25,6 +25,11 @@
 
 using namespace ls;
 
+static std::string names_default_pla() {
+    const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+    return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/names_pla.txt";
+}
+
 static std::string names_default() {  // (the editor's remembered names, if any)
     const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
     return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/names_za.txt";  // (Z-A)
@@ -121,7 +126,11 @@ int main(int argc, char **argv) {
         for (const SceneEntry &e : sc.entries) P::out(b, e, 1, shown, maxn);
     } else if (cmd == "level" && argc - a > 2) {  // level <scene.trscn>: its objects, models read, and what can move
         Level lv;
-        if (!lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (g.kind() == GameKind::Arceus) {
+            g.names().load_list(names_default_pla());
+            g.refresh_names();
+        }
+        if (g.kind() == GameKind::Arceus ? !lv.load_area(g, argv[a + 2], err) : !lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::map<std::string, int> types;
         int movable = 0;
         for (const LevelObject &o : lv.objects) types[o.type]++, movable += o.kind != PlaceKind::None;
@@ -130,6 +139,7 @@ int main(int argc, char **argv) {
         size_t ok = 0, tris = 0;
         for (const std::string &m : lv.models) {
             Model md;
+            if (m[0] == '@') { ok++, tris += lv.inline_models[std::stoi(m.substr(1))].idx.size() / 3; continue; }
             if (load_model(g, m, md, err)) {
                 ok++, tris += md.idx.size() / 3;
                 if (std::getenv("LS_MATERIALS")) {
@@ -145,9 +155,10 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
-    } else if (cmd == "move" && argc - a > 6) {  // --mod <dir> move <scene> <name part> dx dy dz: movable objects shifted
+    } else if (cmd == "move" && argc - a > 6) {  // --mod <dir> move <scene | Arceus area> <name part> dx dy dz
         Level lv;
-        if (!lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (g.kind() == GameKind::Arceus) { g.names().load_list(names_default_pla()); g.refresh_names(); }
+        if (g.kind() == GameKind::Arceus ? !lv.load_area(g, argv[a + 2], err) : !lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::string part = argv[a + 3];
         float d[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
         int moved = 0;
@@ -181,6 +192,13 @@ int main(int argc, char **argv) {
             if (!g.write_mod(g.files()[fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s (%zu bytes) into the mod\n", p.c_str(), b.size());
         }
+    } else if (cmd == "model" && argc - a > 2) {  // model <path.trmdl>: what the level view reads of it
+        g.names().load_list(names_default());
+        Model md;
+        if (!load_model(g, argv[a + 2], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%zu vertices, %zu triangles, %zu parts, %.1f x %.1f x %.1f\n", md.pos.size() / 3, md.idx.size() / 3, md.parts.size(),
+                    md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2]);
+        for (const MeshPart &p : md.parts) std::printf("  %s: %u triangles\n", p.material.c_str(), p.count / 3);
     } else if (cmd == "names" && argc - a > 2) {
         std::printf("%zu names loaded\n", g.names().load_list(argv[a + 2]));
         g.refresh_names();
@@ -247,6 +265,9 @@ int main(int argc, char **argv) {
     } else if (cmd == "expand" && argc - a > 2) {
         g.names().load_list(argv[a + 2]);
         size_t n = g.names().expand([&](uint64_t h) { return g.has_hash(h); });
+        g.refresh_names();
+        n += g.follow_scenes();
+        n += g.names().expand([&](uint64_t h) { return g.has_hash(h); });
         g.names().save(argv[a + 2]);
         std::printf("%zu new names (%zu in the list)\n", n, g.names().size());
     } else if (cmd == "discover" && argc - a > 2) {
@@ -264,6 +285,8 @@ int main(int argc, char **argv) {
             if (read % 20000 == 0) std::fprintf(stderr, "%zu read, %zu names\n", read, found);
         }
         found += g.names().expand([&](uint64_t h) { return g.has_hash(h); });
+        g.refresh_names();
+        found += g.follow_scenes();
         g.names().save(argv[a + 2]);
         g.refresh_names();
         size_t named = 0;

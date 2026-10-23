@@ -1,6 +1,6 @@
 #include "nso.h"
 
-#include <lz4.h>
+#include "lz4.h"
 
 #include <algorithm>
 

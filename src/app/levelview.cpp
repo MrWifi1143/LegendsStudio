@@ -83,7 +83,7 @@ void LevelView::ensure_target(int w, int h) {
 
 bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     auto lv = std::make_unique<Level>();
-    if (!lv->load(g, scene, err)) return false;
+    if (g.kind() == GameKind::Arceus ? !lv->load_area(g, scene, err) : !lv->load(g, scene, err)) return false;
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
     level_ = std::move(lv);
@@ -108,7 +108,9 @@ void LevelView::upload_some(Game &g, int budget) {
         budget--;
         Model m;
         std::string err;
-        if (!load_model(g, level_->models[i], m, err)) { level_->warnings.push_back(err); continue; }
+        const std::string &mp = level_->models[i];
+        if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
+        else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
         std::vector<float> v(m.pos.size() * 2);
         for (size_t k = 0; k < m.pos.size() / 3; k++) {
             std::memcpy(&v[k * 6], &m.pos[k * 3], 12);
@@ -310,7 +312,7 @@ bool LevelView::window(Game &g) {
     ImGui::SameLine();
     int loaded = 0;
     for (const GpuModel &m : gpu_) loaded += m.tried;
-    ImGui::TextDisabled("%s  |  models %d / %zu  |  right-drag: look, middle-drag: pan, wheel: zoom, WASD: fly", status.c_str(), loaded, gpu_.size());
+    ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, middle-drag: pan, wheel: zoom, WASD: fly", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int w = std::max(16, (int)avail.x), h = std::max(16, (int)avail.y);
     render(w, h);

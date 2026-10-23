@@ -1,5 +1,9 @@
 #include "game.h"
 
+#include "../formats/model.h"
+#include "../formats/scene.h"
+#include "../fb/flatbuf.h"
+
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -94,7 +98,15 @@ std::string Game::display_name(const FileRef &f) const {
 
 bool Game::read(const FileRef &f, Bytes &out, std::string &err) {
     if (!mod_.empty() && !f.path.empty() && read_file(mod_ + "/" + f.path, out)) return true;  // the mod's copy first
-    if (f.container >= 0) return containers_[f.container]->pak.read(f.index, out, err);
+    if (f.container >= 0) {
+        const std::string &cp = containers_[f.container]->path;
+        std::error_code ec;
+        if (!mod_.empty() && fs::exists(mod_ + "/" + cp, ec)) {  // (the mod's copy of the pack)
+            Gfpak mp;
+            if (mp.open(mod_ + "/" + cp, err)) return mp.read(f.index, out, err);
+        }
+        return containers_[f.container]->pak.read(f.index, out, err);
+    }
     if (kind_ == GameKind::ZA) return trinity_.read(f.hash, out, err);
     if (!read_file(romfs_ + "/" + f.path, out)) { err = "can't read " + f.path; return false; }
     return true;
@@ -102,8 +114,15 @@ bool Game::read(const FileRef &f, Bytes &out, std::string &err) {
 
 bool Game::write_mod(const FileRef &f, const Bytes &data, std::string &err) {
     if (mod_.empty()) { err = "no mod is open (File > New mod)"; return false; }
+    if (f.container >= 0) {  // (inside a .gfpak: the mod gets the pack, this entry replaced)
+        const std::string &cp = containers_[f.container]->path;
+        Bytes pk;
+        if (!read_file(mod_ + "/" + cp, pk) && !read_file(romfs_ + "/" + cp, pk)) { err = "can't read " + cp; return false; }
+        if (!Gfpak::replace_entry(pk, f.index, data, err)) return false;
+        if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }
+        return true;
+    }
     if (f.path.empty()) { err = "this file has no known name yet: a mod file needs its path"; return false; }
-    if (f.container >= 0) { err = "files inside a .gfpak are saved by writing the whole pack (not yet)"; return false; }
     if (!write_file(mod_ + "/" + f.path, data.data(), data.size())) { err = "can't write into " + mod_; return false; }
     if (kind_ == GameKind::ZA) return update_mod_trpfd(err);
     return true;
@@ -139,6 +158,97 @@ bool Game::update_mod_trpfd(std::string &err) {
     }
     if (!write_file(bp, b.data(), b.size())) { err = "can't write " + bp; return false; }
     return true;
+}
+
+}  // namespace ls
+
+namespace ls {
+
+size_t Game::follow_scenes() {
+    if (kind_ != GameKind::ZA) return 0;
+    size_t learnt = 0;
+    // seeds: the patterns the game's code builds scene paths from ("%s/%s/sub_scene/%s_/%s.trscn" ...), filled with the
+    // area ids and name tokens of every known path
+    {
+        std::unordered_set<std::string> tokens, areas;
+        const std::string area_dir = "world/ik_scene/field/area/";
+        for (const FileRef &f : files_) {
+            const std::string &p = f.path;
+            if (p.empty()) continue;
+            size_t s0 = 0;
+            while (s0 < p.size()) {
+                size_t e = p.find('/', s0);
+                std::string c = p.substr(s0, e == std::string::npos ? std::string::npos : e - s0);
+                size_t dot = c.find('.');
+                if (dot != std::string::npos) c = c.substr(0, dot);
+                if (c.size() > 2 && c.compare(c.size() - 2, 2, "_0") == 0) c.resize(c.size() - 2);
+                while (!c.empty() && c.back() == '_') c.pop_back();
+                if (!c.empty() && c.size() < 64) tokens.insert(c);
+                if (e == std::string::npos) break;
+                s0 = e + 1;
+            }
+            if (p.rfind(area_dir, 0) == 0) {
+                size_t e = p.find('/', area_dir.size());
+                std::string a = p.substr(area_dir.size(), e - area_dir.size());
+                while (!a.empty() && a.back() == '_') a.pop_back();
+                areas.insert(a);
+            }
+        }
+        for (const char *a : {"t1", "t2", "t3", "t4", "t1_last_battle", "zone"}) areas.insert(a);
+        auto try_add = [&](const std::string &c) {
+            uint64_t h = fnv1a64(c);
+            if (has_hash(h) && !names_.find(h)) names_.add(c), learnt++;
+        };
+        for (const std::string &t : tokens) {
+            try_add(area_dir + t + "_/" + t + "_0.trscn");
+            for (const std::string &a : areas) {
+                try_add(area_dir + a + "/sub_scene/" + t + "_/" + t + "_0.trscn");
+                try_add(area_dir + a + "/" + t + "_/" + t + "_0.trscn");
+            }
+        }
+        if (learnt) refresh_names();
+    }
+    std::unordered_set<uint64_t> done;
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<std::string> todo;
+        for (const FileRef &f : files_) {
+            size_t n = f.path.size();
+            if (n > 6 && (f.path.compare(n - 6, 6, ".trscn") == 0 || f.path.compare(n - 6, 6, ".trsot") == 0) && !done.count(f.hash))
+                todo.push_back(f.path), done.insert(f.hash);
+        }
+        for (const std::string &p : todo) {
+            int fi = find(fnv1a64(p));
+            Bytes b;
+            std::string err;
+            if (fi < 0 || !read(files_[fi], b, err)) continue;
+            Scene sc;
+            if (!sc.parse(b, err)) continue;
+            std::string dir = path_dir(p);
+            std::vector<const SceneEntry *> st;
+            for (const SceneEntry &e : sc.entries) st.push_back(&e);
+            while (!st.empty()) {
+                const SceneEntry *e = st.back();
+                st.pop_back();
+                for (const SceneEntry &k : e->kids) st.push_back(&k);
+                int field = e->type == "SubScene" ? 0 : e->type == "trinity_ObjectTemplate" ? 2 : -1;
+                if (field < 0 || e->data + e->size > b.size()) continue;
+                fb::Table t = fb::Table::root(fb::Buf{b.data() + e->data, e->size});
+                std::string rel(t.ok ? t.string(field) : std::string_view());
+                if (rel.empty()) continue;
+                std::string full = path_normalize(dir + rel);
+                size_t dot = full.rfind('.'), sl = full.rfind('/');
+                if (dot == std::string::npos || sl == std::string::npos || dot < sl) continue;
+                std::string stem = full.substr(0, dot), ext = full.substr(dot), base = stem.substr(sl + 1);
+                for (const std::string &c : {full, stem + "_0" + ext, stem + "_/" + base + "_0" + ext}) {
+                    uint64_t h = fnv1a64(c);
+                    if (has_hash(h) && !names_.find(h)) { names_.add(c); learnt++; more = true; }
+                }
+            }
+        }
+        if (more) refresh_names();
+    }
+    return learnt;
 }
 
 }  // namespace ls

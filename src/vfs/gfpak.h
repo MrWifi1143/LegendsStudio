@@ -22,6 +22,8 @@ public:
     bool open(const std::string &path, std::string &err);  // reads only its tables; entries are read on demand
     const std::vector<GfpakEntry> &entries() const { return entries_; }
     bool read(size_t i, Bytes &out, std::string &err) const;
+    // pack (a whole .gfpak's bytes) with entry i replaced by data: LZ4-compressed and appended, only its record changed
+    static bool replace_entry(Bytes &pack, size_t i, const Bytes &data, std::string &err);
 
 private:
     std::string path_;
