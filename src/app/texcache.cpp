@@ -192,9 +192,9 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
         return d;
     }
     if (sh.find("water") != std::string::npos) {  // (its albedo is foam: the colour is the water's fog colour)
-        auto far = m->vec4("WaterFogColorFar", {0.05f, 0.12f, 0.16f, 1}), near = m->vec4("WaterFogColorNear", far);
+        auto fog_far = m->vec4("WaterFogColorFar", {0.05f, 0.12f, 0.16f, 1}), fog_near = m->vec4("WaterFogColorNear", fog_far);
         for (int c = 0; c < 3; c++) {
-            float lin = std::min(1.0f, (far[c] * 0.6f + near[c] * 0.4f) * 3.0f);
+            float lin = std::min(1.0f, (fog_far[c] * 0.6f + fog_near[c] * 0.4f) * 3.0f);
             d.flat[c] = std::pow(lin, 1 / 2.2f);
         }
         d.helper = false;
