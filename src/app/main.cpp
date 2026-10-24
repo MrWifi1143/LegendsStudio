@@ -36,6 +36,7 @@
 #include "formats/importer.h"
 #include "levelview.h"
 #include "npcpanel.h"
+#include "eventpanel.h"
 #include "play.h"
 #include "formats/message.h"
 #include "formats/npc.h"
@@ -1348,7 +1349,7 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout8.ini";  // (8: Home, the editors' windows, Materials, NPCs, NPC)
+    static std::string ini = Settings::dir() + "/layout9.ini";  // (9: Home, the editors' windows, Materials, NPCs, NPC, Events)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
@@ -1384,6 +1385,10 @@ int main(int argc, char **argv) {
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) open_level(p);
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmdl") == 0) open_anim(p);
         }
+    for (int i = 1; i + 1 < argc; i++) {  // --events: the level's event overlay; --event <script>: that event in the Events panel
+        if (!std::strcmp(argv[i], "--events") && g.lv.is_open()) g.lv.show_events(true);
+        if (!std::strcmp(argv[i], "--event")) events_select(argv[i + 1]);
+    }
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
             int o = g.lv.find_object(argv[i + 1]);
@@ -1494,6 +1499,7 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Files", left);
             ImGui::DockBuilderDockWindow("Home", center);
             ImGui::DockBuilderDockWindow("Level", center);
+            ImGui::DockBuilderDockWindow("Events", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
@@ -1524,6 +1530,17 @@ int main(int argc, char **argv) {
             g.lv.objects_window();
             g.lv.properties_window(*g.game);
             npc_window(*g.game, g.lv);
+            {
+                EventsAsk ea;
+                events_window(*g.game, g.lv, ea);
+                if (!ea.open_area.empty()) {
+                    if (!g.lv.is_open() || g.lv.level()->scene_path != ea.open_area) open_level(ea.open_area);
+                    g.lv.show_events(true);
+                    if (ea.look && g.lv.is_open()) g.lv.focus_on(ea.at, 30);
+                    ImGui::SetWindowFocus("Level");
+                }
+                if (g.lv.zone_clicked) g.lv.zone_clicked = false, ImGui::SetWindowFocus("Events");
+            }
             if (!g.lv.want_model.empty()) open_anim(g.lv.want_model), g.lv.want_model.clear();
             if (g.lv.ask != LevelView::Ask::None) {  // (the level view's right-click menu)
                 const std::string p = g.lv.ask_path;

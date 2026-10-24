@@ -264,8 +264,14 @@ std::vector<const EvTrigger *> EventData::triggers_at(const std::string &where) 
     return out;
 }
 
-std::string EventData::area_of(const std::string &script) const {
+std::string EventData::area_of(const std::string &script) const { return area_of(script, 0); }
+
+std::string EventData::area_of(const std::string &script, int depth) const {
     for (const EvTrigger *t : triggers_of(script)) {
+        if (t->where_kind == 0x2e632ed350d2bc4dull && depth < 8 && lower(t->where) != lower(script)) {  // (runs after another: its area)
+            std::string a = area_of(lower(t->where), depth + 1);
+            if (!a.empty()) return a;
+        }
         size_t k = t->where.find("_area");  // (pos_area01_002 -> ha_area01; pos_area00_s01_... -> ha_area00_s01)
         if (k != std::string::npos) {
             std::string a = t->where.substr(k + 1, 6);

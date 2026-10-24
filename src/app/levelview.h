@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "../formats/events.h"
 #include "../formats/level.h"
 #include "../formats/navmesh.h"
 #include "../formats/skeleton.h"
@@ -28,6 +29,13 @@ public:
         return false;
     }
     Level *level() { return level_.get(); }
+    // Arceus's events over the level (formats/events): trigger zones as boxes, paths as lines; a zone can be selected
+    void show_events(bool on) { ev_on_ = on, ev_built_ = false; }
+    bool events_on() const { return ev_on_; }
+    const std::string &selected_zone() const { return ev_sel_; }
+    void select_zone(const std::string &name) { ev_sel_ = name, ev_built_ = false; }
+    bool zone_center(Game &g, const std::string &name, float out[3]);  // (its first placement)
+    void focus_on(const float p[3], float dist) { for (int c = 0; c < 3; c++) target_[c] = p[c]; dist_ = dist; }
     void show_navmesh(Game &g, bool on) { nav_on_ = on; if (on && level_ && nav_files_.empty()) nav_files_ = navmesh_files(g, level_->scene_path); }
     int selected() const { return sel_; }
     void select(int obj);
@@ -55,6 +63,7 @@ public:
     std::string status;
     bool want_controls = false;  // ("?" pressed)
     std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
+    bool zone_clicked = false;  // (an event zone was clicked: main brings the Events panel forward)
     // the right-click menu's requests, carried out by main (file dialogs, the other editors)
     enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile, PlayHere };
     Ask ask = Ask::None;
@@ -138,6 +147,16 @@ private:
     int nav_tris_ = 0, nav_lines_ = 0;
     std::string nav_status_;
     void load_navmesh(Game &g);
+    bool ev_on_ = false, ev_built_ = false;
+    std::string ev_sel_;
+    unsigned ev_vao_ = 0, ev_vbo_ = 0, ev_lvao_ = 0, ev_lvbo_ = 0;
+    int ev_tris_ = 0, ev_lines_ = 0;
+    struct EvBox { std::string name; float c[3], half[3], yaw; bool story; };
+    std::vector<EvBox> ev_boxes_;  // (this level's zones, for picking and labels)
+    struct EvLabel { float p[3]; std::string text; };
+    std::vector<EvLabel> ev_labels_;
+    void build_events(Game &g);
+    std::string pick_zone(float mx, float my, int w, int h);
     char filter_[128] = "";
 };
 

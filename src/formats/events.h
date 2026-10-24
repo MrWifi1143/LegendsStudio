@@ -87,6 +87,7 @@ private:
     bool loaded_ = false;
     std::vector<EvScript> scripts_;
     std::vector<EvTrigger> triggers_;
+    std::string area_of(const std::string &script, int depth) const;
     std::map<std::string, std::vector<EvZone>> zones_;
     std::map<std::string, std::vector<EvPath>> paths_;
     std::map<std::string, std::string> text_;

@@ -206,6 +206,7 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
     nav_files_.clear(), nav_file_ = 0, nav_mesh_ = 0, nav_loaded_ = -1, nav_tris_ = nav_lines_ = 0;  // (another level's)
+    ev_built_ = false, ev_sel_.clear();
     if (nav_on_) nav_files_ = navmesh_files(g, lv->scene_path);
     undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
@@ -482,6 +483,118 @@ void LevelView::load_navmesh(Game &g) {
     nav_status_ = std::to_string(faces) + " faces";
 }
 
+// ---- Arceus's events over the level: zones (pos.bin) as translucent boxes turned by their yaw, paths (path.bin) as
+// lines; zones some story event starts from orange, the others blue, the selected one bright
+void LevelView::build_events(Game &g) {
+    ev_built_ = true;
+    ev_boxes_.clear(), ev_labels_.clear();
+    std::vector<float> tv, lv;
+    EventData &ed = event_data();
+    std::string err;
+    ed.load(g, err);
+    auto put = [](std::vector<float> &v, const float p[3], const float c[3]) { v.insert(v.end(), {p[0], p[1], p[2], 0, 1, 0, c[0], c[1], c[2]}); };
+    for (const EvZone &z : ed.zones(g, level_->scene_path)) {
+        bool story = false;
+        for (const EvTrigger *t : ed.triggers_at(z.name))
+            for (const EvAction &a : t->actions) story |= a.script().rfind("Ev_main", 0) == 0;
+        for (const EvZone::Variant &v : z.variants) {
+            EvBox b{z.name, {v.pos[0], v.pos[1] + z.size[1] / 2, v.pos[2]}, {z.size[0] / 2, z.size[1] / 2, z.size[2] / 2}, v.rot[1] * 0.0174533f, story};
+            ev_boxes_.push_back(b);
+            bool sel = z.name == ev_sel_;
+            const float col[3] = {sel ? 1.0f : story ? 0.95f : 0.25f, sel ? 0.95f : story ? 0.55f : 0.55f, sel ? 0.3f : story ? 0.15f : 0.95f};
+            float cs = std::cos(b.yaw), sn = std::sin(b.yaw), corner[8][3];
+            for (int k = 0; k < 8; k++) {
+                float x = (k & 1 ? 1 : -1) * b.half[0], y = (k & 2 ? 1 : -1) * b.half[1], zz = (k & 4 ? 1 : -1) * b.half[2];
+                corner[k][0] = b.c[0] + x * cs + zz * sn, corner[k][1] = b.c[1] + y, corner[k][2] = b.c[2] - x * sn + zz * cs;
+            }
+            static const int faces[6][4] = {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}};
+            for (const auto &f : faces) {
+                put(tv, corner[f[0]], col), put(tv, corner[f[1]], col), put(tv, corner[f[2]], col);
+                put(tv, corner[f[0]], col), put(tv, corner[f[2]], col), put(tv, corner[f[3]], col);
+                for (int e = 0; e < 4; e++) put(lv, corner[f[e]], col), put(lv, corner[f[(e + 1) % 4]], col);
+            }
+            std::string label = z.name;
+            for (const EvTrigger *t : ed.triggers_at(z.name))
+                for (const EvAction &a : t->actions)
+                    if (!a.script().empty()) { label += "  -> " + a.script(); break; }
+            ev_labels_.push_back(EvLabel{{b.c[0], b.c[1] + b.half[1] + 0.3f, b.c[2]}, label});
+        }
+    }
+    for (const EvPath &p : ed.paths(g, level_->scene_path)) {
+        static const float pc[3] = {0.95f, 0.9f, 0.2f};
+        for (size_t k = 0; k < p.points.size(); k++) {
+            float a[3] = {p.points[k][0], p.points[k][1] + 0.15f, p.points[k][2]};
+            if (k + 1 < p.points.size()) {
+                float b[3] = {p.points[k + 1][0], p.points[k + 1][1] + 0.15f, p.points[k + 1][2]};
+                put(lv, a, pc), put(lv, b, pc);
+            }
+            float u[3] = {a[0], a[1] + 1.0f, a[2]};  // (a post at each point)
+            put(lv, a, pc), put(lv, u, pc);
+        }
+        if (!p.points.empty()) ev_labels_.push_back(EvLabel{{p.points[0][0], p.points[0][1] + 1.3f, p.points[0][2]}, p.name});
+    }
+    auto upload = [](unsigned &vao, unsigned &vbo, const std::vector<float> &v) {
+        if (!vao) ls_glGenVertexArrays(1, &vao), ls_glGenBuffers(1, &vbo);
+        ls_glBindVertexArray(vao);
+        ls_glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        ls_glBufferData(GL_ARRAY_BUFFER, (long)(v.size() * 4), v.data(), GL_STATIC_DRAW);
+        const int loc[3] = {0, 1, 3};
+        for (int a = 0; a < 3; a++) {
+            ls_glEnableVertexAttribArray(loc[a]);
+            ls_glVertexAttribPointer(loc[a], 3, GL_FLOAT, GL_FALSE, 36, (void *)(intptr_t)(a * 12));
+        }
+        ls_glBindVertexArray(0);
+    };
+    upload(ev_vao_, ev_vbo_, tv);
+    upload(ev_lvao_, ev_lvbo_, lv);
+    ev_tris_ = (int)(tv.size() / 9), ev_lines_ = (int)(lv.size() / 9);
+}
+
+bool LevelView::zone_center(Game &g, const std::string &name, float out[3]) {
+    if (!level_) return false;
+    for (const EvZone &z : event_data().zones(g, level_->scene_path))
+        if (z.name == name && !z.variants.empty()) {
+            for (int c = 0; c < 3; c++) out[c] = z.variants[0].pos[c];
+            out[1] += z.size[1] / 2;
+            return true;
+        }
+    return false;
+}
+
+// the zone under the mouse (a ray against each box in its own frame), "" none
+std::string LevelView::pick_zone(float mx, float my, int w, int h) {
+    float view[16], proj[16], vp[16], inv[16];
+    view_proj(w, h, view, proj);
+    mat_mul(proj, view, vp);
+    if (!mat_invert(vp, inv)) return "";
+    float nx = mx / w * 2 - 1, ny = 1 - my / h * 2, p0[4], p1[4];
+    for (int k = 0; k < 2; k++) {
+        float z = k ? 1.0f : -1.0f, *p = k ? p1 : p0;
+        for (int r = 0; r < 4; r++) p[r] = inv[r] * nx + inv[4 + r] * ny + inv[8 + r] * z + inv[12 + r];
+        for (int r = 0; r < 3; r++) p[r] /= p[3];
+    }
+    float best = INFINITY;
+    std::string hit;
+    for (const EvBox &b : ev_boxes_) {
+        float cs = std::cos(b.yaw), sn = std::sin(b.yaw), a[3], d[3];
+        float r0[3] = {p0[0] - b.c[0], p0[1] - b.c[1], p0[2] - b.c[2]}, r1[3] = {p1[0] - b.c[0], p1[1] - b.c[1], p1[2] - b.c[2]};
+        a[0] = r0[0] * cs - r0[2] * sn, a[1] = r0[1], a[2] = r0[0] * sn + r0[2] * cs;  // (into the box's frame: its yaw undone)
+        float e[3] = {r1[0] * cs - r1[2] * sn, r1[1], r1[0] * sn + r1[2] * cs};
+        for (int c = 0; c < 3; c++) d[c] = e[c] - a[c];
+        float t0 = 0, t1 = 1;
+        bool miss = false;
+        for (int c = 0; c < 3 && !miss; c++) {
+            if (std::fabs(d[c]) < 1e-9f) { if (std::fabs(a[c]) > b.half[c]) miss = true; continue; }
+            float u = (-b.half[c] - a[c]) / d[c], v = (b.half[c] - a[c]) / d[c];
+            if (u > v) std::swap(u, v);
+            t0 = std::max(t0, u), t1 = std::min(t1, v);
+            if (t0 > t1) miss = true;
+        }
+        if (!miss && t0 < best) best = t0, hit = b.name;
+    }
+    return hit;
+}
+
 // the posed models near the camera, at the animation's frame now: each its idle, looping (60 m; at most ~1.5 M
 // vertices a frame, the nearest first - Lumiose's crowds stay smooth)
 void LevelView::animate(float dt) {
@@ -713,6 +826,21 @@ void LevelView::render(int w, int h) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+    if (ev_on_ && (ev_tris_ || ev_lines_)) {  // (the events: translucent boxes, their edges and the paths on top)
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        shader_.use(vp, nullptr);
+        shader_.set_vertex_colors_alpha(0.18f);
+        ls_glBindVertexArray(ev_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, ev_tris_);
+        shader_.set_vertex_colors_alpha(0.95f);
+        ls_glBindVertexArray(ev_lvao_);
+        glDrawArrays(GL_LINES, 0, ev_lines_);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     if (nav_on_ && nav_tris_) {  // (over the scene: translucent, its edges on top)
         glDisable(GL_CULL_FACE);
         glEnable(GL_BLEND);
@@ -882,6 +1010,12 @@ bool LevelView::window(Game &g) {
     ImGui::Checkbox("Haze", &fog_);
     ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");
     ImGui::SameLine();
+    if (g.kind() == GameKind::Arceus) {
+        if (ImGui::Checkbox("Events", &ev_on_)) ev_built_ = false;
+        ImGui::SetItemTooltip("Where events start (trigger zones: orange for the story's) and the paths characters walk.\n"
+                              "Click a zone for its events (the Events panel).");
+        ImGui::SameLine();
+    }
     if (ImGui::Checkbox("Navmesh", &nav_on_) && nav_on_ && nav_files_.empty()) nav_files_ = navmesh_files(g, level_->scene_path);
     ImGui::SetItemTooltip("Where characters and Pokemon can walk (the game's navigation mesh): green low, blue high, "
                           "dark red edges where the walkable ground ends");
@@ -964,6 +1098,23 @@ bool LevelView::window(Game &g) {
     ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)tex_, ImVec2((float)w, (float)h), ImVec2(0, 1), ImVec2(1, 0));
     bool hovered = ImGui::IsItemHovered();
+    if (ev_on_) {  // (the zones' and paths' names, near the camera)
+        if (!ev_built_) build_events(g);
+        float view[16], proj[16], vp[16];
+        view_proj(w, h, view, proj);
+        mat_mul(proj, view, vp);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        for (const EvLabel &l : ev_labels_) {
+            float c[4];
+            for (int r = 0; r < 4; r++) c[r] = vp[r] * l.p[0] + vp[4 + r] * l.p[1] + vp[8 + r] * l.p[2] + vp[12 + r];
+            if (c[3] <= 0.1f || c[3] > 120) continue;
+            float sx = at.x + (c[0] / c[3] * 0.5f + 0.5f) * w, sy = at.y + (0.5f - c[1] / c[3] * 0.5f) * h;
+            if (sx < at.x || sy < at.y || sx > at.x + w || sy > at.y + h) continue;
+            ImVec2 ts = ImGui::CalcTextSize(l.text.c_str());
+            dl->AddRectFilled(ImVec2(sx - 3, sy - 2), ImVec2(sx + ts.x + 3, sy + ts.y + 2), IM_COL32(0, 0, 0, 150), 3);
+            dl->AddText(ImVec2(sx, sy), IM_COL32(255, 230, 160, 255), l.text.c_str());
+        }
+    }
     ImGuiIO &io = ImGui::GetIO();
     // camera
     if (hovered && io.MouseWheel != 0) dist_ *= std::pow(0.88f, io.MouseWheel);
@@ -1015,8 +1166,11 @@ bool LevelView::window(Game &g) {
         }
         on_gizmo = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
     }
-    if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-        sel_ = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);
+    if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        std::string z = ev_on_ ? pick_zone(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h) : "";
+        if (!z.empty()) ev_sel_ = z, ev_built_ = false, zone_clicked = true;  // (a zone: the Events panel shows it)
+        else sel_ = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);
+    }
     // a right click that didn't turn the camera: the menu of the object under the mouse
     if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
         ImVec2 d = io.MouseClickedPos[ImGuiMouseButton_Right];

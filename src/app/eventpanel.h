@@ -1,0 +1,22 @@
+// The Events panel (Arceus, formats/events): the game's events in story order - the prologue on Prelude Beach,
+// then each chapter - with where and when each starts, what it leads to (the next events, warps into other areas,
+// doors), and its script, readable, with what everyone says. A zone clicked in the level view (its "Events" overlay)
+// shows the events starting there.
+#pragma once
+#include <string>
+
+#include "../vfs/game.h"
+#include "levelview.h"
+
+namespace ls {
+
+struct EventsAsk {             // (what the panel wants main to do this frame)
+    std::string open_area;     // an area to open in the level editor
+    bool look = false;         // then the camera on this point
+    float at[3] = {0, 0, 0};
+};
+
+void events_window(Game &g, LevelView &lv, EventsAsk &ask);
+void events_select(const std::string &script);  // (another panel's link: show that event)
+
+}  // namespace ls
