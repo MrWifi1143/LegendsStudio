@@ -30,6 +30,7 @@
 #include "formats/meshio.h"
 #include "formats/navmesh.h"
 #include "formats/npc.h"
+#include "formats/places.h"
 #include "formats/pokemon.h"
 #include "formats/texture.h"
 #include "formats/model.h"
@@ -199,6 +200,14 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "places") {  // places: the levels with their names and groups
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::string last;
+        for (const Place &p : game_places(g)) {
+            if (p.group != last) std::printf("%s\n", (last = p.group).c_str());
+            std::printf("  %-48s %-26s %s\n", p.name.c_str(), p.id.c_str(), p.open.c_str());
+        }
     } else if (cmd == "pokemon") {  // pokemon [area]: the spawners and what they spawn (Arceus: every area / that one; Z-A: all)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

@@ -38,6 +38,7 @@
 #include "npcpanel.h"
 #include "formats/message.h"
 #include "formats/npc.h"
+#include "formats/places.h"
 #include "formats/pokemon.h"
 #include "settings.h"
 #include "ui.h"
@@ -175,6 +176,7 @@ void open_game(GameKind k) {
     undo_stack().clear();
     npc_data() = NpcData();
     pokemon_data() = PokemonData();
+    places_reset();
     messages().clear();
     textures().clear();
     scan_mods();
@@ -261,7 +263,8 @@ void open_level(const std::string &path) {
     if (!g.game) return;
     std::string err;
     if (g.lv.open(*g.game, path, err)) {
-        logf("Level %s: %s", path.c_str(), g.lv.status.c_str());
+        std::string name = place_name(*g.game, path);
+        logf("Level %s%s: %s", name.empty() ? "" : (name + " - ").c_str(), path.c_str(), g.lv.status.c_str());
         for (size_t i = 0; i < g.lv.level()->warnings.size() && i < 5; i++) logf("  %s", g.lv.level()->warnings[i].c_str());
     } else logf("Could not open %s: %s", path.c_str(), err.c_str());
 }
@@ -311,40 +314,55 @@ void save_anim() {
     else logf("Not saved: %s", err.c_str());
 }
 
+bool contains_ci(const std::string &h, const char *n);  // (below)
+
+// the levels with their names (formats/places), grouped; search over the name, the id and the path. sel: the row
+// double-clicked / clicked opens it (in the Files panel a double-click, in the dialog a click)
+bool places_list(const char *filter, bool dclick) {
+    bool opened = false;
+    std::string last;
+    bool open_group = true;
+    for (const Place &p : game_places(*g.game)) {
+        if (filter[0] && !contains_ci(p.name, filter) && !contains_ci(p.id, filter) && !contains_ci(p.open, filter) && !contains_ci(p.group, filter)) continue;
+        if (p.group != last) {
+            last = p.group;
+            ImGui::SetNextItemOpen(true, filter[0] ? ImGuiCond_Always : ImGuiCond_Once);
+            open_group = ImGui::CollapsingHeader(p.group.c_str());
+        }
+        if (!open_group) continue;
+        ImGui::PushID(p.open.c_str());
+        bool hit = ImGui::Selectable(p.name.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.open.c_str());
+        ImGui::SameLine(0, 10);
+        ImGui::TextDisabled("%s", p.id.c_str());
+        ImGui::PopID();
+        if (hit && (!dclick || ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) open_level(p.open), opened = true;
+    }
+    return opened;
+}
+
 void open_scene_window() {
     if (!g.show_open_scene || !g.game) return;
-    ImGui::SetNextWindowSize(ImVec2(760, 480), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Open scene", &g.show_open_scene)) {
-        bool pla = g.game->kind() == GameKind::Arceus;
-        static std::vector<std::string> areas;  // (Arceus: the areas with placement)
-        if (pla && areas.empty()) {
-            const std::string pre = "bin/field/param/placement/";
-            for (const FileRef &f : g.game->files())
-                if (f.path.rfind(pre, 0) == 0) {
-                    std::string a = f.path.substr(pre.size(), f.path.find('/', pre.size()) - pre.size());
-                    if (std::find(areas.begin(), areas.end(), a) == areas.end()) areas.push_back(a);
-                }
-            std::sort(areas.begin(), areas.end());
-        }
-        if (pla) {
-            ImGui::TextDisabled("Arceus areas (ha_area00 = Jubilife Village, 01 Obsidian Fieldlands, 02 Crimson Mirelands, ...)");
-            for (const std::string &a : areas)
-                if (ImGui::Selectable(a.c_str())) { open_level(a); g.show_open_scene = false; }
-            ImGui::End();
-            return;
-        }
-        if (g.scenes.empty())
-            for (int i = 0; i < (int)g.game->files().size(); i++) {
-                const std::string &p = g.game->files()[i].path;
-                if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) g.scenes.push_back(i);
-            }
-        ImGui::InputTextWithHint("##sf", "search (t1_ = Lumiose, streaming blocks, sub scenes...)", g.scene_filter, sizeof g.scene_filter);
-        ImGui::TextDisabled("%zu scenes with known names (Tools > Load hash list names the rest)", g.scenes.size());
+    bool pla = g.game->kind() == GameKind::Arceus;
+    ImGui::SetNextWindowSize(ImVec2(760, 560), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(pla ? "Open area###openscene" : "Open scene###openscene", &g.show_open_scene)) {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##sf", "search names, ids and paths (Hotel, Wild Zone 5, Fieldlands, ha_area01, t1_i004...)", g.scene_filter, sizeof g.scene_filter);
         ImGui::BeginChild("sl");
-        for (int i : g.scenes) {
-            const std::string &p = g.game->files()[i].path;
-            if (g.scene_filter[0] && p.find(g.scene_filter) == std::string::npos) continue;
-            if (ImGui::Selectable(p.c_str())) { open_level(p); g.show_open_scene = false; }
+        if (places_list(g.scene_filter, false)) g.show_open_scene = false;
+        if (!pla) {  // (every scene file too: sub-scenes, streaming blocks...)
+            if (g.scenes.empty())
+                for (int i = 0; i < (int)g.game->files().size(); i++) {
+                    const std::string &p = g.game->files()[i].path;
+                    if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) g.scenes.push_back(i);
+                }
+            ImGui::SetNextItemOpen(g.scene_filter[0] != 0, ImGuiCond_Always);
+            if (ImGui::CollapsingHeader(("Every scene file (" + std::to_string(g.scenes.size()) + ")").c_str()))
+                for (int i : g.scenes) {
+                    const std::string &p = g.game->files()[i].path;
+                    if (g.scene_filter[0] && !contains_ci(p, g.scene_filter)) continue;
+                    if (ImGui::Selectable(p.c_str())) { open_level(p); g.show_open_scene = false; }
+                }
         }
         ImGui::EndChild();
     }
@@ -721,10 +739,39 @@ void files_panel() {
     }
     ImGui::SetNextItemWidth(-1);
     if (ImGui::InputTextWithHint("##filter", "search paths or #hash", g.filter, sizeof g.filter)) g.shown_dirty = true;
-    static const char *kinds[] = {"All", "Scenes", "Models", "Textures", "Anims", "Tables"};
+    static const char *kinds[] = {"All", "Levels", "Models", "Textures", "Anims", "Tables"};
     for (int k = 0; k < 6; k++) {
         if (k) ImGui::SameLine(0, 4);
         if (ui_toggle(kinds[k], g.type_filter == k)) g.type_filter = k, g.shown_dirty = true;
+        if (k == 1 && ImGui::IsItemHovered()) ImGui::SetTooltip("The game's levels by name (double-click opens one); Z-A: its scene files below");
+    }
+    if (g.type_filter == 1) {  // the levels by name; then (Z-A) the scene files
+        ImGui::TextDisabled("%s  (double-click opens)", g.game->kind() == GameKind::Arceus ? "areas" : "levels");
+        ImGui::BeginChild("levels");
+        places_list(g.filter, true);
+        if (g.game->kind() == GameKind::ZA) {
+            if (g.shown_dirty) {
+                g.shown.clear();
+                const auto &files = g.game->files();
+                for (int i = 0; i < (int)files.size(); i++)
+                    if (kind_of(files[i].path) == FkScene && contains_ci(g.game->display_name(files[i]), g.filter)) g.shown.push_back(i);
+                std::sort(g.shown.begin(), g.shown.end(), [&](int a, int b) { return files[a].path < files[b].path; });
+                g.shown_dirty = false;
+            }
+            if (ImGui::CollapsingHeader(("Scene files (" + std::to_string(g.shown.size()) + ")").c_str()))
+                for (int i : g.shown) {
+                    const FileRef &f = g.game->files()[i];
+                    ImGui::PushID(i);
+                    if (ImGui::Selectable(f.path.c_str(), g.selected == i, ImGuiSelectableFlags_AllowDoubleClick)) {
+                        if (g.selected != i) select_file(i);
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) open_level(f.path);
+                    }
+                    ImGui::PopID();
+                }
+        }
+        ImGui::EndChild();
+        ImGui::End();
+        return;
     }
     if (g.shown_dirty) {
         g.shown.clear();
@@ -971,6 +1018,7 @@ void use_mod(const std::string &name) {
     messages().clear();
     npc_data() = NpcData();
     pokemon_data() = PokemonData();
+    places_reset();
     g.shown_dirty = true;
     logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
 }
@@ -1318,6 +1366,10 @@ int main(int argc, char **argv) {
         do_undo();
         logf("undo test: undone again %s; can redo %d, can undo %d", same(p0, lv->placement(o)) ? "ok" : "WRONG", undo_stack().can_redo(), undo_stack().can_undo());
     }
+    for (int i = 1; i + 1 < argc; i++)  // --files-kind <0-5>: the Files panel's filter (1: Levels)
+        if (!std::strcmp(argv[i], "--files-kind")) g.type_filter = std::atoi(argv[i + 1]), g.shown_dirty = true;
+    for (int i = 1; i < argc; i++)  // --open-dialog: the Open scene / area dialog shown
+        if (!std::strcmp(argv[i], "--open-dialog")) g.show_open_scene = true;
     for (int i = 1; i < argc; i++)  // --navmesh: the navmesh overlay on
         if (!std::strcmp(argv[i], "--navmesh") && g.game && g.lv.is_open()) g.lv.show_navmesh(*g.game, true);
     for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on
