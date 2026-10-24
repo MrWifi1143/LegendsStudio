@@ -173,7 +173,34 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
 
 // an NPC's part (an "npc:" model key): its model standing in the first frame of its idle (skinned here, once), and
 // its colour layers' palette columns
-static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err) {
+// the vertices of m (bind pose: bp, bn) posed by skin matrices into its pos / nrm (and its bounds)
+static void skin_into(const std::vector<float> &bp, const std::vector<float> &bn, const std::vector<uint8_t> &joints,
+                      const std::vector<float> &weights, const std::vector<float> &skin, float *pos, float *nrm, size_t stride,
+                      float lo[3], float hi[3]) {
+    size_t nv = bp.size() / 3;
+    for (int c = 0; c < 3; c++) lo[c] = INFINITY, hi[c] = -INFINITY;
+    for (size_t i = 0; i < nv; i++) {
+        const float *v = &bp[i * 3], *n = &bn[i * 3];
+        float P[3] = {0, 0, 0}, N[3] = {0, 0, 0}, ws = 0;
+        for (int k = 0; k < 4; k++) {
+            float w = weights[i * 4 + k];
+            int j = joints[i * 4 + k];
+            if (w <= 0 || (size_t)j * 16 + 15 >= skin.size()) continue;
+            const float *M = &skin[j * 16];
+            for (int c = 0; c < 3; c++) {
+                P[c] += w * (M[c] * v[0] + M[4 + c] * v[1] + M[8 + c] * v[2] + M[12 + c]);
+                N[c] += w * (M[c] * n[0] + M[4 + c] * n[1] + M[8 + c] * n[2]);
+            }
+            ws += w;
+        }
+        float *op = pos + i * stride, *on = nrm + i * stride;
+        if (ws > 0) for (int c = 0; c < 3; c++) op[c] = P[c] / ws, on[c] = N[c];
+        else for (int c = 0; c < 3; c++) op[c] = v[c], on[c] = n[c];
+        for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], op[c]), hi[c] = std::max(hi[c], op[c]);
+    }
+}
+
+static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err, std::shared_ptr<void> *posed_out) {
     if (!load_model(g, p.model, m, err)) return false;
     if (p.idle.empty() || m.joints.empty() || (m.skeleton.empty() && p.body.empty())) return true;
     auto read = [&](const std::string &path, Bytes &b) {
@@ -195,28 +222,12 @@ static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err)
     std::vector<float> world, skin;
     evaluate_pose(sk, &an, 0, world);
     skin_matrices(sk, world, skin);
-    size_t nv = m.pos.size() / 3;
-    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
-    for (size_t i = 0; i < nv; i++) {
-        const float *v = &m.pos[i * 3], *n = &m.nrm[i * 3];
-        float P[3] = {0, 0, 0}, N[3] = {0, 0, 0}, ws = 0;
-        for (int k = 0; k < 4; k++) {
-            float w = m.weights[i * 4 + k];
-            int j = m.joints[i * 4 + k];
-            if (w <= 0 || (size_t)j * 16 + 15 >= skin.size()) continue;
-            const float *M = &skin[j * 16];
-            for (int c = 0; c < 3; c++) {
-                P[c] += w * (M[c] * v[0] + M[4 + c] * v[1] + M[8 + c] * v[2] + M[12 + c]);
-                N[c] += w * (M[c] * n[0] + M[4 + c] * n[1] + M[8 + c] * n[2]);
-            }
-            ws += w;
-        }
-        if (ws > 0) {
-            for (int c = 0; c < 3; c++) m.pos[i * 3 + c] = P[c] / ws, m.nrm[i * 3 + c] = N[c];
-        }
-        for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], m.pos[i * 3 + c]), hi[c] = std::max(hi[c], m.pos[i * 3 + c]);
+    std::vector<float> bp = m.pos, bn = m.nrm;
+    if (!bp.empty()) skin_into(bp, bn, m.joints, m.weights, skin, m.pos.data(), m.nrm.data(), 3, m.lo, m.hi);
+    if (posed_out && an.frames > 1) {  // (kept: posed again each frame, LevelView::animate)
+        auto *ps = new std::tuple<Skeleton, Animation, std::vector<float>, std::vector<float>>(std::move(sk), std::move(an), std::move(bp), std::move(bn));
+        *posed_out = std::shared_ptr<void>(ps, [](void *q) { delete (std::tuple<Skeleton, Animation, std::vector<float>, std::vector<float>> *)q; });
     }
-    if (nv) std::memcpy(m.lo, lo, 12), std::memcpy(m.hi, hi, 12);
     return true;
 }
 
@@ -275,6 +286,42 @@ void LevelView::load_navmesh(Game &g) {
     nav_status_ = std::to_string(faces) + " faces";
 }
 
+// the posed models near the camera, at the animation's frame now: each its idle, looping (60 m; at most ~1.5 M
+// vertices a frame, the nearest first - Lumiose's crowds stay smooth)
+void LevelView::animate(float dt) {
+    if (!animate_ || !level_) return;
+    anim_time_ += dt;
+    std::vector<std::pair<float, int>> due;
+    for (size_t i = 0; i < gpu_.size(); i++) {
+        GpuModel &gm = gpu_[i];
+        if (!gm.ok || !gm.posed) continue;
+        if (gm.posed->nearest < 60) due.emplace_back(gm.posed->nearest, (int)i);
+        gm.posed->nearest = INFINITY;
+    }
+    std::sort(due.begin(), due.end());
+    size_t budget = 1500000;
+    std::vector<float> world, skin, v;
+    for (auto &[d, i] : due) {
+        GpuModel &gm = gpu_[i];
+        Posed &p = *gm.posed;
+        size_t nv = p.pos.size() / 3;
+        if (nv > budget) break;
+        budget -= nv;
+        float fps = p.an.fps ? (float)p.an.fps : 30.0f, len = (float)(p.an.frames - 1);
+        float f = std::fmod((float)(anim_time_ + p.phase) * fps, std::max(len, 1.0f));
+        evaluate_pose(p.sk, &p.an, f, world);
+        skin_matrices(p.sk, world, skin);
+        v.assign(nv * 8, 0.0f);
+        float lo[3], hi[3];
+        skin_into(p.pos, p.nrm, p.joints, p.weights, skin, v.data(), v.data() + 3, 8, lo, hi);
+        for (size_t k = 0; k < nv; k++) v[k * 8 + 6] = p.uv[k * 2], v[k * 8 + 7] = p.uv[k * 2 + 1];
+        ls_glBindBuffer(GL_ARRAY_BUFFER, gm.vbo);
+        ls_glBufferData(GL_ARRAY_BUFFER, (long)(v.size() * 4), v.data(), GL_DYNAMIC_DRAW);
+        for (size_t k = 0; k < nv; k++) std::memcpy(&gm.pos[k * 3], &v[k * 8], 12);  // (picking follows the pose)
+    }
+    ls_glBindBuffer(GL_ARRAY_BUFFER, 0);
+}
+
 void LevelView::upload_some(Game &g, int budget) {
     for (size_t i = 0; i < gpu_.size() && budget > 0; i++) {
         GpuModel &gm = gpu_[i];
@@ -286,8 +333,9 @@ void LevelView::upload_some(Game &g, int budget) {
         std::string mp = level_->models[i];
         NpcPart npc;
         bool is_npc = NpcPart::parse(mp, npc);
+        std::shared_ptr<void> posed;
         if (is_npc) {
-            if (!load_npc_part(g, npc, m, err)) { level_->warnings.push_back(err); continue; }
+            if (!load_npc_part(g, npc, m, err, &posed)) { level_->warnings.push_back(err); continue; }
             mp = npc.model;
         } else if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
         else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
@@ -322,6 +370,15 @@ void LevelView::upload_some(Game &g, int budget) {
         ls_glEnableVertexAttribArray(2);
         ls_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void *)24);
         ls_glBindVertexArray(0);
+        if (posed && m.uv.size() == nv * 2) {
+            auto *t = (std::tuple<Skeleton, Animation, std::vector<float>, std::vector<float>> *)posed.get();
+            auto ps = std::make_shared<Posed>();
+            ps->sk = std::move(std::get<0>(*t)), ps->an = std::move(std::get<1>(*t));
+            ps->pos = std::move(std::get<2>(*t)), ps->nrm = std::move(std::get<3>(*t));
+            ps->uv = m.uv, ps->joints = m.joints, ps->weights = m.weights;
+            ps->phase = (float)(fnv1a64(level_->models[i]) % 1000) / 1000.0f * 4.0f;
+            gm.posed = ps;
+        }
         gm.count = (int)m.idx.size();
         gm.pos = std::move(m.pos);
         gm.idx = std::move(m.idx);
@@ -413,6 +470,11 @@ void LevelView::render(int w, int h) {
         const LevelObject &o = level_->objects[i];
         if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
         const GpuModel &gm = gpu_[o.model_id];
+        if (gm.posed) {  // (its distance: whether it plays its idle next frame)
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (o.world[12 + c] - eye[c]) * (o.world[12 + c] - eye[c]);
+            gm.posed->nearest = std::min(gm.posed->nearest, std::sqrt(d2));
+        }
         float mvp[16];
         mat_mul(vp, o.world, mvp);
         bool sel = sel_ >= 0 && o.owner == sel_;
@@ -573,6 +635,7 @@ bool LevelView::window(Game &g) {
     }
     ensure_gl();
     upload_some(g, 4);
+    animate(ImGui::GetIO().DeltaTime);
     textures().pump(g, 8);
     if (ImGui::RadioButton("Move (W)", op_ == 0)) op_ = 0;
     ImGui::SameLine();
@@ -587,6 +650,9 @@ bool LevelView::window(Game &g) {
     ImGui::Checkbox("See inside", &see_in_);
     ImGui::SameLine();
     ImGui::Checkbox("Textures", &textured_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Animate", &animate_);
+    ImGui::SetItemTooltip("Characters and Pokemon near the camera (60 m) play their idle animations");
     ImGui::SameLine();
     ImGui::Checkbox("Haze", &fog_);
     ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");

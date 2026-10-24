@@ -1455,6 +1455,7 @@ int main(int argc, char **argv) {
                 for (int y = 0; y < sh; y++) std::memcpy(&flip[(size_t)y * sw * 4], &px[(size_t)(sh - 1 - y) * sw * 4], (size_t)sw * 4);
                 for (size_t i = 3; i < flip.size(); i += 4) flip[i] = 255;
                 png_write(file + 1, flip.data(), (uint32_t)sw, (uint32_t)sh);
+                logf("shot at frame %d: %.1f fps", frame, ImGui::GetIO().Framerate);
                 run = false;
             }
         }

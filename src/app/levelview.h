@@ -3,12 +3,14 @@
 // selection (Level::set_world writes the game's own placement bytes).
 #pragma once
 #include <map>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "../formats/level.h"
 #include "../formats/navmesh.h"
+#include "../formats/skeleton.h"
 #include "../formats/model.h"
 #include "texcache.h"
 #include "../formats/npc.h"
@@ -55,7 +57,19 @@ public:
 
 private:
     struct GpuPart { int first, count; DrawMaterial mat; };
+    // a model that plays its idle (an NPC's part, a Pokemon): the unposed mesh, its skeleton and animation, posed again
+    // each frame while one of its objects is near the camera (all its objects share the pose)
+    struct Posed {
+        Skeleton sk;
+        Animation an;
+        std::vector<float> pos, nrm, uv;
+        std::vector<uint8_t> joints;
+        std::vector<float> weights;
+        float nearest = 1e30f;  // (this frame: its nearest drawn object's distance; not "near": a Windows macro)
+        float phase = 0;        // (seconds: models start at different points of their loops)
+    };
     struct GpuModel {
+        std::shared_ptr<Posed> posed;
         unsigned vao = 0, vbo = 0, ibo = 0;
         int count = 0;
         std::vector<GpuPart> parts;
@@ -94,6 +108,9 @@ private:
     bool helpers_ = false;  // also draw shadow / occluder / dither meshes
     bool fog_ = true;       // distance haze
     bool see_in_ = true;    // back faces culled: walls facing away vanish, rooms are seen into
+    bool animate_ = !std::getenv("LS_NO_ANIMATE");  // characters and Pokemon play their idles (near the camera)
+    double anim_time_ = 0;
+    void animate(float dt);
     // the navmesh overlay (formats/navmesh.h): where characters can walk, translucent over the level; its outer
     // edges (no walkable face beyond) drawn darker
     bool nav_on_ = false;
