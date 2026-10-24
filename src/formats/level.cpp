@@ -323,13 +323,15 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                         float dz = (H(sx, sz + step) - H(sx, sz >= (uint32_t)step ? sz - step : 0)) / (2 * step * cz);
                         float l = std::sqrt(dx * dx + 1 + dz * dz);
                         m.nrm.insert(m.nrm.end(), {-dx / l, 1 / l, -dz / l});
+                        m.uv.insert(m.uv.end(), {(float)sx / (float)(nx - 1), (float)sz / (float)(nz - 1)});  // (the splat map over the chunk)
                     }
                 for (uint32_t z = 0; z + 1 < gz; z++)
                     for (uint32_t x = 0; x + 1 < gx; x++) {
                         uint32_t a = z * gx + x, b = a + 1, c = a + gx, d = c + 1;
                         m.idx.insert(m.idx.end(), {a, c, b, b, c, d});
                     }
-                m.parts.push_back(MeshPart{0, (uint32_t)m.idx.size(), "terrain"});
+                m.parts.push_back(MeshPart{0, (uint32_t)m.idx.size(), "TerrainMaterial"});
+                m.material_file = base + ".trmtr";  // (its layers: textures blended by a splat map)
                 {
                     size_t u2 = base.rfind('_'), u1 = u2 == std::string::npos ? u2 : base.rfind('_', u2 - 1);
                     if (u1 != std::string::npos) ox = std::atoi(base.c_str() + u1 + 1) * (nx - 1) * cx, oz = std::atoi(base.c_str() + u2 + 1) * (nz - 1) * cz;

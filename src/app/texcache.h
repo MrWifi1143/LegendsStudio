@@ -20,7 +20,7 @@ public:
         std::string format, err;
         bool done = false, srgb = false;  // (sRGB data is uploaded as plain UNORM: the shader converts, thumbnails show right)
     };
-    unsigned get(const std::string &path);  // the GL texture, 0 while it loads (or failed); asks for it
+    unsigned get(const std::string &path);  // the GL texture, 0 while it loads (or failed); asks for it ("x.bntx#1": layer 1 of an array)
     const Entry *entry(const std::string &path) const;
     void pump(Game &g, double budget_ms);   // loads what was asked for, for up to budget_ms
     void forget(const std::string &path);   // (read again: a custom texture went into the mod)
@@ -47,6 +47,13 @@ struct DrawMaterial {
     float discard = -1;  // alpha test threshold (-1 none)
     bool helper = false; // shadow casters, occluders, decals and the like (drawn only on request)
     float flat[3] = {0.7f, 0.7f, 0.72f};  // the colour without textures
+    // terrain (shader "Terrain"): up to 8 layers' colour maps, each tiled by its SplatST, blended by the splat map's
+    // two array layers (RGBA, RGBA)
+    bool terrain = false;
+    std::string splat[2];
+    std::array<std::string, 8> layer_tex;
+    std::array<std::array<float, 4>, 8> layer_st{};
+    int nlayers = 0;
 };
 DrawMaterial draw_material(const Material *m, const std::string &name);
 
@@ -64,7 +71,7 @@ public:
 private:
     unsigned prog_ = 0;
     int u_mvp = -1, u_model = -1, u_mode = -1, u_color = -1, u_base = -1, u_layer = -1, u_uvso = -1, u_has_alb = -1, u_has_lym = -1,
-        u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1;
+        u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
 };
 
 }  // namespace ls

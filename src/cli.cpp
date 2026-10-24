@@ -10,6 +10,7 @@
 // --oodle <library>: the user's Oodle library for Oodle-compressed files; --recomp <folder>: the Z-A recomp's folder,
 // whose game code decodes them instead.
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <cmath>
 #include <cstdio>
@@ -321,6 +322,29 @@ int main(int argc, char **argv) {
         g.refresh_names();
         if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s: %ux%u RGBA, %u mips, %zu bytes into the mod\n", argv[a + 2], w, h, back.tex[0].mips, out.size());
+    } else if (cmd == "sniff" && argc - a > 2) {  // sniff <container path part>: each entry's kind (textures by their own names)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (g.display_name(f).find(argv[a + 2]) == std::string::npos) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) { std::printf("%s  unreadable\n", g.display_name(f).c_str()); continue; }
+            std::string what;
+            Bntx t;
+            std::string e2;
+            if (b.size() > 4 && !std::memcmp(b.data(), "BNTX", 4) && t.parse(b, e2) && !t.tex.empty())
+                what = "texture " + t.tex[0].name + " " + std::to_string(t.tex[0].width) + "x" + std::to_string(t.tex[0].height) + " " + tex_format(t.tex[0].format).name;
+            else {
+                std::function<void(const fb::Node &, int)> walk = [&](const fb::Node &n, int d) {
+                    if (what.size() > 160) return;
+                    if (n.value.find('"') != std::string::npos) what += n.value.substr(0, 60) + " ";
+                    for (const fb::Node &k : n.kids) walk(k, d + 1);
+                };
+                walk(fb::inspect(b.data(), b.size(), 5, 24), 0);
+            }
+            std::printf("%s  %zu  %s\n", g.display_name(f).c_str(), b.size(), what.c_str());
+        }
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];

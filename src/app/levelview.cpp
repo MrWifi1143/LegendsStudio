@@ -80,6 +80,13 @@ void LevelView::upload_some(Game &g, int budget) {
         else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
         std::map<std::string, Material> mats;
         if (mp[0] != '@') load_materials(g, mp, mats, err);
+        else if (!m.material_file.empty()) {  // (the terrain's own material file)
+            int mi = g.find(fnv1a64(m.material_file));
+            Bytes mb;
+            std::vector<Material> ms;
+            if (mi >= 0 && g.read(g.files()[mi], mb, err) && parse_materials(mb, m.material_file, ms, err))
+                for (Material &x : ms) mats.emplace(x.name, std::move(x));
+        }
         size_t nv = m.pos.size() / 3;
         std::vector<float> v(nv * 8, 0.0f);
         for (size_t k = 0; k < nv; k++) {

@@ -135,7 +135,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.3.3-alpha";
+static const char *kVersion = "0.3.4-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1387,6 +1387,25 @@ int main(int argc, char **argv) {
         import_window();
         undo_stack().settle(!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
         ImGui::Render();
+        if (const char *shot = std::getenv("LS_SHOT")) {  // (tests: "<frame>:<file.png>" saves the window then quits)
+            static int frame = 0;
+            int at = std::atoi(shot);
+            const char *file = std::strchr(shot, ':');
+            if (++frame == at && file) {
+                int sw, sh;
+                SDL_GetWindowSizeInPixels(win, &sw, &sh);
+                glViewport(0, 0, sw, sh);
+                glClearColor(0.08f, 0.08f, 0.09f, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                std::vector<uint8_t> px((size_t)sw * sh * 4), flip(px.size());
+                glReadPixels(0, 0, sw, sh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+                for (int y = 0; y < sh; y++) std::memcpy(&flip[(size_t)y * sw * 4], &px[(size_t)(sh - 1 - y) * sw * 4], (size_t)sw * 4);
+                for (size_t i = 3; i < flip.size(); i += 4) flip[i] = 255;
+                png_write(file + 1, flip.data(), (uint32_t)sw, (uint32_t)sh);
+                run = false;
+            }
+        }
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);
         glViewport(0, 0, w, h);

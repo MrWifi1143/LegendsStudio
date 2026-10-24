@@ -21,6 +21,7 @@ struct Model {
     std::vector<uint8_t> joints;      // 4 joint indices per vertex (skinned models; empty otherwise)
     std::vector<float> weights;       // 4 weights per vertex
     std::string skeleton;             // the .trskl the .trmdl names ("" none)
+    std::string material_file;        // (a mesh made here, the Arceus terrain: the .trmtr it's drawn with)
     std::vector<uint32_t> idx;
     std::vector<MeshPart> parts;
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};  // bounds

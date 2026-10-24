@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 
 #include "../formats/texture.h"
@@ -97,9 +98,13 @@ void TexCache::load(Game &g, const std::string &path, Entry &e) {
             if (!x) continue;
             if (!std::strcmp(x, "GL_EXT_texture_compression_s3tc")) caps_ |= 1;
             if (!std::strcmp(x, "GL_ARB_texture_compression_bptc") || !std::strcmp(x, "GL_EXT_texture_compression_bptc")) caps_ |= 2;
+            if (!std::strcmp(x, "GL_EXT_texture_filter_anisotropic") || !std::strcmp(x, "GL_ARB_texture_filter_anisotropic")) caps_ |= 4;
         }
     }
-    int fi = g.find(fnv1a64(path));
+    std::string file = path;
+    int layer = 0;
+    if (size_t h = path.rfind('#'); h != std::string::npos) file = path.substr(0, h), layer = std::atoi(path.c_str() + h + 1);
+    int fi = g.find(fnv1a64(file));
     Bytes b;
     Bntx t;
     if (fi < 0) { e.err = "missing"; return; }
@@ -125,7 +130,7 @@ void TexCache::load(Game &g, const std::string &path, Entry &e) {
         Bytes lin;
         uint32_t w, h;
         std::string err;
-        if (!t.mip_linear(0, (int)m, 0, lin, w, h, err)) break;
+        if (layer >= (int)ti.layers || !t.mip_linear(0, (int)m, layer, lin, w, h, err)) break;
         if (glf) {
             ls_glCompressedTexImage2D(GL_TEXTURE_2D, (int)m, glf, (int)w, (int)h, 0, (int)lin.size(), lin.data());
         } else {
@@ -148,6 +153,7 @@ void TexCache::load(Game &g, const std::string &path, Entry &e) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (int)mips - 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if ((caps_ & 4) && mips > 1) glTexParameterf(GL_TEXTURE_2D, 0x84FE /* GL_TEXTURE_MAX_ANISOTROPY */, 8.0f);  // (sharp at grazing angles)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -172,6 +178,28 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
         auto it = m->textures.find(k);
         return it == m->textures.end() ? std::string() : it->second;
     };
+    if (sh == "terrain") {
+        d.terrain = true, d.helper = false;
+        d.splat[0] = tex("SplatAlpha") + "#0", d.splat[1] = tex("SplatAlpha") + "#1";
+        for (int i = 0; i < 8; i++) {
+            std::string c = tex(("SplatColor" + std::to_string(i)).c_str());
+            if (c.empty()) break;
+            d.layer_tex[i] = c;
+            d.layer_st[i] = m->vec4("SplatST" + std::to_string(i), {4, 4, 0, 0});
+            d.nlayers = i + 1;
+        }
+        d.flat[0] = 0.45f, d.flat[1] = 0.55f, d.flat[2] = 0.38f;
+        return d;
+    }
+    if (sh.find("water") != std::string::npos) {  // (its albedo is foam: the colour is the water's fog colour)
+        auto far = m->vec4("WaterFogColorFar", {0.05f, 0.12f, 0.16f, 1}), near = m->vec4("WaterFogColorNear", far);
+        for (int c = 0; c < 3; c++) {
+            float lin = std::min(1.0f, (far[c] * 0.6f + near[c] * 0.4f) * 3.0f);
+            d.flat[c] = std::pow(lin, 1 / 2.2f);
+        }
+        d.helper = false;
+        return d;
+    }
     d.albedo = tex("BaseColorMap");
     d.layer_mask = tex("LayerMaskMap");
     d.base = m->vec4("BaseColor", {1, 1, 1, 1});
@@ -200,13 +228,25 @@ uniform mat4 u_mvp, u_model;
 out vec3 v_n;
 out vec2 v_uv;
 out vec3 v_c;
-void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_n = mat3(u_model) * a_nrm; v_uv = vec2(a_uv.x, 1.0 - a_uv.y);  /* (Trinity's v runs up from the image's bottom) */ v_c = a_col; }
+out vec3 v_w;
+void main() {
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    v_n = mat3(u_model) * a_nrm;
+    v_uv = vec2(a_uv.x, 1.0 - a_uv.y);  // (Trinity's v runs up from the image's bottom)
+    v_c = a_col;
+    v_w = (u_model * vec4(a_pos, 1.0)).xyz;
+}
 )";
 static const char *kFs = R"(#version 330 core
 in vec3 v_n;
 in vec2 v_uv;
 in vec3 v_c;
+in vec3 v_w;
 uniform int u_mode;
+uniform sampler2D u_s0, u_s1, u_t0, u_t1, u_t2, u_t3, u_t4, u_t5, u_t6, u_t7;
+uniform vec4 u_st[8];
+uniform int u_nlayers;
+vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
 uniform vec4 u_color, u_base, u_uvso, u_tint;
 uniform vec4 u_layer[4];
 uniform float u_has_alb, u_has_lym, u_discard, u_alb_srgb;
@@ -218,6 +258,35 @@ void main() {
     if (u_mode == 0) { o = vec4(u_color.rgb * (0.35 + 0.65 * d) + u_color.a, 1.0); return; }
     if (u_mode == 2) { o = vec4(v_c * (0.35 + 0.65 * d), 1.0); return; }
     if (u_mode == 3) { o = vec4(v_c, 1.0); return; }
+    if (u_mode == 4) {  // terrain: the layers by the splat map (its v as the height grid's z), each tiled in metres
+        vec2 su = vec2(v_uv.x, 1.0 - v_uv.y);
+        vec4 a = texture(u_s0, su), b = texture(u_s1, su);
+        float w[8] = float[8](a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a);
+        vec3 c = vec3(0.0);
+        float sum = 0.0;
+        vec2 p = v_w.xz;
+        if (u_nlayers > 0) {  // (the first layer, the cliff, is triplanar: projected from the three axes by the normal)
+            vec3 an = abs(n) + 0.0001;
+            an = pow(an, vec3(4.0));
+            an /= an.x + an.y + an.z;
+            vec3 tri = an.x * lin(texture(u_t0, v_w.zy / u_st[0].xy).rgb) + an.y * lin(texture(u_t0, v_w.xz / u_st[0].xy).rgb) +
+                       an.z * lin(texture(u_t0, v_w.xy / u_st[0].xy).rgb);
+            c += w[0] * tri;
+            sum += w[0];
+        }
+        if (u_nlayers > 1) { c += w[1] * lin(texture(u_t1, p / u_st[1].xy).rgb); sum += w[1]; }
+        if (u_nlayers > 2) { c += w[2] * lin(texture(u_t2, p / u_st[2].xy).rgb); sum += w[2]; }
+        if (u_nlayers > 3) { c += w[3] * lin(texture(u_t3, p / u_st[3].xy).rgb); sum += w[3]; }
+        if (u_nlayers > 4) { c += w[4] * lin(texture(u_t4, p / u_st[4].xy).rgb); sum += w[4]; }
+        if (u_nlayers > 5) { c += w[5] * lin(texture(u_t5, p / u_st[5].xy).rgb); sum += w[5]; }
+        if (u_nlayers > 6) { c += w[6] * lin(texture(u_t6, p / u_st[6].xy).rgb); sum += w[6]; }
+        if (u_nlayers > 7) { c += w[7] * lin(texture(u_t7, p / u_st[7].xy).rgb); sum += w[7]; }
+        c = sum > 0.001 ? c / sum : lin(texture(u_t0, p / u_st[0].xy).rgb);
+        c *= 0.4 + 0.75 * d;
+        c = mix(c, u_tint.rgb, u_tint.a);
+        o = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+        return;
+    }
     vec2 uv = v_uv * u_uvso.xy + u_uvso.zw;
     vec4 t = u_has_alb > 0.5 ? texture(u_alb, uv) : vec4(1.0);
     if (u_discard >= 0.0 && t.a < u_discard) discard;
@@ -260,9 +329,13 @@ void MatShader::ensure() {
     u_layer = u("u_layer"), u_uvso = u("u_uvso"), u_has_alb = u("u_has_alb"), u_has_lym = u("u_has_lym");
     u_discard = u("u_discard"), u_alb = u("u_alb"), u_lym = u("u_lym"), u_tint = u("u_tint");
     u_alb_srgb = u("u_alb_srgb");
+    u_st = u("u_st"), u_nlayers = u("u_nlayers");
     ls_glUseProgram(prog_);
     ls_glUniform1i(u_alb, 0);
     ls_glUniform1i(u_lym, 1);
+    ls_glUniform1i(u("u_s0"), 2);
+    ls_glUniform1i(u("u_s1"), 3);
+    for (int i = 0; i < 8; i++) ls_glUniform1i(u(("u_t" + std::to_string(i)).c_str()), 4 + i);
     ls_glUseProgram(0);
 }
 
@@ -281,6 +354,30 @@ void MatShader::set_flat(const float c[3], float lift) {
 void MatShader::set_vertex_colors(bool lit) { ls_glUniform1i(u_mode, lit ? 2 : 3); }
 
 void MatShader::set_material(const DrawMaterial &m, bool textured, const float tint[4]) {
+    if (m.terrain && textured) {
+        unsigned s0 = textures().get(m.splat[0]), s1 = textures().get(m.splat[1]), t0 = textures().get(m.layer_tex[0]);
+        if (s0 && t0) {
+            ls_glUniform1i(u_mode, 4);
+            ls_glActiveTexture(GL_TEXTURE0 + 2);
+            glBindTexture(GL_TEXTURE_2D, s0);
+            ls_glActiveTexture(GL_TEXTURE0 + 3);
+            glBindTexture(GL_TEXTURE_2D, s1);
+            float st[32];
+            for (int i = 0; i < 8; i++) {
+                ls_glActiveTexture(GL_TEXTURE0 + 4 + i);
+                glBindTexture(GL_TEXTURE_2D, i < m.nlayers ? textures().get(m.layer_tex[i]) : 0);
+                for (int c = 0; c < 4; c++) st[i * 4 + c] = m.layer_st[i][c];
+                if (st[i * 4] == 0) st[i * 4] = 4;
+                if (st[i * 4 + 1] == 0) st[i * 4 + 1] = 4;
+            }
+            ls_glActiveTexture(GL_TEXTURE0);
+            ls_glUniform4fv(u_st, 8, st);
+            ls_glUniform1i(u_nlayers, m.nlayers);
+            float none[4] = {0, 0, 0, 0};
+            ls_glUniform4fv(u_tint, 1, tint ? tint : none);
+            return;
+        }
+    }
     unsigned alb = textured ? textures().get(m.albedo) : 0, lym = textured && m.layered ? textures().get(m.layer_mask) : 0;
     if (!alb && !(textured && m.layered && lym)) {  // (no texture (yet): its flat colour)
         float c[3] = {m.flat[0], m.flat[1], m.flat[2]};
