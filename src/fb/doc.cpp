@@ -22,7 +22,7 @@ struct Reader {
     const Schema &s;
     Buf b;
     bool ok = true;
-    int depth = 0;
+    int depth = 0, unknown = 0;
 
     size_t deref(size_t at) {  // a uoffset at at
         uint32_t o = b.at<uint32_t>(at);
@@ -41,6 +41,8 @@ struct Reader {
         Table t = Table::at(b, pos);
         if (!t.ok) { ok = false; depth--; return v; }
         const RObject &o = s.objects[obj];
+        for (int id = 0; id < t.nfields(); id++)
+            if (t.has(id) && std::none_of(o.fields.begin(), o.fields.end(), [id](const RField &f) { return f.id == id; })) unknown++;
         for (const RField &f : o.fields) {
             uint16_t off = t.field_off(f.id);
             if (!off) continue;
@@ -176,6 +178,7 @@ bool Doc::read(const Schema &s, const uint8_t *p, size_t n, std::string &err) {
     Reader r{s, Buf{p, n}};
     if (n < 8) { err = "too short"; return false; }
     root = r.table(s.root, r.deref(0));
+    unknown = r.unknown;
     if (!r.ok) { err = "the file doesn't follow its schema"; return false; }
     return true;
 }

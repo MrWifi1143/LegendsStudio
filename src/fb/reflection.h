@@ -51,6 +51,10 @@ struct Schema {
     std::vector<REnum> enums;
     int root = -1;  // objects index
     bool parse(const uint8_t *p, size_t n, std::string &err);
+    // a schema written out here, for tables the game ships none for (Arceus): "Root { 0 parts [Part] } Part { 0 name
+    // string; 1 id u64; 4 items [Item] } ..." - tables only (the first is the root); field types bool, u8, i8, u16, i16,
+    // u32, i32, u64, i64, f32, f64, string, a table's name, or [any of those]
+    bool from_text(const std::string &text, std::string &err);
 };
 
 // A decoded value. Scalars carry where their bytes are (pos, -1: not in the file) so an editor can write them.

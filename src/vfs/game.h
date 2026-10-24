@@ -47,6 +47,8 @@ public:
     const std::string &mod() const { return mod_; }
     bool read(const FileRef &f, Bytes &out, std::string &err);
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);
+    // the mod's copy of f dropped: the game's own file again (a .gfpak entry: put back as it was in the mod's pack)
+    bool revert_mod(const FileRef &f, std::string &err);
     std::string mod_path(const FileRef &f) const;  // the file write_mod writes for it (a .gfpak entry: its pack); "" none  // (needs a path and an active mod)
     // Z-A: the mod's arc/data.trpfd, so the game loads the mod's files loose (redone after every save)
     bool update_mod_trpfd(std::string &err);

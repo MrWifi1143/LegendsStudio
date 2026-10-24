@@ -2,6 +2,7 @@
 // click to select (a ray against each object's box in its own space), and a gizmo that moves, turns or scales the
 // selection (Level::set_world writes the game's own placement bytes).
 #pragma once
+#include <functional>
 #include <map>
 #include <cstdlib>
 #include <memory>
@@ -43,6 +44,10 @@ public:
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     void add_npcs(Game &g, Level &lv);
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
+    // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)
+    void duplicate_selected(Game &g);
+    void delete_selected(Game &g);
+    void add_model(Game &g, const std::string &model, const float pos[3]);
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();
@@ -83,7 +88,17 @@ private:
     void ensure_target(int w, int h);
     void upload_some(Game &g, int budget);
     void render(int w, int h);
-    int pick(float mx, float my, int w, int h);
+    int pick(float mx, float my, int w, int h, float *point = nullptr);  // (point: where the ray hit it, in the world)
+    // objects added, copied, removed: the scene file changed (one undo step: the file as it was, the level loaded
+    // again), then the level loaded again with the unsaved files kept and the new object selected
+    void restructure(Game &g, const std::string &label, int file, const std::function<bool(Level &, std::string &, int &, std::vector<uint32_t> &)> &op);
+    void reload(Game &g);
+    void adopt();  // (after a level is loaded: its layers' chapters, the NPC filter)
+    void model_picker(Game &g);
+    float menu_point_[3] = {0, 0, 0};
+    bool menu_point_ok_ = false, picker_open_ = false;
+    char picker_filter_[128] = "";
+    std::vector<std::string> picker_models_;
     bool hit_model(const GpuModel &gm, const float a[3], const float b[3], float &t) const;  // segment a-b against its triangles
     void view_proj(int w, int h, float view[16], float proj[16]);
     bool shown(int layer) const;

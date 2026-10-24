@@ -34,6 +34,7 @@
 #include "formats/pokemon.h"
 #include "formats/texture.h"
 #include "formats/model.h"
+#include "formats/arceus_tables.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -144,7 +145,7 @@ int main(int argc, char **argv) {
             }
         };
         for (const SceneEntry &e : sc.entries) P::out(b, e, 1, shown, maxn);
-    } else if (cmd == "level" && argc - a > 2) {  // level <scene.trscn>: its objects, models read, and what can move
+    } else if (cmd == "level" && argc - a > 2) {  // level <scene.trscn | Arceus area> [name part]: its objects, models read, and what can move
         Level lv;
         if (g.kind() == GameKind::Arceus) {
             g.names().load_list(names_default_pla());
@@ -195,8 +196,11 @@ int main(int argc, char **argv) {
             else if (ok < 3) std::printf("  model %s: %s\n", m.c_str(), err.c_str());
         }
         std::printf("models read: %zu of %zu, %zu triangles\n", ok, lv.models.size(), tris);
-        for (size_t i = 0; i < lv.objects.size() && i < 8; i++) {
+        const char *only = argc - a > 3 ? argv[a + 3] : nullptr;  // (level <scene> <name part>: every object like it)
+        for (size_t i = 0, shown = 0; i < lv.objects.size() && (only || shown < 8); i++) {
             const LevelObject &o = lv.objects[i];
+            if (only && o.name.find(only) == std::string::npos && o.model.find(only) == std::string::npos) continue;
+            shown++;
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
@@ -254,6 +258,104 @@ int main(int argc, char **argv) {
         }
         if (!pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%d spawners, %d rows -> %s (saved)\n", spawners, rows, pd.name(g, sp).c_str());
+    } else if (cmd == "scenestats") {  // scenestats: every .trscn's root and entry fields (their layout, for the scene writer)
+        g.names().load_list(names_default());
+        g.refresh_names();
+        std::map<std::string, int> seen;
+        size_t files = 0, entries = 0;
+        std::function<void(const fb::Vec &, int)> walk = [&](const fb::Vec &v, int depth) {
+            for (uint32_t i = 0; v && i < v.count; i++) {
+                fb::Table t = v.table(i);
+                entries++;
+                std::string k = "entry fields " + std::to_string(t.nfields()) + ":";
+                for (int f = 0; f < t.nfields(); f++) if (t.has(f)) k += " " + std::to_string(f);
+                seen[k]++;
+                fb::Vec d = t.vec(1);
+                if (d) seen["data align " + std::to_string(d.pos % 16) + " len%4 " + std::to_string(d.count % 4)]++;
+                walk(t.vec(2), depth + 1);
+            }
+        };
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trscn") != 0) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            files++;
+            fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+            std::string k = "root fields " + std::to_string(r.nfields()) + ":";
+            for (int i = 0; i < r.nfields(); i++) if (r.has(i)) k += " " + std::to_string(i);
+            seen[k]++;
+            for (int i : {2, 3, 5, 6})
+                if (r.has(i)) seen["root " + std::to_string(i) + " size~ " + std::to_string(r.field_off(i + 1) ? (int)r.field_off(i + 1) - (int)r.field_off(i) : -1) + " u32 " + std::to_string(r.scalar<uint32_t>(i))]++;
+            walk(r.vec(4), 0);
+        }
+        std::printf("%zu scenes, %zu entries\n", files, entries);
+        for (const auto &[k, n] : seen) std::printf("%8d  %s\n", n, k.c_str());
+    } else if (cmd == "scenetest") {  // scenetest: every .trscn read as a tree, written again and compared (the scene writer)
+        g.names().load_list(names_default());
+        g.refresh_names();
+        size_t files = 0, same = 0, grew = 0;
+        std::function<bool(const std::vector<SceneNode> &, const std::vector<SceneNode> &)> eq = [&](const auto &a, const auto &b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); i++)
+                if (a[i].type != b[i].type || a[i].data != b[i].data || a[i].id != b[i].id || a[i].has_id != b[i].has_id ||
+                    a[i].has_kids != b[i].has_kids || !eq(a[i].kids, b[i].kids)) return false;
+            return true;
+        };
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trscn") != 0) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            files++;
+            SceneTree t, u;
+            if (!t.read(b, err)) { std::printf("  %s: %s\n", f.path.c_str(), err.c_str()); continue; }
+            Bytes w = t.write();
+            Scene sc;
+            if (!u.read(w, err) || !sc.parse(w, err)) { std::printf("  %s: written, doesn't read: %s\n", f.path.c_str(), err.c_str()); continue; }
+            bool ok = eq(t.entries, u.entries) && t.name == u.name && t.label == u.label && t.refs == u.refs && t.flag == u.flag &&
+                      t.has_label == u.has_label && t.has_refs == u.has_refs && t.has_flag == u.has_flag;
+            if (!ok) { std::printf("  %s: differs after writing\n", f.path.c_str()); continue; }
+            same++;
+            grew += w.size() > b.size();
+        }
+        std::printf("%zu scenes, %zu the same after writing (%zu larger)\n", files, same, grew);
+    } else if (cmd == "arctest") {  // arctest: every Arceus area's bg_parts.bin read by the editor's schema, written again, compared
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        size_t files = 0, same = 0;
+        for (const Place &pl : game_places(g)) {
+            std::string path = "bin/field/param/placement/" + pl.id + "/bg_parts/bg_parts.bin";
+            int fi = g.find(fnv1a64(path));
+            const fb::Schema *sc = arceus_schema(path);
+            Bytes b;
+            if (fi < 0 || !sc || !g.read(g.files()[fi], b, err)) continue;
+            files++;
+            fb::Doc d, e;
+            if (!d.read(*sc, b.data(), b.size(), err)) { std::printf("  %s: %s\n", pl.id.c_str(), err.c_str()); continue; }
+            d.reshaped = true;  // (the builder, as a copy or a removal would)
+            Bytes w = d.write();
+            if (!e.read(*sc, w.data(), w.size(), err)) { std::printf("  %s: written, doesn't read\n", pl.id.c_str()); continue; }
+            struct P {
+                static void out(const fb::Value &v, std::string &s) {
+                    s += v.name + "=" + v.text + "\n";
+                    for (const fb::Value &k : v.kids) out(k, s);
+                }
+            };
+            std::string a1, a2;
+            P::out(fb::decode(*sc, b.data(), b.size()), a1);
+            P::out(fb::decode(*sc, w.data(), w.size()), a2);
+            if (d.unknown) std::printf("  %s: %d fields the schema doesn't name\n", pl.id.c_str(), d.unknown);
+            else if (a1 != a2) std::printf("  %s: differs after writing\n", pl.id.c_str());
+            else same++;
+        }
+        std::printf("%zu files, %zu the same after writing\n", files, same);
+    } else if (cmd == "where" && argc - a > 2) {  // where <path>: every copy of the file (Arceus: the packs holding it), and its size
+        uint64_t h = fnv1a64(argv[a + 2]);
+        for (const FileRef &f : g.files()) {
+            if (f.hash != h) continue;
+            Bytes b;
+            bool ok = g.read(f, b, err);
+            std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
+        }
     } else if (cmd == "places") {  // places: the levels with their names and groups
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
@@ -402,6 +504,60 @@ int main(int argc, char **argv) {
             saved++;
         }
         std::printf("%d objects moved, %d files saved into %s\n", moved, saved, g.mod().c_str());
+    } else if ((cmd == "objdup" && argc - a > 6) || (cmd == "objdel" && argc - a > 3) || (cmd == "objadd" && argc - a > 7)) {
+        // --mod <dir> objdup <scene | Arceus area> <name part> dx dy dz | objdel <scene> <name part> | objadd <scene> <like: name part> <model.trmdl> x y z (its bottom's middle)
+        bool arceus = g.kind() == GameKind::Arceus;
+        g.names().load_list(arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        Level lv;
+        if (!(arceus ? lv.load_area(g, argv[a + 2], err) : lv.load(g, argv[a + 2], err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        size_t before = lv.objects.size();
+        int k = -1;
+        for (size_t i = 0; i < lv.objects.size() && k < 0; i++)
+            if (lv.can_restructure((int)i) && (lv.objects[i].name.find(argv[a + 3]) != std::string::npos || lv.objects[i].model.find(argv[a + 3]) != std::string::npos)) k = (int)i;
+        if (k < 0) { std::fprintf(stderr, "no object like %s that can be copied / removed\n", argv[a + 3]); return 1; }
+        std::printf("%s: %s [%s] at %.2f %.2f %.2f (%s)\n", cmd.c_str(), lv.objects[k].name.c_str(), lv.objects[k].type.c_str(), lv.objects[k].world[12],
+                    lv.objects[k].world[13], lv.objects[k].world[14], lv.files[lv.objects[k].scene_file].path.c_str());
+        int nf = -1;
+        std::vector<uint32_t> ne;
+        bool ok;
+        if (cmd == "objdup" && std::getenv("LS_ALL")) {  // (tests: every object like it, last first so the earlier ones' places hold)
+            float off[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+            int n = 0;
+            ok = true;
+            for (int i = (int)lv.objects.size() - 1; i >= 0 && ok; i--)
+                if (lv.can_restructure(i) && (lv.objects[i].name.find(argv[a + 3]) != std::string::npos || lv.objects[i].model.find(argv[a + 3]) != std::string::npos))
+                    ok = lv.duplicate(i, off, err), n++;
+            std::printf("%d copied\n", n);
+        } else if (cmd == "objdup") {
+            float off[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+            ok = lv.duplicate(k, off, err, &nf, &ne);
+        } else if (cmd == "objadd") {
+            float pos[3] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7])};
+            Model md;  // (its bottom's middle there: the games' props are often modelled where they stood)
+            if (!load_model(g, argv[a + 4], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            float t[3] = {pos[0] - (md.lo[0] + md.hi[0]) / 2, pos[1] - md.lo[1], pos[2] - (md.lo[2] + md.hi[2]) / 2};
+            if (arceus) t[0] = pos[0], t[1] = pos[1], t[2] = pos[2];  // (Arceus's props stand on their origin)
+            ok = lv.add_model(k, argv[a + 4], t, err, &nf, &ne);
+        } else if (std::getenv("LS_ALL")) {  // (tests: every object like it, last first)
+            int n = 0;
+            ok = true;
+            for (int i = (int)lv.objects.size() - 1; i >= 0 && ok; i--)
+                if (lv.can_restructure(i) && (lv.objects[i].name.find(argv[a + 3]) != std::string::npos || lv.objects[i].model.find(argv[a + 3]) != std::string::npos))
+                    ok = lv.remove(i, err), n++;
+            std::printf("%d removed\n", n);
+        } else ok = lv.remove(k, err);
+        if (!ok || !lv.reload(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("objects %zu -> %zu\n", before, lv.objects.size());
+        int n = lv.find_entry(nf, ne);
+        if (n >= 0) std::printf("new: %s [%s] %s at %.2f %.2f %.2f\n", lv.objects[n].name.c_str(), lv.objects[n].type.c_str(), lv.objects[n].model.c_str(),
+                                lv.objects[n].world[12], lv.objects[n].world[13], lv.objects[n].world[14]);
+        for (LevelFile &f : lv.files) {
+            if (!f.dirty) continue;
+            int fi = g.find(fnv1a64(f.path));
+            if (fi < 0 || !g.write_mod(g.files()[fi], f.data, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("saved %s (%zu bytes)\n", f.path.c_str(), f.data.size());
+        }
     } else if (cmd == "turn" && argc - a > 6) {  // --mod <dir> turn <anim.tranm> <bone> rx ry rz: a bone's keys turned (degrees)
         std::string p = argv[a + 2];
         int fi = g.find(fnv1a64(p));
@@ -751,6 +907,7 @@ int main(int argc, char **argv) {
         if (!load_model(g, argv[a + 2], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%zu vertices, %zu triangles, %zu parts, %.1f x %.1f x %.1f\n", md.pos.size() / 3, md.idx.size() / 3, md.parts.size(),
                     md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2]);
+        std::printf("from %.2f %.2f %.2f to %.2f %.2f %.2f\n", md.lo[0], md.lo[1], md.lo[2], md.hi[0], md.hi[1], md.hi[2]);
         for (const MeshPart &p : md.parts) std::printf("  %s: %u triangles\n", p.material.c_str(), p.count / 3);
     } else if (cmd == "rig" && argc - a > 2) {  // rig <model.trmdl> [anim.tranm]: skeleton, skinning and a pose check
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());

@@ -1,6 +1,7 @@
 #include "reflection.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,62 @@ bool Schema::parse(const uint8_t *p, size_t n, std::string &err) {
     for (size_t i = 0; i < objects.size(); i++) if (objects[i].name == rname) root = (int)i;
     if (root < 0) { err = "BFBS: no root table"; return false; }
     return true;
+}
+
+bool Schema::from_text(const std::string &text, std::string &err) {
+    *this = Schema();
+    std::vector<std::string> tok;
+    for (size_t i = 0; i < text.size();) {
+        char c = text[i];
+        if (std::isspace((unsigned char)c) || c == ';' || c == ',') { i++; continue; }
+        if (c == '{' || c == '}' || c == '[' || c == ']') { tok.emplace_back(1, c), i++; continue; }
+        size_t j = i;
+        while (j < text.size() && (std::isalnum((unsigned char)text[j]) || text[j] == '_')) j++;
+        if (j == i) { err = std::string("schema text: unexpected '") + c + "'"; return false; }
+        tok.push_back(text.substr(i, j - i)), i = j;
+    }
+    struct Pending { size_t obj, field; std::string type; bool vec; };
+    std::vector<Pending> pend;
+    for (size_t i = 0; i < tok.size();) {
+        if (i + 1 >= tok.size() || tok[i + 1] != "{") { err = "schema text: a table name and { expected"; return false; }
+        RObject o;
+        o.name = tok[i];
+        i += 2;
+        while (i < tok.size() && tok[i] != "}") {
+            if (i + 2 >= tok.size()) { err = "schema text: a field is cut short"; return false; }
+            RField f;
+            f.id = (uint16_t)std::atoi(tok[i].c_str());
+            f.name = tok[i + 1];
+            i += 2;
+            bool vec = tok[i] == "[";
+            if (vec) i++;
+            std::string ty = tok[i++];
+            if (vec && (i >= tok.size() || tok[i++] != "]")) { err = "schema text: ] expected"; return false; }
+            pend.push_back({objects.size(), o.fields.size(), ty, vec});
+            o.fields.push_back(std::move(f));
+        }
+        i++;
+        objects.push_back(std::move(o));
+    }
+    static const std::pair<const char *, BaseType> sc[] = {{"bool", BaseType::Bool}, {"u8", BaseType::UByte}, {"i8", BaseType::Byte},
+        {"u16", BaseType::UShort}, {"i16", BaseType::Short}, {"u32", BaseType::UInt}, {"i32", BaseType::Int}, {"u64", BaseType::ULong},
+        {"i64", BaseType::Long}, {"f32", BaseType::Float}, {"f64", BaseType::Double}, {"string", BaseType::String}};
+    for (const Pending &p : pend) {
+        RType &t = objects[p.obj].fields[p.field].type;
+        BaseType b = BaseType::None;
+        int index = -1;
+        for (auto &[n, v] : sc) if (p.type == n) b = v;
+        if (b == BaseType::None) {
+            for (size_t k = 0; k < objects.size(); k++) if (objects[k].name == p.type) index = (int)k, b = BaseType::Obj;
+            if (index < 0) { err = "schema text: no table " + p.type; return false; }
+        }
+        if (p.vec) t.base = BaseType::Vector, t.element = b, t.index = index;
+        else t.base = b, t.index = index;
+    }
+    for (RObject &o : objects)
+        std::sort(o.fields.begin(), o.fields.end(), [](const RField &a, const RField &c) { return a.id < c.id; });
+    root = objects.empty() ? -1 : 0;
+    return root >= 0;
 }
 
 std::string scalar_text(BaseType t, const uint8_t *p) {

@@ -205,22 +205,12 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     add_npcs(g, *lv);
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
-    has_npcs_ = false;
-    for (const LevelObject &o : lv->objects) has_npcs_ |= o.type == "npc" || o.type == "pokemon";
-    layer_chapter_.clear();  // (Z-A's NPC spawner layers: their chapter, -1 for the ones always loaded; -2 not one)
-    for (const LevelLayer &L : lv->layers) {
-        int c = -2;
-        if (L.path.find("_placement_npc_spawner") != std::string::npos) {
-            size_t k = L.path.find("chapter_");
-            c = k == std::string::npos ? -1 : std::atoi(L.path.c_str() + k + 8);
-        }
-        layer_chapter_.push_back(c);
-    }
-    hidden_.assign(lv->objects.size(), 0);
     nav_files_.clear(), nav_file_ = 0, nav_mesh_ = 0, nav_loaded_ = -1, nav_tris_ = nav_lines_ = 0;  // (another level's)
     if (nav_on_) nav_files_ = navmesh_files(g, lv->scene_path);
     undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
+    picker_models_.clear();  // (Arceus: the area's own models)
+    adopt();
     sel_ = -1;
     // the camera on the middle of what's placed
     float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
@@ -296,6 +286,149 @@ static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err,
 
 // the chosen navmesh to the GPU: its faces as triangle fans (9 floats a vertex: position lifted a little off the
 // ground, normal, colour by height), its edges as lines (outer edges dark red, the others faint)
+void LevelView::adopt() {
+    has_npcs_ = false;
+    for (const LevelObject &o : level_->objects) has_npcs_ |= o.type == "npc" || o.type == "pokemon";
+    layer_chapter_.clear();  // (Z-A's NPC spawner layers: their chapter, -1 for the ones always loaded; -2 not one)
+    for (const LevelLayer &L : level_->layers) {
+        int c = -2;
+        if (L.path.find("_placement_npc_spawner") != std::string::npos) {
+            size_t k = L.path.find("chapter_");
+            c = k == std::string::npos ? -1 : std::atoi(L.path.c_str() + k + 8);
+        }
+        layer_chapter_.push_back(c);
+    }
+    hidden_.assign(level_->objects.size(), 0);
+}
+
+void LevelView::reload(Game &g) {
+    std::vector<std::string> old_models = level_->models;
+    std::map<std::string, bool> shown_layers;  // (the layers shown, kept by path)
+    for (const LevelLayer &L : level_->layers) shown_layers[L.path] = L.visible;
+    std::string err;
+    if (!level_->reload(g, err)) { status = "reload failed: " + err; return; }
+    add_npcs(g, *level_);
+    for (LevelLayer &L : level_->layers) {
+        auto it = shown_layers.find(L.path);
+        if (it != shown_layers.end()) L.visible = it->second;
+    }
+    std::map<std::string, size_t> was;  // (models already on the GPU stay there)
+    for (size_t i = 0; i < old_models.size() && i < gpu_.size(); i++) was.emplace(old_models[i], i);
+    std::vector<GpuModel> next(level_->models.size());
+    std::vector<bool> taken(gpu_.size(), false);
+    for (size_t i = 0; i < next.size(); i++) {
+        auto it = was.find(level_->models[i]);
+        if (it != was.end() && !taken[it->second]) next[i] = std::move(gpu_[it->second]), taken[it->second] = true;
+    }
+    for (size_t i = 0; i < gpu_.size(); i++)
+        if (!taken[i] && gpu_[i].ok) ls_glDeleteBuffers(1, &gpu_[i].vbo), ls_glDeleteBuffers(1, &gpu_[i].ibo), ls_glDeleteVertexArrays(1, &gpu_[i].vao);
+    gpu_ = std::move(next);
+    adopt();
+    sel_ = -1;
+    status = std::to_string(level_->objects.size()) + " objects, " + std::to_string(level_->models.size()) + " models";
+}
+
+void LevelView::restructure(Game &g, const std::string &label, int file, const std::function<bool(Level &, std::string &, int &, std::vector<uint32_t> &)> &op) {
+    Level *lv = level_.get();
+    if (!lv || file < 0 || file >= (int)lv->files.size()) return;
+    std::string path = lv->files[file].path, err;
+    Bytes before = lv->files[file].data;
+    int nf = -1;
+    std::vector<uint32_t> ne;
+    if (!op(*lv, err, nf, ne)) { status = err; return; }
+    Bytes after = lv->files[file].data;
+    reload(g);
+    sel_ = lv->find_entry(nf, ne);
+    Game *gp = &g;
+    auto put = [this, lv, gp, path](const Bytes &data, int f, std::vector<uint32_t> e) {
+        if (level_.get() != lv) return;
+        for (LevelFile &x : lv->files) if (x.path == path) x.data = data, x.dirty = true;  // (dirty either way: the mod may hold the other)
+        reload(*gp);
+        sel_ = lv->find_entry(f, e);
+    };
+    undo_stack().settle(true);
+    undo_stack().push(UndoStep{label, UndoOwner::Level, [put, before] { put(before, -1, {}); }, [put, after, nf, ne] { put(after, nf, ne); }});
+    status = label + " (" + std::to_string(lv->objects.size()) + " objects)";
+}
+
+static std::string object_title(const LevelObject &o) {
+    return o.name.empty() || o.name == "none" || o.name == "SceneObject" ? o.model.substr(o.model.rfind('/') + 1) : o.name;
+}
+
+void LevelView::duplicate_selected(Game &g) {
+    if (!level_ || !level_->can_restructure(sel_)) { status = "this can't be copied (a part of a template, an instance, or not in a scene)"; return; }
+    int k = sel_;
+    float off[3] = {1, 0, 0};  // (beside it, a metre along x: then move it with the gizmo)
+    restructure(g, "duplicate " + object_title(level_->objects[k]), level_->objects[k].scene_file,
+                [k, off](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.duplicate(k, off, err, &nf, &ne); });
+}
+
+void LevelView::delete_selected(Game &g) {
+    if (!level_ || !level_->can_restructure(sel_)) { status = "this can't be deleted (a part of a template, an instance, or not in a scene)"; return; }
+    int k = sel_;
+    restructure(g, "delete " + object_title(level_->objects[k]), level_->objects[k].scene_file,
+                [k](Level &lv, std::string &err, int &, std::vector<uint32_t> &) { return lv.remove(k, err); });
+}
+
+void LevelView::add_model(Game &g, const std::string &model, const float pos[3]) {
+    if (!level_) return;
+    // the object copied: the selection when it is a plain object with a model, else the level's first one
+    int like = level_->can_restructure(sel_) && level_->objects[sel_].type == "object" ? sel_ : -1;
+    for (size_t i = 0; i < level_->objects.size() && like < 0; i++)
+        if (level_->can_restructure((int)i) && level_->objects[i].type == "object" && level_->objects[i].layer == 0) like = (int)i;
+    if (like < 0) { status = "this level has no object with a model to copy a new one from"; return; }
+    Model md;  // (its bottom's middle at pos: the games' props are often modelled where they first stood)
+    std::string err;
+    if (!load_model(g, model, md, err)) { status = model + ": " + err; return; }
+    float t[3] = {pos[0] - (md.lo[0] + md.hi[0]) / 2, pos[1] - md.lo[1], pos[2] - (md.lo[2] + md.hi[2]) / 2};
+    if (g.kind() == GameKind::Arceus) t[0] = pos[0], t[1] = pos[1], t[2] = pos[2];  // (Arceus's props stand on their origin)
+    std::string m = model;
+    restructure(g, "add " + model.substr(model.rfind('/') + 1), level_->objects[like].scene_file,
+                [like, m, t](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.add_model(like, m, t, err, &nf, &ne); });
+}
+
+// "Add model": a searchable list of the game's models; the one picked goes where the menu was opened
+void LevelView::model_picker(Game &g) {
+    if (picker_open_) ImGui::OpenPopup("Add model"), picker_open_ = false;
+    ImGui::SetNextWindowSize(ImVec2(620, 480), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Add model", nullptr)) return;
+    if (picker_models_.empty()) {
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() <= 6 || f.path.compare(f.path.size() - 6, 6, ".trmdl") != 0) continue;
+            if (g.kind() == GameKind::Arceus) continue;  // (below: the models the area places)
+            else if (f.path.find("pokemon") != std::string::npos || f.path.find("chara") != std::string::npos) continue;
+            picker_models_.push_back(f.path);
+        }
+        if (g.kind() == GameKind::Arceus)  // (a new one is a copy of a placed one: see Level::add_model)
+            for (size_t i = 0; i < level_->objects.size(); i++)
+                if (level_->can_restructure((int)i) && !level_->objects[i].model.empty()) picker_models_.push_back(level_->objects[i].model);
+    }
+    if (ImGui::IsWindowAppearing()) {
+        std::sort(picker_models_.begin(), picker_models_.end());
+        picker_models_.erase(std::unique(picker_models_.begin(), picker_models_.end()), picker_models_.end());
+        ImGui::SetKeyboardFocusHere();
+    }
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##mf", "search the game's models (bench, lamp, tree, t1_i001...)", picker_filter_, sizeof picker_filter_);
+    if (g.kind() == GameKind::Arceus) ImGui::TextDisabled("Placed at %.1f %.1f %.1f: a copy of one this area already places (Arceus).", menu_point_[0], menu_point_[1], menu_point_[2]);
+    else ImGui::TextDisabled("Placed at %.1f %.1f %.1f (where you right-clicked), with no collision: a model only.", menu_point_[0], menu_point_[1], menu_point_[2]);
+    ImGui::BeginChild("##ml", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
+    int shown = 0;
+    for (const std::string &m : picker_models_) {
+        if (picker_filter_[0] && m.find(picker_filter_) == std::string::npos) continue;
+        if (++shown > 400) { ImGui::TextDisabled("(more: search to narrow them down)"); break; }
+        if (ImGui::Selectable(m.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(0)) {
+            add_model(g, m, menu_point_);
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::TextDisabled("Double-click a model to add it.");
+    ImGui::SameLine(ImGui::GetWindowWidth() - 80);
+    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void LevelView::load_navmesh(Game &g) {
     nav_loaded_ = nav_file_, nav_loaded_mesh_ = nav_mesh_;
     nav_tris_ = nav_lines_ = 0;
@@ -631,7 +764,7 @@ bool LevelView::hit_model(const GpuModel &gm, const float a[3], const float b[3]
     return hit;
 }
 
-int LevelView::pick(float mx, float my, int w, int h) {
+int LevelView::pick(float mx, float my, int w, int h, float *point) {
     float view[16], proj[16], vp[16], inv[16];
     view_proj(w, h, view, proj);
     mat_mul(proj, view, vp);
@@ -668,6 +801,8 @@ int LevelView::pick(float mx, float my, int w, int h) {
         if (miss || t0 >= best) continue;
         if (hit_model(gm, a, b, best)) hit = o.owner;  // (t along the segment: the same in every object's space)
     }
+    if (point && hit >= 0)
+        for (int c = 0; c < 3; c++) point[c] = p0[c] + (p1[c] - p0[c]) * best;
     return hit;
 }
 
@@ -858,6 +993,8 @@ bool LevelView::window(Game &g) {
             if (ImGui::IsKeyPressed(ImGuiKey_E, false)) op_ = 1;
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) op_ = 2;
             if (ImGui::IsKeyPressed(ImGuiKey_F, false)) frame_selection();
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && sel_ >= 0) delete_selected(g);
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false) && sel_ >= 0) duplicate_selected(g);
         }
     }
     // the gizmo
@@ -884,11 +1021,13 @@ bool LevelView::window(Game &g) {
     if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
         ImVec2 d = io.MouseClickedPos[ImGuiMouseButton_Right];
         if (std::fabs(io.MousePos.x - d.x) < 4 && std::fabs(io.MousePos.y - d.y) < 4) {
-            int hit = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);
+            int hit = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h, menu_point_);
+            menu_point_ok_ = hit >= 0;
             if (hit >= 0) sel_ = hit, ImGui::OpenPopup("##object");
         }
     }
     context_menu(g);
+    model_picker(g);
     if (const char *tp = std::getenv("LS_TEST_PICK")) {  // (tests: what a click at these points of the view would select)
         static int frames = 0;
         if (++frames == std::atoi(tp)) {
@@ -920,6 +1059,13 @@ void LevelView::context_menu(Game &g) {
         if (ImGui::MenuItem("Rotate", "E", op_ == 1)) op_ = 1;
         if (ImGui::MenuItem("Scale", "R", op_ == 2)) op_ = 2;
     } else ImGui::TextDisabled("(its placement can't be changed)");
+    ImGui::Separator();
+    bool can = level_->can_restructure(sel_), did = false;
+    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, can)) duplicate_selected(g), did = true;
+    if (ImGui::MenuItem("Delete", "Del", false, can)) delete_selected(g), did = true;
+    if (ImGui::MenuItem("Add a model here...", nullptr, false, menu_point_ok_)) picker_open_ = true;
+    if (!can) ImGui::TextDisabled(o.owner != sel_ ? "(a part of a template: copy or delete the template)" : "(can't be copied or deleted here)");
+    if (did) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }  // (the level was loaded again: o is gone)
     std::vector<std::string> models;  // (its own model and its parts')
     for (const LevelObject &x : level_->objects)
         if ((&x == &o || x.owner == sel_) && !x.model.empty() && x.model[0] != '@' && x.model[0] != '#' &&

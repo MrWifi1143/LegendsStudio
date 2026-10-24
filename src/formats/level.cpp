@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <unordered_map>
 
+#include "../fb/doc.h"
 #include "../fb/flatbuf.h"
+#include "arceus_tables.h"
 #include "model.h"
 
 namespace ls {
@@ -107,7 +110,9 @@ struct Loader {
         LevelFile f;
         f.path = path;
         std::string err;
-        if (!g.read(g.files()[fi], f.data, err)) { lv.warnings.push_back(path + ": " + err); return -1; }
+        auto ov = lv.overlay.find(path);
+        if (ov != lv.overlay.end()) f.data = ov->second, f.dirty = true;  // (changed, not saved yet)
+        else if (!g.read(g.files()[fi], f.data, err)) { lv.warnings.push_back(path + ": " + err); return -1; }
         lv.files.push_back(std::move(f));
         return (int)lv.files.size() - 1;
     }
@@ -182,9 +187,13 @@ struct Loader {
             lv.objects.push_back(o);
         }
     }
+    std::vector<uint32_t> path_;  // (the entry being read: its index path in its file)
     void walk(int fi, const std::string &dir, const std::vector<SceneEntry> &es, int parent, int owner) {
         if (++depth > 24) { depth--; return; }
-        for (const SceneEntry &e : es) {
+        path_.push_back(0);
+        for (size_t ei = 0; ei < es.size(); ei++) {
+            const SceneEntry &e = es[ei];
+            path_.back() = (uint32_t)ei;
             const Bytes &d = lv.files[fi].data;
             if (e.type == "trinity_SceneObject") {
                 LevelObject o;
@@ -199,6 +208,7 @@ struct Loader {
                 }
                 if (!model.empty() && inst.empty()) o.type = "object", o.model = model, o.model_id = model_index(model);
                 if (owner >= 0) o.kind = PlaceKind::None, o.type = "template part";
+                o.scene_file = fi, o.entry = path_, o.entry_data = (int64_t)e.data;
                 int me = (int)lv.objects.size();
                 o.owner = owner >= 0 ? owner : me;
                 o.layer = layer;
@@ -218,6 +228,7 @@ struct Loader {
                 if (so && so.bytes_ok()) srt(fi, e.data + so.pos, so.count, o);
                 o.name = ot.string(0);
                 if (owner >= 0) o.kind = PlaceKind::None;
+                o.scene_file = fi, o.entry = path_, o.entry_data = (int64_t)e.data;
                 int me = (int)lv.objects.size();
                 o.owner = owner >= 0 ? owner : me;
                 o.layer = layer;
@@ -229,7 +240,10 @@ struct Loader {
                 Scene ts;
                 std::string err;
                 if (!ts.parse(lv.files[tf].data, err)) { lv.warnings.push_back(tpath + ": " + err); continue; }
+                std::vector<uint32_t> keep_path;
+                keep_path.swap(path_);
                 walk(tf, path_dir(lv.files[tf].path), ts.entries, me, o.owner);
+                path_.swap(keep_path);
             } else if (e.type == "SubScene") {
                 std::string sp = path_normalize(dir + component_string(d, e));
                 int sf = file_any(sp);
@@ -247,13 +261,17 @@ struct Loader {
                 int keep = layer;
                 layer = (int)lv.layers.size() - 1;
                 stack.push_back(real);
+                std::vector<uint32_t> keep_path;
+                keep_path.swap(path_);
                 walk(sf, path_dir(real), ss.entries, parent, owner);
+                path_.swap(keep_path);
                 stack.pop_back();
                 layer = keep;
             } else {
                 walk(fi, dir, e.kids, parent, owner);  // (other components: their children may hold objects)
             }
         }
+        path_.pop_back();
         depth--;
     }
 };
@@ -261,7 +279,9 @@ struct Loader {
 }  // namespace
 
 bool Level::load(Game &g, const std::string &path, std::string &err) {
+    std::map<std::string, Bytes> ov = std::move(overlay);
     *this = Level();
+    overlay = std::move(ov);
     scene_path = path;
     Loader ld{g, *this, 0, 0, {}};
     int fi = ld.file(path);
@@ -354,7 +374,9 @@ static bool read_path(Game &g, const std::string &path, Bytes &out) {
 }
 
 bool Level::load_area(Game &g, const std::string &area, std::string &err) {
+    std::map<std::string, Bytes> ov = std::move(overlay);
     *this = Level();
+    overlay = std::move(ov);
     scene_path = area;
     layers.push_back(LevelLayer{area, -1, true, 0});
     Loader ld{g, *this, 0, 0, {}};
@@ -487,6 +509,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                 std::memcpy(o.world, o.local, 64);
                 o.kind = PlaceKind::Fields;
                 o.file = fi;
+                o.scene_file = fi, o.entry = {i, k};  // (part, placement: what a copy or a removal changes)
                 o.owner = (int)objects.size();
                 objects.push_back(o);
             }
@@ -619,6 +642,185 @@ void Level::update_world(int k) {
         if (x.parent >= 0 && !world_placed(x)) mat_mul(objects[x.parent].world, x.local, x.world);
         else std::memcpy(x.world, x.local, 64);
     }
+}
+
+// ---- objects added, copied, removed (Z-A scenes)
+
+bool Level::can_restructure(int k) const {
+    if (k < 0 || k >= (int)objects.size()) return false;
+    const LevelObject &o = objects[k];
+    return o.owner == k && o.scene_file >= 0 && !o.entry.empty() && (o.type == "object" || o.type == "group" || o.type == "template" || o.type == "npc" || o.type == "pokemon");
+}
+
+static uint64_t new_id() {  // (splitmix64 of a counter started from the clock)
+    static uint64_t seq = 0x9e3779b97f4a7c15ull ^ (uint64_t)std::time(nullptr);
+    uint64_t z = (seq += 0x9e3779b97f4a7c15ull);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull, z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+static void renew_ids(SceneNode &n) {  // (a copy: ids of its own - other entries may refer to the original's)
+    if (n.has_id) n.id = new_id();
+    for (SceneNode &k : n.kids) renew_ids(k);
+}
+
+// Arceus: object k's placement in its area's bg_parts.bin, as an editable table ("parts/<i>/placements" and <k>)
+static bool arceus_entry(Level &lv, int k, fb::Doc &d, std::string &vec, size_t &idx, std::string &err) {
+    const LevelObject &o = lv.objects[k];
+    const fb::Schema *sc = arceus_schema(lv.files[o.scene_file].path);
+    if (!sc || o.entry.size() != 2) { err = "this can't be copied or removed"; return false; }
+    const Bytes &b = lv.files[o.scene_file].data;
+    if (!d.read(*sc, b.data(), b.size(), err)) return false;
+    if (d.unknown) { err = "its file has fields the editor doesn't know: not rewritten"; return false; }
+    vec = "parts/" + std::to_string(o.entry[0]) + "/placements", idx = o.entry[1];
+    return true;
+}
+
+static bool is_arceus(const Level &lv, int k) { return arceus_schema(lv.files[lv.objects[k].scene_file].path) != nullptr; }
+
+// the entry of object k in its scene, read as a tree
+static SceneNode *entry_of(Level &lv, int k, SceneTree &t, std::vector<SceneNode> **in, size_t *idx, std::string &err) {
+    if (!lv.can_restructure(k)) { err = "this can't be copied or removed (a part of a template, an instance, or not in a scene)"; return nullptr; }
+    const LevelObject &o = lv.objects[k];
+    if (!t.read(lv.files[o.scene_file].data, err)) return nullptr;
+    SceneNode *n = t.at(o.entry, in, idx);
+    if (!n || !n->has_data) err = "its scene entry wasn't found";
+    return n && n->has_data ? n : nullptr;
+}
+
+// a SceneObject's placement inside its entry's data (offsets from the data's start; -1 absent)
+static void place_in(const LevelObject &o, int64_t rel[3]) {
+    for (int c = 0; c < 3; c++) rel[c] = o.kind == PlaceKind::Srt && o.at[c] >= o.entry_data ? o.at[c] - o.entry_data : -1;
+}
+
+bool Level::duplicate(int k, const float off[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
+    if (can_restructure(k) && is_arceus(*this, k)) {
+        // a part of its own (a new id, this placement only): the game keeps one object per part id - another placement
+        // in the same part showed nothing
+        fb::Doc d;
+        std::string vec;
+        size_t idx;
+        if (!arceus_entry(*this, k, d, vec, idx, err)) return false;
+        std::string part = "parts/" + std::to_string(objects[k].entry[0]), copy = "parts/" + std::to_string(objects[k].entry[0] + 1);
+        if (!d.duplicate("parts", objects[k].entry[0])) { err = "its part can't be copied"; return false; }
+        fb::DVal *pl = d.at(copy + "/placements");
+        if (!pl || pl->kind != fb::DVal::Vector || idx >= pl->items.size()) { err = "its placement wasn't found"; return false; }
+        fb::DVal keep = pl->items[idx];
+        pl->items.assign(1, std::move(keep));
+        if (!d.set_scalar(copy + "/id", std::to_string(new_id()))) { err = "its part has no id"; return false; }
+        static const char *const axis[] = {"x", "y", "z"};
+        std::string at = copy + "/placements/0/position/";
+        for (int c = 0; c < 3; c++)
+            if (off[c] != 0 && !d.set_scalar(at + axis[c], std::to_string(objects[k].local[12 + c] + off[c]))) { err = "its position can't be set"; return false; }
+        LevelFile &f = files[objects[k].scene_file];
+        f.data = d.write(), f.dirty = true;
+        if (file) *file = objects[k].scene_file;
+        if (entry) *entry = {objects[k].entry[0] + 1, 0};
+        return true;
+    }
+    SceneTree t;
+    std::vector<SceneNode> *in = nullptr;
+    size_t idx = 0;
+    SceneNode *n = entry_of(*this, k, t, &in, &idx, err);
+    if (!n) return false;
+    SceneNode c = *n;
+    renew_ids(c);
+    int64_t rel[3];
+    place_in(objects[k], rel);
+    if (rel[2] >= 0 && (size_t)rel[2] + 12 <= c.data.size()) {
+        float p[3];
+        std::memcpy(p, c.data.data() + rel[2], 12);
+        for (int i = 0; i < 3; i++) p[i] += off[i];
+        std::memcpy(c.data.data() + rel[2], p, 12);
+    }
+    in->insert(in->begin() + (long)idx + 1, std::move(c));
+    LevelFile &f = files[objects[k].scene_file];
+    f.data = t.write(), f.dirty = true;
+    if (file) *file = objects[k].scene_file;
+    if (entry) *entry = objects[k].entry, entry->back()++;
+    return true;
+}
+
+bool Level::remove(int k, std::string &err) {
+    if (can_restructure(k) && is_arceus(*this, k)) {
+        fb::Doc d;
+        std::string vec;
+        size_t idx;
+        if (!arceus_entry(*this, k, d, vec, idx, err) || !d.remove(vec, idx)) return false;
+        LevelFile &f = files[objects[k].scene_file];
+        f.data = d.write(), f.dirty = true;
+        return true;
+    }
+    SceneTree t;
+    std::vector<SceneNode> *in = nullptr;
+    size_t idx = 0;
+    if (!entry_of(*this, k, t, &in, &idx, err)) return false;
+    in->erase(in->begin() + (long)idx);
+    LevelFile &f = files[objects[k].scene_file];
+    f.data = t.write(), f.dirty = true;
+    return true;
+}
+
+bool Level::add_model(int like, const std::string &model, const float pos[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
+    if (like < 0 || like >= (int)objects.size() || objects[like].type != "object") { err = "nothing to copy the new object from (an object with a model)"; return false; }
+    std::string stem = model.substr(model.rfind('/') + 1);
+    stem = stem.substr(0, stem.rfind('.'));
+    if (can_restructure(like) && is_arceus(*this, like)) {
+        // a copy of a placement of that model, moved there: a part with only the model changed showed nothing in the
+        // game (its other fields go with its model), so only the models the area already places can be added
+        int src = -1;
+        for (size_t i = 0; i < objects.size() && src < 0; i++)
+            if (objects[i].model == model && can_restructure((int)i) && is_arceus(*this, (int)i)) src = (int)i;
+        if (src < 0) { err = "Arceus: only models this area already places can be added (copied from one of them)"; return false; }
+        float off[3];
+        for (int c = 0; c < 3; c++) off[c] = pos[c] - objects[src].local[12 + c];
+        return duplicate(src, off, err, file, entry);
+    }
+    SceneTree t;
+    std::vector<SceneNode> *in = nullptr;
+    size_t idx = 0;
+    SceneNode *n = entry_of(*this, like, t, &in, &idx, err);
+    if (!n) return false;
+    SceneNode c = *n;
+    std::vector<SceneNode> keep;  // (only its model: no collision or other parts of the original)
+    for (SceneNode &x : c.kids)
+        if (x.type == "trinity_ModelComponent") {
+            if (!nested_set_string(x.data, 0, model)) { err = "its model component has no model path"; return false; }
+            keep.push_back(std::move(x));
+            break;
+        }
+    if (keep.empty()) { err = "the object copied has no model component"; return false; }
+    c.kids = std::move(keep);
+    renew_ids(c);
+    int64_t rel[3];
+    place_in(objects[like], rel);
+    const float one[3] = {1, 1, 1}, zero[3] = {0, 0, 0};
+    const float *v[3] = {one, zero, pos};
+    for (int i = 0; i < 3; i++)
+        if (rel[i] >= 0 && (size_t)rel[i] + 12 <= c.data.size()) std::memcpy(c.data.data() + rel[i], v[i], 12);
+    nested_set_string(c.data, 0, stem);  // (its name; after the placement: that stays where it was in the data)
+    in->insert(in->begin() + (long)idx + 1, std::move(c));
+    LevelFile &f = files[objects[like].scene_file];
+    f.data = t.write(), f.dirty = true;
+    if (file) *file = objects[like].scene_file;
+    if (entry) *entry = objects[like].entry, entry->back()++;
+    return true;
+}
+
+bool Level::reload(Game &g, std::string &err) {
+    std::map<std::string, Bytes> ov;
+    for (const LevelFile &f : files) if (f.dirty) ov[f.path] = f.data;
+    overlay = std::move(ov);
+    std::string path = scene_path;
+    bool ok = g.kind() == GameKind::Arceus ? load_area(g, path, err) : load(g, path, err);
+    return ok;
+}
+
+int Level::find_entry(int file, const std::vector<uint32_t> &entry) const {
+    if (file < 0 || file >= (int)files.size()) return -1;
+    for (size_t i = 0; i < objects.size(); i++)
+        if (objects[i].scene_file == file && objects[i].entry == entry && objects[i].owner == (int)i) return (int)i;
+    return -1;
 }
 
 }  // namespace ls

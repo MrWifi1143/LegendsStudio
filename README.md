@@ -8,7 +8,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.4, early)
+## Status (v0.7, early)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -16,7 +16,9 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | Compression | stored / zlib / LZ4 built in; **Oodle by your own recomp** running the game's decoder (`--oodle-server`, no window, no game started): nothing proprietary is shipped | same (Oodle packs through the Arceus recomp) |
 | File names | from the game's files and code, its scene naming rules and scene references (about 17,000 names, 1,232 scenes); Tools > Load hash list adds community lists | from the game's files (about 30,000) |
 | **Level editor** | Trinity scenes (`.trscn`): objects, model instancers (`.trins`), object templates (`.trsot`), sub-scenes as layers. Open Lumiose's `field_0` scene for the whole city (78,000 objects) or any interior | areas (`ha_area00` Jubilife ...): the terrain (heightfield), its trees, and the placed props (`bg_parts`) |
+| **Levels by name** | the Open dialog and Files' "Levels" list every level by its in-game name (Lumiose City, Hotel Z, Wild Zone 12, Hyperspace Lumiose, the boss arenas by their Pokémon...), grouped, with its file path beside it | the areas by name (Obsidian Fieldlands ...) and their sub-areas by the places inside them |
 | Edit and save | select (click), move / rotate / scale with the gizmo or the Properties panel; Level > Save into the mod. Verified in game: lamps raised across Lumiose float | the same; the mod gets the edited packs. Verified in game: Jubilife's water wheel, bridge and houses raised |
+| **Add / copy / delete objects** | right-click an object: Duplicate (Ctrl+D), Delete (Del), or **Add a model here** (any of the game's models, where you clicked); the scene is rewritten (every scene of the game reads back identical through the writer). Verified in game: a chair and a stuffed toy added to Room 201, its doll moved by a copy | Duplicate and Delete the area's props; Add places a copy of a model the area already uses. Verified in game: Jubilife's props all deleted, all copied, a water wheel added |
 | Tables | Z-A ships FlatBuffers schemas (`.bfbs`) beside its tables: every field by name (encounters, items, Pokémon, the player's movement...), values edited in place | schema-less view (Arceus ships no schemas) |
 | **Animation editor** | any model with its skeleton (`.trskl`): the skinned mesh, its bones, a bone's weights as a heat map, every animation (`.tranm`) beside it played / scrubbed. Edit a bone's rest pose and an animation's rotation keys; Model > Save into the mod. Verified in game: the player's idle with a raised arm | the same; a Pokémon's animations are found inside its `.gfpak` (named from Z-A's naming, the rest by content) |
 | **Model import / export** | export any model to glTF (`.glb` / `.gltf`: mesh, skeleton, skin weights, UVs, material names) for Blender; import glTF / GLB / OBJ over a model: every LOD rebuilt in the model's own vertex layout, skinned by bone name. Verified in game: a Blender mesh in place of a Lumiose street lamp | the same (the edited `.gfpak`). Verified in game: Galaxy Team's building replaced |
@@ -24,15 +26,14 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **NPCs** | Lumiose's NPCs with every story chapter's NPC layer: each drawn with its look (the character's part models on its body's skeleton, standing in its idle, in its palette colours), listed in the NPCs panel; move them, change their look (any of the game's 2,141 NPC looks), see when they appear. **Show by story**: only the NPCs a story phase and time of day would show, and only those near the camera | the areas' NPCs (every story stage's placement), drawn as their characters (the character table's models, body, idle and colours), movable; shown by story stage too. Verified in game: Jubilife's NPCs moved |
 | Shading | toon shading for characters and Pokémon (their shadow tone), sun and sky light, occlusion maps, a sky and distance haze; glowing effects (fire) added over the scene | the same |
 | **Animation in levels** | NPCs and Pokémon near the camera play their idle animations | the same |
-| **Pokémon** | every wild-zone and gimmick spawner (1,160) with its likeliest Pokémon standing there, from the spawner and encounter tables (species, levels, odds, when it's active); models from the game's resource catalog | every area's wild spawners (1,964) with their Pokémon, from the spawner and encounter tables |
+| **Pokémon** | every wild-zone and gimmick spawner (1,160) with its likeliest Pokémon standing there, from the spawner and encounter tables (species, levels, odds, when it's active); models from the game's resource catalog. **Edit what spawns**: species, form, levels and odds (species the game has no model for are refused). Verified in game: every Lumiose spawn turned into Ralts | every area's wild spawners (1,964) with their Pokémon, from the spawner and encounter tables; the species and levels editable |
 | **Navmeshes** | the navigation meshes (Havok AI) of Lumiose, its interiors and battle areas, drawn over the level | each area's navmesh (two: people and larger agents) |
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
-| Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs) | the edited files, or whole `.gfpak` packs with the edited entries |
+| Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: compressed custom textures (BC7), new bones and animations, adding / removing / duplicating objects (needs
-re-writing the FlatBuffers rather than patching values), NPC / spawner / item placement, values a table leaves at
-their defaults, Arceus's other placement kinds, behaviour (Lua event scripts), and a live link to the running recomp.
+Planned next: "play here" (the recomp started at the spot in the level), compressed custom textures (BC7), new bones
+and animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (Lua event scripts).
 
 ### The window
 The toolbar switches game, picks the mod to save into (or makes one), saves everything (Ctrl+S) and opens the
@@ -43,15 +44,18 @@ start. File > Settings > Interface sets the size and the theme (dark / light / c
 ### Controls
 Help > Controls (F1, or the "?" in each view) lists them all. Level view: left click selects, right-drag looks,
 hold right + W A S D / Q E flies (Shift faster), middle-drag pans, the wheel zooms, right click opens an object's menu,
-W / E / R pick move / rotate / scale, F frames. Everywhere: Ctrl+S saves into the mod, Ctrl+Z undoes (placements, poses, keys, colours,
+W / E / R pick move / rotate / scale, F frames, Ctrl+D duplicates, Del deletes. Everywhere: Ctrl+S saves into the mod, Ctrl+Z undoes (placements, poses, keys, colours,
 table values, and custom textures / imports already written into the mod), Ctrl+Y or Ctrl+Shift+Z redoes. Animation view: drag orbits, wheel zooms, click a bone's dot to select it.
 
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
 middle-drag pans, the wheel zooms, F frames the selection. Click an object, then W / E / R for move / rotate /
 scale. Right-click an object (without dragging) for its menu: frame it, move / rotate /
-scale, its model's **Textures** (each with a preview, Export PNG and Replace with PNG), edit the model, export it to
-glTF or import a model over it. "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
+scale, **Duplicate** (Ctrl+D: a copy a metre along x, selected for the gizmo), **Delete** (Del), **Add a model
+here** (pick one of the game's models: it stands where you right-clicked; Z-A adds the model alone, no collision;
+Arceus adds a copy of one the area already places), its model's **Textures** (each with a preview, Export PNG and
+Replace with PNG), edit the model, export it to glTF or import a model over it. Adding, copying and deleting are undone
+like the rest (Ctrl+Z). "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
 occluders. Objects lists everything (and the scene's layers), Properties edits the numbers. Level > Save into the
 mod writes what changed; pick the mod on the recomp's start screen to play it.
 
@@ -78,7 +82,10 @@ met; Z-A's chapter layers follow the phase). "NPCs within X m" draws only the NP
 which keeps a crowded Lumiose quick and readable.
 
 **Pokémon**: the NPCs panel's "Pokemon" switch lists the level's Pokémon spawners; each shows its likeliest Pokémon in
-the level, and selecting one shows everything it spawns (species, levels, odds) and when it's active.
+the level, and selecting one shows everything it spawns (species, levels, odds) and when it's active. Change any row's
+species, form, levels or odds there (undoable): Z-A's encounter entries are shared, so the panel says how many spawners
+use the one you change. Only species the game has models for are offered (Z-A has no Snorlax, for one: its loading
+would wait for it forever).
 
 ### Navmeshes
 The level toolbar's **Navmesh** draws the game's navigation mesh over the level: where characters and Pokémon can walk

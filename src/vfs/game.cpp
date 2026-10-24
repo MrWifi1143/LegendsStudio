@@ -134,6 +134,23 @@ bool Game::write_mod(const FileRef &f, const Bytes &data, std::string &err) {
     return true;
 }
 
+bool Game::revert_mod(const FileRef &f, std::string &err) {
+    if (mod_.empty()) { err = "no mod is open"; return false; }
+    std::error_code ec;
+    if (f.container >= 0) {
+        const std::string &cp = containers_[f.container]->path;
+        Bytes pk, orig;
+        if (!read_file(mod_ + "/" + cp, pk)) return true;  // (the mod has no copy of its pack)
+        if (!containers_[f.container]->pak.read(f.index, orig, err) || !Gfpak::replace_entry(pk, f.index, orig, err)) return false;
+        if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }
+    } else if (!f.path.empty()) {
+        fs::remove(mod_ + "/" + f.path, ec);
+        if (kind_ == GameKind::ZA && !update_mod_trpfd(err)) return false;
+    }
+    refresh_names();
+    return true;
+}
+
 bool Game::update_mod_trpfd(std::string &err) {
     std::unordered_set<uint64_t> in_mod;
     std::error_code ec;

@@ -29,7 +29,8 @@ struct Doc {
     const Schema *schema = nullptr;
     DVal root;
     Bytes src;              // the file read
-    bool reshaped = false;  // (a string, a vector or an absent field changed: written with the builder, else in place)
+    bool reshaped = false;
+    int unknown = 0;        // (fields the file has that the schema doesn't name: lost by a rewrite - don't, then)  // (a string, a vector or an absent field changed: written with the builder, else in place)
     bool read(const Schema &s, const uint8_t *p, size_t n, std::string &err);
     Bytes write() const;
     // a value by a path of field names and indices ("values/3/root/12/assetId"); create: absent table fields made

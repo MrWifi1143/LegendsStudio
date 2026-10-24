@@ -142,7 +142,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.6.0-alpha";
+static const char *kVersion = "0.7.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -873,6 +873,18 @@ void inspector_panel() {
     const FileRef &f = g.game->files()[g.selected];
     ImGui::Text("%s", g.game->display_name(f).c_str());
     ImGui::TextDisabled("hash %s%s", hex64(f.hash).c_str(), f.modded ? "   (the mod's copy)" : "");
+    if (f.modded) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Back to the game's file")) {
+            std::string err;
+            if (g.game->revert_mod(f, err)) {
+                logf("%s: the mod's copy removed (the game's own file again)", f.path.c_str());
+                select_file(g.selected);
+                g.shown_dirty = true;
+            } else logf("Not reverted: %s", err.c_str());
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this file from the mod: the game uses its original again.\nThe game's own files are never changed.");
+    }
     if (!g.sel_err.empty()) { ImGui::TextColored(ImVec4(1, .5f, .4f, 1), "%s", g.sel_err.c_str()); ImGui::End(); return; }
     ImGui::TextDisabled("%zu bytes", g.sel_data.size());
     if (!g.schema_note.empty()) ImGui::TextDisabled("schema: %s", g.schema_note.c_str());
@@ -1221,9 +1233,11 @@ void controls_window() {
                                {"Shift while flying", "Fly faster"},
                                {"Middle-drag", "Pan"},
                                {"Mouse wheel", "Zoom"},
-                               {"Right click (no drag)", "The object's menu: textures, edit, export, import"},
+                               {"Right click (no drag)", "The object's menu: duplicate, delete, add a model, textures, edit, export, import"},
                                {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
                                {"F", "Frame the selection"},
+                               {"Ctrl+D / Del", "Duplicate / delete the selected object (also in its right-click menu)"},
+                               {"Right click > Add a model here", "Pick a game model: it goes where you clicked"},
                                {"Drag the gizmo", "Move, turn or scale the selected object"},
                                {"NPCs by story (toolbar)", "Only the NPCs the story shows at that phase / time of day; arrows jump to the phases the game names"},
                                {"NPCs within X m (toolbar)", "Only the NPCs near the camera (drag to 0 for any distance)"},
@@ -1344,6 +1358,24 @@ int main(int argc, char **argv) {
             float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
             g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
         }
+    if (std::getenv("LS_TEST_RESTRUCT") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: duplicate, add, delete, undone, redone)
+        auto n = [] { return g.lv.level()->objects.size(); };
+        logf("restructure test: %zu objects, selected %s", n(), g.lv.level()->objects[g.lv.selected()].model.c_str());
+        g.lv.duplicate_selected(*g.game);
+        logf("  duplicate: %zu objects, selected %d (%s)", n(), g.lv.selected(), g.lv.status.c_str());
+        float at[3] = {2.0f, 0, 2.2f};
+        g.lv.add_model(*g.game, "field/model/t1/t1_i/t1_i001/t1_i001_deurochairdefault.trmdl", at);
+        logf("  add: %zu objects, selected %d (%s)", n(), g.lv.selected(), g.lv.status.c_str());
+        g.lv.delete_selected(*g.game);
+        logf("  delete it: %zu objects (%s)", n(), g.lv.status.c_str());
+        for (int k = 0; k < 3; k++) {  // (undo, undo, redo)
+            std::string what = k < 2 ? undo_stack().undo() : undo_stack().redo();
+            logf("  %s %s: %zu objects", k < 2 ? "undo" : "redo", what.c_str(), n());
+        }
+        int dirty = 0;
+        for (const LevelFile &f : g.lv.level()->files) dirty += f.dirty;
+        logf("  %d file(s) to save", dirty);
+    }
     if (std::getenv("LS_TEST_UNDO") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: a move, undone and redone)
         Level *lv = g.lv.level();
         int o = g.lv.selected();

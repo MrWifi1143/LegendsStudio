@@ -8,6 +8,7 @@
 // Objects inside a template follow the template's placement (selecting one selects the template).
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,11 @@ struct LevelObject {
     int file = -1;                  // Level::files
     int64_t at[9] = {0, 0, 0, -1, -1, -1, -1, -1, -1};  // Srt: offsets of scale, rotation, translation; Matrix: at[0];
                                                        // Fields: position x y z, rotation x y z, scale x y z
+    // (Z-A: its scene entry - the scene file and the index path to it - and where that entry's data starts: what
+    // duplicate / remove change)
+    int scene_file = -1;
+    std::vector<uint32_t> entry;
+    int64_t entry_data = -1;
 };
 
 // a scene or sub-scene of the level (SubScene entries: the room, its gimmicks, alternative "replace" states...)
@@ -83,6 +89,18 @@ struct Level {
     void clear_parts(int obj);        // (its parts hidden: before new ones, when its look changes)
     int marker_model();               // a small standing figure for what has no model of its own (an "@" model)
     int marker_ = -1;
+    // objects added, copied and removed (Z-A: the scene file rebuilt). The level must be loaded again after one
+    // (reload: the files changed so far kept, unsaved); the result's new object is found with find_entry.
+    bool can_restructure(int obj) const;  // (an object of its own in a scene: not a template's part, an instance...)
+    bool duplicate(int obj, const float offset[3], std::string &err, int *file = nullptr, std::vector<uint32_t> *entry = nullptr);
+    bool remove(int obj, std::string &err);
+    // a new object showing model, at pos: a copy of `like` (an object with a model, in the scene to add to) with only
+    // its model component kept, the model and name changed. Arceus: a copy of a placement of that model (the area
+    // must already place it)
+    bool add_model(int like, const std::string &model, const float pos[3], std::string &err, int *file = nullptr, std::vector<uint32_t> *entry = nullptr);
+    bool reload(Game &g, std::string &err);
+    int find_entry(int file, const std::vector<uint32_t> &entry) const;
+    std::map<std::string, Bytes> overlay;  // (files read from here instead of the game: the unsaved ones, at a reload)
 };
 
 void mat_identity(float m[16]);
