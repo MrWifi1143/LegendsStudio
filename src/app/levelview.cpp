@@ -14,6 +14,7 @@
 // (after imgui.h)
 #include "ImGuizmo.h"
 #include "gl.h"
+#include "undo.h"
 
 namespace ls {
 
@@ -51,6 +52,7 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     if (g.kind() == GameKind::Arceus ? !lv->load_area(g, scene, err) : !lv->load(g, scene, err)) return false;
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
+    undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
     sel_ = -1;
     // the camera on the middle of what's placed
@@ -258,6 +260,20 @@ int LevelView::pick(float mx, float my, int w, int h) {
 
 void LevelView::select(int obj) { sel_ = obj; }
 
+// an edit of the selected object's placement is about to happen: its state now is what undo puts back
+void LevelView::note_change(const char *what) {
+    Level *lv = level_.get();
+    int obj = sel_;
+    Level::Placement before = lv->placement(obj);
+    std::string name = lv->objects[obj].name.empty() || lv->objects[obj].name == "none" ? lv->objects[obj].model.substr(lv->objects[obj].model.rfind('/') + 1) : lv->objects[obj].name;
+    undo_stack().change(UndoOwner::Level, "level " + std::to_string(obj), std::string(what) + " " + name,
+        [this, lv, before] { if (level_.get() == lv) level_->restore(before), sel_ = before.obj; },
+        [this, lv, obj] {
+            Level::Placement after = lv->placement(obj);
+            return std::function<void()>([this, lv, after] { if (level_.get() == lv) level_->restore(after), sel_ = after.obj; });
+        });
+}
+
 int LevelView::find_object(const std::string &part) const {
     if (!level_) return -1;
     for (size_t i = 0; i < level_->objects.size(); i++)
@@ -365,6 +381,7 @@ bool LevelView::window(Game &g) {
         std::memcpy(m, level_->objects[sel_].world, 64);
         ImGuizmo::OPERATION op = op_ == 0 ? ImGuizmo::TRANSLATE : op_ == 1 ? ImGuizmo::ROTATE : ImGuizmo::SCALE;
         if (ImGuizmo::Manipulate(view, proj, op, local_ || op_ == 2 ? ImGuizmo::LOCAL : ImGuizmo::WORLD, m)) {
+            note_change(op_ == 0 ? "move" : op_ == 1 ? "rotate" : "scale");
             level_->set_world(sel_, m);
             changed = true;
         }
@@ -536,6 +553,7 @@ void LevelView::properties_window(Game &) {
     ch |= ImGui::DragFloat3("Rotation", deg, 0.5f);
     ch |= ImGui::DragFloat3("Scale", s, 0.01f);
     if (ch) {
+        note_change("change placement");
         for (int c = 0; c < 3; c++) r[c] = deg[c] / 57.29578f;
         float m[16];
         mat_from_srt(s, r, t, m);

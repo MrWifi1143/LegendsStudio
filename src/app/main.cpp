@@ -10,7 +10,9 @@
 #include <cstdarg>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +37,7 @@
 #include "levelview.h"
 #include "settings.h"
 #include "ui.h"
+#include "undo.h"
 
 namespace fs = std::filesystem;
 using namespace ls;
@@ -115,6 +118,8 @@ App g;
 void use_mod(const std::string &name);
 void save_all();
 void save_table();
+void do_undo();
+void do_redo();
 
 std::mutex g_log_lock;
 void logf(const char *fmt, ...) {
@@ -130,7 +135,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.3.2-alpha";
+static const char *kVersion = "0.3.3-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -161,6 +166,7 @@ void open_game(GameKind k) {
     for (const FileRef &f : ng->files()) named += !f.path.empty();
     logf("Opened %s: %zu files, %zu named (%zu names remembered)", game_title(ng->kind()), ng->files().size(), named, learnt);
     g.game = std::move(ng);
+    undo_stack().clear();
     scan_mods();
     g.set.last_game = k == GameKind::ZA ? "za" : "pla";
     g.set.save();
@@ -169,6 +175,7 @@ void open_game(GameKind k) {
 }
 
 void select_file(int i) {
+    if (g.selected != i) undo_stack().drop(UndoOwner::Table);  // (the table edits were of the file shown)
     g.selected = i;
     g.sel_data.clear();
     g.sel_err.clear();
@@ -366,6 +373,46 @@ void import_cb(void *, const char *const *list, int) {
     SDL_UnlockMutex(g.pending_lock);
 }
 
+// The mod's own files (on disk) before and after something wrote them straight into the mod (a custom texture, an
+// imported model): undo puts the earlier ones back (or removes them), redo the later ones.
+using ModFiles = std::map<std::string, std::optional<Bytes>>;  // disk path -> contents (none: not in the mod)
+ModFiles mod_files(const std::vector<std::string> &game_paths) {
+    ModFiles m;
+    for (const std::string &p : game_paths) {
+        int fi = g.game ? g.game->find(fnv1a64(p)) : -1;
+        if (fi < 0) continue;
+        std::string d = g.game->mod_path(g.game->files()[fi]);
+        if (d.empty() || m.count(d)) continue;
+        Bytes b;
+        if (read_file(d, b)) m[d] = std::move(b);
+        else m[d] = std::nullopt;
+    }
+    return m;
+}
+
+void put_mod_files(const ModFiles &m, const std::vector<std::string> &game_paths, const std::string &mod, const std::string &reopen) {
+    if (!g.game || g.game->mod() != mod) { logf("(that was in another mod: not undone)"); return; }
+    std::error_code ec;
+    for (auto &[d, b] : m) {
+        if (b) write_file(d, b->data(), b->size());
+        else fs::remove(d, ec);
+    }
+    std::string err;
+    if (g.game->kind() == GameKind::ZA && !g.game->update_mod_trpfd(err)) logf("%s", err.c_str());
+    g.game->refresh_names();
+    for (const std::string &p : game_paths) textures().forget(p);
+    g.shown_dirty = true;
+    if (!reopen.empty() && g.av.is_open() && g.av.model_path() == reopen) open_anim(reopen);
+}
+
+void push_mod_files_step(const std::string &label, const ModFiles &before, const std::vector<std::string> &paths, const std::string &reopen) {
+    ModFiles after = mod_files(paths);
+    std::string mod = g.game->mod();
+    undo_stack().push({label, UndoOwner::ModFiles, [before, paths, mod, reopen] { put_mod_files(before, paths, mod, reopen); },
+                       [after, paths, mod, reopen] { put_mod_files(after, paths, mod, reopen); }});
+    undo_stack().trim(UndoOwner::ModFiles, 8);  // (whole packs can be big: the last few are kept)
+}
+
 void texexport_cb(void *, const char *const *list, int) {
     if (!list || !list[0]) return;
     SDL_LockMutex(g.pending_lock);
@@ -425,7 +472,9 @@ void replace_texture(const std::string &path, const std::string &png) {
     int fi = g.game->find(fnv1a64(path));
     g.game->names().add(path);
     g.game->refresh_names();
+    ModFiles before = mod_files({path});
     if (!g.game->write_mod(g.game->files()[fi], out, err)) { logf("Custom texture: %s", err.c_str()); return; }
+    push_mod_files_step("custom texture " + path.substr(path.rfind('/') + 1), before, {path}, "");
     textures().forget(path);
     g.shown_dirty = true;
     logf("Custom texture %s (%ux%u) saved into the mod as %s", png.c_str(), w, h, path.c_str());
@@ -441,6 +490,10 @@ void run_import() {
     opt.scale = g.import_scale, opt.keep_unmatched = g.import_keep;
     ImportResult r;
     if (!import_model(*g.game, g.model_target, sc, opt, r, err)) { logf("Import: %s", err.c_str()); return; }
+    std::vector<std::string> paths;
+    for (auto &[path, data] : r.files) paths.push_back(path), g.game->names().add(path);
+    g.game->refresh_names();
+    ModFiles before = mod_files(paths);
     for (auto &[path, data] : r.files) {
         int fi = g.game->find(fnv1a64(path));
         g.game->names().add(path);
@@ -449,6 +502,7 @@ void run_import() {
     }
     for (const std::string &n : r.notes) logf("Import: %s", n.c_str());
     logf("Import: %zu files saved into the mod", r.files.size());
+    push_mod_files_step("import over " + g.model_target.substr(g.model_target.rfind('/') + 1), before, paths, g.model_target);
     g.shown_dirty = true;
     g.show_import = false;
     open_anim(g.model_target);  // (to look at it)
@@ -528,6 +582,13 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::MenuItem("Save all into the mod", "Ctrl+S", false, g.game != nullptr)) save_all();
         if (ImGui::MenuItem("Home")) g.show_home = true;
         if (ImGui::MenuItem("Settings...")) g.show_settings = true;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        std::string u = undo_stack().can_undo() ? "Undo " + undo_stack().undo_label() : "Undo";
+        std::string rd = undo_stack().can_redo() ? "Redo " + undo_stack().redo_label() : "Redo";
+        if (ImGui::MenuItem(u.c_str(), "Ctrl+Z", false, undo_stack().can_undo())) do_undo();
+        if (ImGui::MenuItem(rd.c_str(), "Ctrl+Y", false, undo_stack().can_redo())) do_redo();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Level", g.game != nullptr && !g.busy)) {
@@ -729,8 +790,14 @@ void value_rows(const fb::Value &v, int depth) {
         std::snprintf(buf, sizeof buf, "%s", fb::scalar_text(v.scalar, g.sel_edit.data() + v.pos).c_str());
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputText("##v", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue)) {
-            if (fb::scalar_parse(v.scalar, buf, g.sel_edit.data() + v.pos)) g.sel_dirty = true;
-            else logf("\"%s\" is not a %s", buf, fb::base_type_name(v.scalar));
+            Bytes before = g.sel_edit;
+            if (fb::scalar_parse(v.scalar, buf, g.sel_edit.data() + v.pos)) {
+                g.sel_dirty = true;
+                int sel = g.selected;
+                undo_stack().change(UndoOwner::Table, "table " + std::to_string(v.pos), "edit " + v.name,
+                    [sel, before] { if (g.selected == sel) g.sel_edit = before, g.sel_dirty = true; },
+                    [sel] { Bytes after = g.sel_edit; return std::function<void()>([sel, after] { if (g.selected == sel) g.sel_edit = after, g.sel_dirty = true; }); });
+            } else logf("\"%s\" is not a %s", buf, fb::base_type_name(v.scalar));
         }
         size_t en = v.text.find("  (");
         if (en != std::string::npos && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", v.text.c_str() + en + 2);
@@ -848,6 +915,16 @@ void save_table() {
     } else logf("Not saved: %s", err.c_str());
 }
 
+void do_undo() {
+    if (!undo_stack().can_undo()) { logf("Nothing to undo"); return; }
+    logf("Undid: %s", undo_stack().undo().c_str());
+}
+
+void do_redo() {
+    if (!undo_stack().can_redo()) { logf("Nothing to redo"); return; }
+    logf("Redid: %s", undo_stack().redo().c_str());
+}
+
 bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty; }
 
 void save_all() {  // (Ctrl+S)
@@ -904,6 +981,16 @@ void toolbar() {
         ImGui::SameLine();
         bool unsaved = anything_unsaved();
         if (ui_toggle(unsaved ? "Save *" : "Save", unsaved, "Save every change into the mod (Ctrl+S)")) save_all();
+        ImGui::SameLine(0, 2);
+        ImGui::BeginDisabled(!undo_stack().can_undo());
+        if (ImGui::Button("Undo")) do_undo();
+        ImGui::EndDisabled();
+        ui_tip(undo_stack().can_undo() ? ("Undo " + undo_stack().undo_label() + " (Ctrl+Z)").c_str() : "Undo (Ctrl+Z)");
+        ImGui::SameLine(0, 2);
+        ImGui::BeginDisabled(!undo_stack().can_redo());
+        if (ImGui::Button("Redo")) do_redo();
+        ImGui::EndDisabled();
+        ui_tip(undo_stack().can_redo() ? ("Redo " + undo_stack().redo_label() + " (Ctrl+Y)").c_str() : "Redo (Ctrl+Y)");
         ImGui::SameLine(0, 18);
         if (ImGui::Button(pla ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         ui_tip("The level editor: a scene (Z-A) or an area (Arceus)");
@@ -1059,6 +1146,8 @@ void controls_window() {
                                    {"Play / Pause, speed", "Playback"},
                                    {"Drag the frame bar", "Scrub (pauses)"}});
         table("Everywhere", {{"Ctrl+S", "Save everything into the mod"},
+                             {"Ctrl+Z", "Undo (moves, poses, keys, colours, table values, custom textures, imports)"},
+                             {"Ctrl+Y / Ctrl+Shift+Z", "Redo"},
                              {"Double-click in Files", "Open a scene (level editor) or a model (animation editor)"},
                              {"Drag a number box", "Change the value"},
                              {"Ctrl+click / double-click a number", "Type a value"},
@@ -1154,6 +1243,33 @@ int main(int argc, char **argv) {
             float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
             g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
         }
+    if (std::getenv("LS_TEST_UNDO") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: a move, undone and redone)
+        Level *lv = g.lv.level();
+        int o = g.lv.selected();
+        Level::Placement p0 = lv->placement(o);
+        float m[16];
+        std::memcpy(m, lv->objects[o].world, 64);
+        m[13] += 5;
+        g.lv.note_change("move");
+        lv->set_world(o, m);
+        m[13] += 5;  // (the same drag going on: still one step)
+        g.lv.note_change("move");
+        lv->set_world(o, m);
+        undo_stack().settle(true);
+        Level::Placement p1 = lv->placement(o);
+        auto same = [](const Level::Placement &a, const Level::Placement &b) {
+            if (a.bytes.size() != b.bytes.size()) return false;
+            for (size_t i = 0; i < a.bytes.size(); i++) if (a.bytes[i] != b.bytes[i]) return false;
+            return true;
+        };
+        logf("undo test: moved %s, y %.2f", same(p0, p1) ? "NOT" : "ok", lv->objects[o].world[13]);
+        do_undo();
+        logf("undo test: undone %s, y %.2f", same(p0, lv->placement(o)) ? "ok (bytes as before)" : "WRONG", lv->objects[o].world[13]);
+        do_redo();
+        logf("undo test: redone %s, y %.2f", same(p1, lv->placement(o)) ? "ok (bytes as moved)" : "WRONG", lv->objects[o].world[13]);
+        do_undo();
+        logf("undo test: undone again %s; can redo %d, can undo %d", same(p0, lv->placement(o)) ? "ok" : "WRONG", undo_stack().can_redo(), undo_stack().can_undo());
+    }
     for (int i = 1; i < argc; i++)  // --controls: the Controls panel open
         if (!std::strcmp(argv[i], "--controls")) g.show_controls = true;
     for (int i = 1; i < argc; i++)  // --materials: the Materials panel to the front
@@ -1208,6 +1324,12 @@ int main(int argc, char **argv) {
         status_bar();
         ImGui::DockSpaceOverViewport(dock, ImGui::GetMainViewport());
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) save_all();
+        if (!ImGui::GetIO().WantTextInput) {  // (a text field has its own Ctrl+Z)
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_Repeat)) do_undo();
+            if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_Repeat) ||
+                ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_Repeat))
+                do_redo();
+        }
         files_panel();
         inspector_panel();
         if (g.game && !g.busy) {
@@ -1263,6 +1385,7 @@ int main(int argc, char **argv) {
         settings_window(win);
         new_mod_window();
         import_window();
+        undo_stack().settle(!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
         ImGui::Render();
         int w, h;
         SDL_GetWindowSizeInPixels(win, &w, &h);

@@ -3,6 +3,7 @@
 // rotation / translation in the .trskl) and the rotation keys of an animation (re-packed in place); both saved into
 // the mod.
 #pragma once
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ public:
     const std::string &model_path() const { return model_path_; }
     void textures_window();                 // "Materials": each part's material and its textures
     void forget_texture(const std::string &path);
+    void apply_material_file(const std::string &file, const Bytes &b);
     size_t names_learnt = 0;               // (open: animation names found for unnamed pack entries)
     std::vector<std::string> hint_names;   // other models' .tranm names (the other game's too): name patterns to try
 
@@ -64,6 +66,9 @@ private:
     bool show_weights_ = true, show_bones_ = true, show_mesh_ = true;
     std::vector<std::vector<int>> kids_;
     // GL
+    void note_bytes(const std::string &key, const std::string &label, const Bytes &before,
+                    std::function<void(AnimView &, const Bytes &)> apply, std::function<Bytes(AnimView &)> now);
+    int gen_ = 0;  // (a new model opened: undo steps of the old one do nothing)
     MatShader shader_;
     Game *game_ = nullptr;
     std::map<std::string, Material> materials_;

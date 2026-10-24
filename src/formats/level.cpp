@@ -457,6 +457,39 @@ void Level::set_world(int k, const float m[16]) {
         mat_from_srt(s, r, t, o.local);  // (what the game will rebuild)
     }
     f.dirty = true;
+    update_world(k);
+}
+
+Level::Placement Level::placement(int k) const {
+    Placement p;
+    const LevelObject &o = objects[k];
+    p.obj = k;
+    std::memcpy(p.local, o.local, 64);
+    if (o.file < 0 || o.kind == PlaceKind::None) return p;
+    const LevelFile &f = files[o.file];
+    p.dirty = f.dirty;
+    auto take = [&](int64_t at, size_t n) {
+        if (at >= 0 && (size_t)at + n <= f.data.size()) p.bytes.emplace_back(at, std::vector<uint8_t>(f.data.begin() + at, f.data.begin() + at + (long)n));
+    };
+    if (o.kind == PlaceKind::Matrix) take(o.at[0], 64);
+    else if (o.kind == PlaceKind::Fields) for (int i = 0; i < 9; i++) take(o.at[i], 4);
+    else for (int i = 0; i < 3; i++) take(o.at[i], 12);
+    return p;
+}
+
+void Level::restore(const Placement &p) {
+    if (p.obj < 0 || p.obj >= (int)objects.size()) return;
+    LevelObject &o = objects[p.obj];
+    std::memcpy(o.local, p.local, 64);
+    if (o.file >= 0) {
+        LevelFile &f = files[o.file];
+        for (auto &[at, b] : p.bytes) std::memcpy(f.data.data() + at, b.data(), b.size());
+        f.dirty = true;  // (it differs from what was saved, or may: saving again is harmless)
+    }
+    update_world(p.obj);
+}
+
+void Level::update_world(int k) {
     // it and everything inside it (children come after their parents)
     for (size_t i = (size_t)k; i < objects.size(); i++) {
         LevelObject &x = objects[i];

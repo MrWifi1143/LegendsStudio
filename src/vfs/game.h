@@ -46,7 +46,8 @@ public:
     void set_mod(const std::string &mod_romfs);  // "" none
     const std::string &mod() const { return mod_; }
     bool read(const FileRef &f, Bytes &out, std::string &err);
-    bool write_mod(const FileRef &f, const Bytes &data, std::string &err);  // (needs a path and an active mod)
+    bool write_mod(const FileRef &f, const Bytes &data, std::string &err);
+    std::string mod_path(const FileRef &f) const;  // the file write_mod writes for it (a .gfpak entry: its pack); "" none  // (needs a path and an active mod)
     // Z-A: the mod's arc/data.trpfd, so the game loads the mod's files loose (redone after every save)
     bool update_mod_trpfd(std::string &err);
     std::string display_name(const FileRef &f) const;

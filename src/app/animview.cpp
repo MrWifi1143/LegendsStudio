@@ -7,6 +7,7 @@
 
 #include "../formats/level.h"
 #include "gl.h"
+#include "undo.h"
 #include "imgui.h"
 
 namespace ls {
@@ -55,6 +56,8 @@ static bool read_path(Game &g, const std::string &p, Bytes &out, std::string &er
 
 bool AnimView::open(Game &g, const std::string &path, std::string &err) {
     game_ = &g;
+    undo_stack().drop(UndoOwner::Anim);
+    gen_++;
     Model m;
     if (!load_model(g, path, m, err)) return false;
     Bytes sb;
@@ -432,6 +435,11 @@ void AnimView::windows(Game &g) {
     ch |= ImGui::DragFloat3("Scale", s, 0.005f);
     if (ch) {
         for (int c = 0; c < 3; c++) r[c] /= 57.29578f;
+        note_bytes("skeleton", "pose " + b.name, skel_.file, [](AnimView &v, const Bytes &x) {
+            Skeleton sk;
+            std::string e;
+            if (sk.parse(x, e)) v.skel_ = std::move(sk), v.skel_dirty_ = true;
+        }, [](AnimView &v) { return v.skel_.file; });
         skel_.set_rest(sel_, s, r, t);
         skel_dirty_ = true;
     }
@@ -455,6 +463,12 @@ void AnimView::windows(Game &g) {
                 if (ImGui::DragFloat3("Key rotation", e, 0.3f, 0, 0, "%.1f deg")) {
                     float q[4];
                     euler_deg_to_quat(e, q);
+                    int ai = anim_;
+                    note_bytes("anim " + std::to_string(ai), "key of " + b.name, a->file, [ai](AnimView &v, const Bytes &x) {
+                        auto na = std::make_unique<Animation>();
+                        std::string e;
+                        if (ai < (int)v.anims_.size() && na->parse(x, e)) na->name = v.anims_[ai].label, v.anims_[ai].a = std::move(na), v.anims_[ai].dirty = true;
+                    }, [ai](AnimView &v) { return ai < (int)v.anims_.size() && v.anims_[ai].a ? v.anims_[ai].a->file : Bytes(); });
                     if (a->set_rotation_key(ti, key, q)) anims_[anim_].dirty = true, playing_ = false;
                 }
                 if (!rt.frames.empty()) {
@@ -516,6 +530,9 @@ void AnimView::textures_window() {
                     std::string err;
                     if (fi >= 0) game_->read(game_->files()[fi], f, err);
                 }
+                std::string file = m.file;
+                note_bytes("material " + file, key + " of " + mn, f, [file](AnimView &w, const Bytes &x) { w.apply_material_file(file, x); },
+                           [file](AnimView &w) { return w.mat_files_[file]; });
                 if ((size_t)at + 16 <= f.size()) std::memcpy(&f[at], v.data(), 16), mat_dirty_[m.file] = true, changed = true;
             }
         }
@@ -528,6 +545,34 @@ void AnimView::textures_window() {
 }
 
 void AnimView::forget_texture(const std::string &path) { textures().forget(path); }
+
+// an edit of one of the model's files is about to happen: those bytes are what undo puts back
+void AnimView::note_bytes(const std::string &key, const std::string &label, const Bytes &before,
+                          std::function<void(AnimView &, const Bytes &)> apply, std::function<Bytes(AnimView &)> now) {
+    int gen = gen_;
+    undo_stack().change(UndoOwner::Anim, "anim " + key, label,
+        [this, gen, before, apply] { if (gen_ == gen) apply(*this, before); },
+        [this, gen, apply, now] {
+            Bytes after = now(*this);
+            return std::function<void()>([this, gen, after, apply] { if (gen_ == gen) apply(*this, after); });
+        });
+}
+
+void AnimView::apply_material_file(const std::string &file, const Bytes &b) {
+    mat_files_[file] = b;
+    mat_dirty_[file] = true;
+    std::vector<Material> ms;
+    std::string err;
+    if (!parse_materials(b, file, ms, err)) return;
+    for (Material &m : ms) {
+        auto it = materials_.find(m.name);
+        if (it != materials_.end() && it->second.file == file) it->second.vec4s = m.vec4s;
+    }
+    for (size_t q = 0; q < model_.parts.size(); q++) {
+        auto it = materials_.find(model_.parts[q].material);
+        part_mats_[q] = draw_material(it == materials_.end() ? nullptr : &it->second, model_.parts[q].material);
+    }
+}
 
 bool AnimView::save(Game &g, std::string &err) {
     int saved = 0;

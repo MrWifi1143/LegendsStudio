@@ -31,6 +31,7 @@ public:
         yaw_ = yaw, pitch_ = pitch, dist_ = dist;
     }
     int find_object(const std::string &part) const;
+    void note_change(const char *what);  // (before the selection's placement changes: for undo)
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();

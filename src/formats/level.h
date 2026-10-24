@@ -62,6 +62,16 @@ struct Level {
     bool load_area(Game &g, const std::string &area, std::string &err);
     // an editable object's placement -> its bytes (and the world matrices of everything it moves)
     void set_world(int obj, const float m[16]);
+    // an object's placement as it is (its bytes and local matrix), put back exactly by restore (undo)
+    struct Placement {
+        int obj = -1;
+        float local[16];
+        bool dirty = false;
+        std::vector<std::pair<int64_t, std::vector<uint8_t>>> bytes;
+    };
+    Placement placement(int obj) const;
+    void restore(const Placement &p);
+    void update_world(int obj);  // (it and everything inside it, from their local matrices)
 };
 
 void mat_identity(float m[16]);

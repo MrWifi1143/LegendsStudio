@@ -112,6 +112,12 @@ bool Game::read(const FileRef &f, Bytes &out, std::string &err) {
     return true;
 }
 
+std::string Game::mod_path(const FileRef &f) const {
+    if (mod_.empty()) return "";
+    if (f.container >= 0) return mod_ + "/" + containers_[f.container]->path;
+    return f.path.empty() ? "" : mod_ + "/" + f.path;
+}
+
 bool Game::write_mod(const FileRef &f, const Bytes &data, std::string &err) {
     if (mod_.empty()) { err = "no mod is open (File > New mod)"; return false; }
     if (f.container >= 0) {  // (inside a .gfpak: the mod gets the pack, this entry replaced)

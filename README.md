@@ -36,7 +36,8 @@ start. File > Settings > Interface sets the size and the theme (dark / light / c
 ### Controls
 Help > Controls (F1, or the "?" in each view) lists them all. Level view: left click selects, right-drag looks,
 hold right + W A S D / Q E flies (Shift faster), middle-drag pans, the wheel zooms, right click opens an object's menu,
-W / E / R pick move / rotate / scale, F frames. Animation view: drag orbits, wheel zooms, click a bone's dot to select it.
+W / E / R pick move / rotate / scale, F frames. Everywhere: Ctrl+S saves into the mod, Ctrl+Z undoes (placements, poses, keys, colours,
+table values, and custom textures / imports already written into the mod), Ctrl+Y or Ctrl+Shift+Z redoes. Animation view: drag orbits, wheel zooms, click a bone's dot to select it.
 
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
