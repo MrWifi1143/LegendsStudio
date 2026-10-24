@@ -364,6 +364,9 @@ void AnimView::windows(Game &g) {
     ImGui::Checkbox("Weights", &show_weights_);
     ImGui::SameLine();
     ImGui::Checkbox("Textures", &textured_);
+    ImGui::SameLine();
+    if (ImGui::Button(" ? ")) want_controls = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls");
     a = anim_ >= 0 ? anims_[anim_].a.get() : nullptr;
     if (a && a->frames > 1) {
         if (playing_) {

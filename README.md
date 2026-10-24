@@ -33,6 +33,11 @@ editors; the status bar shows what's open and what's unsaved. Files filters by k
 animations, tables); double-click a scene or a model to open it. Home (File > Home) checks the setup and lists where to
 start. File > Settings > Interface sets the size and the theme (dark / light / classic).
 
+### Controls
+Help > Controls (F1, or the "?" in each view) lists them all. Level view: left click selects, right-drag looks,
+hold right + W A S D / Q E flies (Shift faster), middle-drag pans, the wheel zooms, right click opens an object's menu,
+W / E / R pick move / rotate / scale, F frames. Animation view: drag orbits, wheel zooms, click a bone's dot to select it.
+
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
 middle-drag pans, the wheel zooms, F frames the selection. Click an object, then W / E / R for move / rotate /

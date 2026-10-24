@@ -8,6 +8,8 @@
 #include <cstring>
 #include <map>
 
+#include <SDL3/SDL.h>
+
 #include "imgui.h"
 // (after imgui.h)
 #include "ImGuizmo.h"
@@ -99,6 +101,8 @@ void LevelView::upload_some(Game &g, int budget) {
         ls_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void *)24);
         ls_glBindVertexArray(0);
         gm.count = (int)m.idx.size();
+        gm.pos = std::move(m.pos);
+        gm.idx = std::move(m.idx);
         for (const MeshPart &p : m.parts) {  // each part's material (shadow casters, occluders and the like flagged)
             auto it = mats.find(p.material);
             gm.parts.push_back(GpuPart{(int)p.first, (int)p.count, draw_material(it == mats.end() ? nullptr : &it->second, p.material)});
@@ -186,7 +190,32 @@ void LevelView::render(int w, int h) {
     ls_glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-// the object under the mouse: a ray against each model's box in the object's own space; returns its owner
+// the object under the mouse: the segment from the near to the far plane, in each object's own space, against its
+// box (to skip it quickly) and then its triangles; the nearest hit wins (its owner is what gets selected)
+bool LevelView::hit_model(const GpuModel &gm, const float a[3], const float b[3], float &best) const {
+    float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    bool hit = false;
+    for (const GpuPart &p : gm.parts) {
+        if (p.mat.helper && !helpers_) continue;  // (what isn't drawn can't be clicked)
+        for (int k = p.first; k + 2 < p.first + p.count && (size_t)k + 2 < gm.idx.size(); k += 3) {
+            const float *v0 = &gm.pos[gm.idx[k] * 3], *v1 = &gm.pos[gm.idx[k + 1] * 3], *v2 = &gm.pos[gm.idx[k + 2] * 3];
+            float e1[3] = {v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]}, e2[3] = {v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]};
+            float pv[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+            float det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+            if (std::fabs(det) < 1e-12f) continue;
+            float inv = 1 / det, tv[3] = {a[0] - v0[0], a[1] - v0[1], a[2] - v0[2]};
+            float u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) * inv;
+            if (u < 0 || u > 1) continue;
+            float q[3] = {tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
+            float v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
+            if (v < 0 || u + v > 1) continue;
+            float t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+            if (t >= 0 && t < best) best = t, hit = true;
+        }
+    }
+    return hit;
+}
+
 int LevelView::pick(float mx, float my, int w, int h) {
     float view[16], proj[16], vp[16], inv[16];
     view_proj(w, h, view, proj);
@@ -211,7 +240,7 @@ int LevelView::pick(float mx, float my, int w, int h) {
             b[r] = wi[r] * p1[0] + wi[4 + r] * p1[1] + wi[8 + r] * p1[2] + wi[12 + r];
         }
         const GpuModel &gm = gpu_[o.model_id];
-        float t0 = 0, t1 = 1;
+        float t0 = 0, t1 = 1;  // (the box first: most objects are nowhere near the mouse)
         bool miss = false;
         for (int c = 0; c < 3 && !miss; c++) {
             float d = b[c] - a[c];
@@ -221,7 +250,8 @@ int LevelView::pick(float mx, float my, int w, int h) {
             t0 = std::max(t0, u), t1 = std::min(t1, v);
             if (t0 > t1) miss = true;
         }
-        if (!miss && t0 < best) best = t0, hit = o.owner;
+        if (miss || t0 >= best) continue;
+        if (hit_model(gm, a, b, best)) hit = o.owner;  // (t along the segment: the same in every object's space)
     }
     return hit;
 }
@@ -279,10 +309,13 @@ bool LevelView::window(Game &g) {
     ImGui::SameLine();
     if (ImGui::Button("Frame (F)")) frame_selection();
     ImGui::SameLine();
+    if (ImGui::Button(" ? ")) want_controls = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls");
+    ImGui::SameLine();
     int loaded = 0;
     for (const GpuModel &m : gpu_) loaded += m.tried;
     if (textures().pending()) ImGui::TextDisabled("textures %zu loading  |", textures().pending()), ImGui::SameLine();
-    ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, middle-drag: pan, wheel: zoom, WASD: fly", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
+    ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, hold right + WASD: fly, right-click: menu", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int w = std::max(16, (int)avail.x), h = std::max(16, (int)avail.y);
     render(w, h);
@@ -348,6 +381,16 @@ bool LevelView::window(Game &g) {
         }
     }
     context_menu(g);
+    if (const char *tp = std::getenv("LS_TEST_PICK")) {  // (tests: what a click at these points of the view would select)
+        static int frames = 0;
+        if (++frames == std::atoi(tp)) {
+            const float pts[3][2] = {{0.5f, 0.5f}, {0.5f, 0.92f}, {0.15f, 0.3f}};
+            for (auto &pt : pts) {
+                int o = pick(pt[0] * w, pt[1] * h, w, h);
+                SDL_Log("pick %.2f %.2f -> %s", pt[0], pt[1], o < 0 ? "(nothing)" : (level_->objects[o].model + " / " + level_->objects[o].type).c_str());
+            }
+        }
+    }
     ImGui::End();
     return changed;
 }

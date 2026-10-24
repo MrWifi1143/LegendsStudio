@@ -82,6 +82,7 @@ struct App {
     bool fonts_dirty = true;        // (the atlas rebuilt before the next frame: the scale changed)
     int type_filter = 0;            // Files: 0 all, else one FileKind
     bool show_home = true;
+    bool show_controls = false;
 };
 
 // what a file is, by its extension (the Files panel's filters and tags)
@@ -129,7 +130,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.3.1-alpha";
+static const char *kVersion = "0.3.2-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -539,6 +540,11 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::MenuItem("Save skeleton / animations into the mod", nullptr, false, g.av.is_open())) save_anim();
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("Controls", "F1")) g.show_controls = true;
+        if (ImGui::MenuItem("Home")) g.show_home = true;
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("Tools", g.game != nullptr && !g.busy)) {
         if (ImGui::MenuItem("Load hash list...")) {
             static const SDL_DialogFileFilter flt[] = {{"Hash lists", "txt"}, {"All files", "*"}};
@@ -912,6 +918,8 @@ void toolbar() {
         ui_tip("List the textures (select one to see it, export it or replace it)");
         ImGui::SameLine();
         if (ImGui::Button("Home")) g.show_home = true, ImGui::SetWindowFocus("Home");
+        ImGui::SameLine();
+        if (ImGui::Button("Controls")) g.show_controls = true, ImGui::SetWindowFocus("Controls");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::SameLine(0, 18);
@@ -1002,8 +1010,59 @@ void home_window() {
             ImGui::EndTable();
         }
         ImGui::Spacing();
+        if (ImGui::Button("Controls (F1)")) g.show_controls = true;
+        ImGui::SameLine();
         bool sh = g.set.show_home;
         if (ImGui::Checkbox("Show this page at start", &sh)) g.set.show_home = sh, g.set.save();
+    }
+    ImGui::End();
+}
+
+// Help > Controls (also the "?" in each view)
+void controls_window() {
+    if (!g.show_controls) return;
+    ImGui::SetNextWindowSize(ImVec2(560, 640), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Controls", &g.show_controls)) {
+        auto table = [](const char *title, std::initializer_list<std::pair<const char *, const char *>> rows) {
+            ImGui::PushFont(g.fonts.title);
+            ImGui::TextUnformatted(title);
+            ImGui::PopFont();
+            if (ImGui::BeginTable(title, 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
+                ImGui::TableSetupColumn("Do this", ImGuiTableColumnFlags_WidthStretch, 0.45f);
+                ImGui::TableSetupColumn("To", ImGuiTableColumnFlags_WidthStretch, 0.55f);
+                for (auto &[k, v] : rows) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextColored(ui_accent(), "%s", k);
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::TextWrapped("%s", v);
+                }
+                ImGui::EndTable();
+            }
+            ImGui::Spacing();
+        };
+        table("Level editor", {{"Left click", "Select an object (empty sky: select nothing)"},
+                               {"Right-drag", "Look around"},
+                               {"Hold right + W A S D", "Fly forward / left / back / right"},
+                               {"Hold right + Q / E", "Fly down / up"},
+                               {"Shift while flying", "Fly faster"},
+                               {"Middle-drag", "Pan"},
+                               {"Mouse wheel", "Zoom"},
+                               {"Right click (no drag)", "The object's menu: textures, edit, export, import"},
+                               {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
+                               {"F", "Frame the selection"},
+                               {"Drag the gizmo", "Move, turn or scale the selected object"}});
+        table("Animation editor", {{"Left- or right-drag", "Orbit around the model"},
+                                   {"Middle-drag", "Move the view up / down"},
+                                   {"Mouse wheel", "Zoom"},
+                                   {"Left click a bone's dot", "Select the bone (its weights show in red)"},
+                                   {"Play / Pause, speed", "Playback"},
+                                   {"Drag the frame bar", "Scrub (pauses)"}});
+        table("Everywhere", {{"Ctrl+S", "Save everything into the mod"},
+                             {"Double-click in Files", "Open a scene (level editor) or a model (animation editor)"},
+                             {"Drag a number box", "Change the value"},
+                             {"Ctrl+click / double-click a number", "Type a value"},
+                             {"Drag a panel's tab", "Move or dock the panel"}});
     }
     ImGui::End();
 }
@@ -1095,6 +1154,8 @@ int main(int argc, char **argv) {
             float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
             g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
         }
+    for (int i = 1; i < argc; i++)  // --controls: the Controls panel open
+        if (!std::strcmp(argv[i], "--controls")) g.show_controls = true;
     for (int i = 1; i < argc; i++)  // --materials: the Materials panel to the front
         if (!std::strcmp(argv[i], "--materials")) g.av.focus_materials = 10;
     for (int i = 1; i + 1 < argc; i++)  // --bone <name>: select a bone in the animation editor
@@ -1195,6 +1256,9 @@ int main(int argc, char **argv) {
         }
         open_scene_window();
         home_window();
+        if (g.lv.want_controls || g.av.want_controls || ImGui::IsKeyPressed(ImGuiKey_F1, false))
+            g.show_controls = true, g.lv.want_controls = g.av.want_controls = false, ImGui::SetWindowFocus("Controls");
+        controls_window();
         log_panel();
         settings_window(win);
         new_mod_window();

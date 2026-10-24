@@ -36,6 +36,7 @@ public:
     void objects_window();
     void properties_window(Game &g);
     std::string status;
+    bool want_controls = false;  // ("?" pressed)
     std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
     // the right-click menu's requests, carried out by main (file dialogs, the other editors)
     enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile };
@@ -45,12 +46,21 @@ public:
 
 private:
     struct GpuPart { int first, count; DrawMaterial mat; };
-    struct GpuModel { unsigned vao = 0, vbo = 0, ibo = 0; int count = 0; std::vector<GpuPart> parts; float lo[3], hi[3]; bool tried = false, ok = false; };
+    struct GpuModel {
+        unsigned vao = 0, vbo = 0, ibo = 0;
+        int count = 0;
+        std::vector<GpuPart> parts;
+        float lo[3], hi[3];
+        bool tried = false, ok = false;
+        std::vector<float> pos;     // (kept for picking: the triangles under the mouse)
+        std::vector<uint32_t> idx;
+    };
     void ensure_gl();
     void ensure_target(int w, int h);
     void upload_some(Game &g, int budget);
     void render(int w, int h);
     int pick(float mx, float my, int w, int h);
+    bool hit_model(const GpuModel &gm, const float a[3], const float b[3], float &t) const;  // segment a-b against its triangles
     void view_proj(int w, int h, float view[16], float proj[16]);
     bool shown(int layer) const;
     void context_menu(Game &g);

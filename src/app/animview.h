@@ -27,6 +27,7 @@ public:
     }
     bool select_bone(const std::string &name);
     std::string status;
+    bool want_controls = false;  // ("?" pressed)
     int focus_materials = 0;  // (frames until the Materials panel comes to the front)
     std::string want_export, want_replace;  // (a texture's path: main opens the file dialog for it)
     const std::string &model_path() const { return model_path_; }
