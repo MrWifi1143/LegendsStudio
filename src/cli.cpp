@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <set>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,8 @@
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
+#include "formats/events.h"
+#include "formats/luadec.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -355,6 +358,102 @@ int main(int argc, char **argv) {
             Bytes b;
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
+        }
+    } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        Bytes b;
+        std::string p = argv[a + 2];
+        int fi = g.find(fnv1a64(p));
+        if (!(fi >= 0 ? g.read(g.files()[fi], b, err) : read_file(p, b))) { std::fprintf(stderr, "can't read %s\n", p.c_str()); return 1; }
+        LuaProto f;
+        if (!lua_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (argc - a > 3) {
+            std::function<void(const LuaProto &, std::string)> dis = [&](const LuaProto &q, std::string nm) {
+                std::printf("-- function %s (%zu instructions, %zu constants, %zu locals named)\n", nm.c_str(), q.code.size(), q.k.size(), q.locals.size());
+                for (size_t k = 0; k < q.k.size(); k++) std::printf("   K%zu = %s\n", k, lua_const_text(q.k[k]).c_str());
+                std::fputs(lua_disassemble(q).c_str(), stdout);
+                for (size_t i = 0; i < q.protos.size(); i++) dis(q.protos[i], nm + "/" + std::to_string(i));
+            };
+            dis(f, "main");
+        } else std::fputs(lua_decompile(f).c_str(), stdout);
+    } else if (cmd == "luastats") {  // luastats [out dir]: every event script decompiled; the commands they call, by use (out dir: each one's .lua)
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        std::map<std::string, int> calls;
+        size_t files = 0, bad = 0;
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 5 || f.path.compare(f.path.size() - 5, 5, ".blua") != 0) continue;
+            Bytes b;
+            LuaProto lp;
+            if (!g.read(f, b, err) || !lua_read(b, lp, err)) { bad++; continue; }
+            files++;
+            std::string src = lua_decompile(lp);
+            if (argc - a > 2) {
+                std::string o = std::string(argv[a + 2]) + "/" + f.path.substr(f.path.rfind('/') + 1) + ".lua";
+                write_file(o, (const uint8_t *)src.data(), src.size());
+            }
+            std::set<std::string> here;
+            for (size_t i = 0; i + 8 < src.size(); i++) {  // ("<Name>Command.<Method>(" and PlannerCommandUtility.<plc_...>(")
+                size_t c = src.find('.', i);
+                if (c == std::string::npos) break;
+                size_t s0 = c;
+                while (s0 > 0 && (std::isalnum((unsigned char)src[s0 - 1]) || src[s0 - 1] == '_')) s0--;
+                size_t e0 = c + 1;
+                while (e0 < src.size() && (std::isalnum((unsigned char)src[e0]) || src[e0] == '_')) e0++;
+                std::string cls = src.substr(s0, c - s0), m = src.substr(c + 1, e0 - c - 1);
+                if (e0 < src.size() && src[e0] == '(' && (cls.size() > 7 && cls.compare(cls.size() - 7, 7, "Command") == 0 || cls == "PlannerCommandUtility"))
+                    here.insert(cls + "." + m);
+                i = c;
+            }
+            for (const std::string &h : here) calls[h]++;
+        }
+        std::vector<std::pair<int, std::string>> v;
+        for (auto &[k, n] : calls) v.push_back({n, k});
+        std::sort(v.rbegin(), v.rend());
+        std::printf("%zu scripts (%zu unreadable), %zu commands\n", files, bad, v.size());
+        for (auto &[n, k] : v) std::printf("%5d  %s\n", n, k.c_str());
+    } else if (cmd == "events" || (cmd == "event" && argc - a > 2) || (cmd == "zones" && argc - a > 2)) {
+        // events: Arceus's event scripts with their triggers; event <name>: its code and triggers; zones <area>: its pos zones and paths
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        EventData &ed = event_data();
+        if (!ed.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        auto trig = [](const EvTrigger &t) {
+            std::string s = t.file + ": at " + (t.where.empty() ? "?" : t.where);
+            for (const EvCond &c : t.conds) s += " | " + c.text();
+            for (const EvAction &a : t.actions) { s += " ->"; for (const std::string &x : a.args) s += " " + x; }
+            return s;
+        };
+        if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "kinds") {  // (the kind hashes, each with an example)
+            std::map<std::string, std::pair<int, std::string>> k;
+            for (const EvTrigger &t : ed.triggers()) {
+                auto note = [&](const char *what, uint64_t h, const std::string &ex) {
+                    auto &e = k[std::string(what) + " " + hex64(h)];
+                    if (!e.first++) e.second = ex;
+                };
+                note("where", t.where_kind, t.where);
+                for (const EvCond &c : t.conds) note("cond", c.kind, c.text());
+                for (const EvAction &a : t.actions) { std::string x; for (auto &s2 : a.args) x += s2 + " "; note("action", a.kind, x); }
+            }
+            for (auto &[n, e] : k) std::printf("%-24s %5d  %s\n", n.c_str(), e.first, e.second.c_str());
+        } else if (cmd == "events") {
+            std::printf("%zu scripts, %zu triggers\n", ed.scripts().size(), ed.triggers().size());
+            for (const EvScript &s : ed.scripts()) {
+                auto ts = ed.triggers_of(s.name);
+                std::printf("  %-10s %-34s %-14s %zu trigger(s)%s\n", s.group.c_str(), s.name.c_str(), ed.area_of(s.name).c_str(), ts.size(),
+                            ts.empty() ? "" : ("  " + trig(*ts[0])).c_str());
+            }
+        } else if (cmd == "event") {
+            for (const EvTrigger *t : ed.triggers_of(argv[a + 2])) std::printf("-- %s\n--   (%s)\n", ed.describe(*t).c_str(), t->file.c_str());
+            std::fputs(ed.script_text(g, argv[a + 2]).c_str(), stdout);
+        } else {
+            for (const EvZone &z : ed.zones(g, argv[a + 2])) {
+                std::printf("zone %s  size %.1f %.1f %.1f\n", z.name.c_str(), z.size[0], z.size[1], z.size[2]);
+                for (const auto &v : z.variants) std::printf("    at %.1f %.1f %.1f  %s\n", v.pos[0], v.pos[1], v.pos[2], v.when.text().c_str());
+                for (const EvTrigger *t : ed.triggers_at(z.name)) std::printf("    trigger %s\n", trig(*t).c_str());
+            }
+            for (const EvPath &p : ed.paths(g, argv[a + 2])) std::printf("path %s  %zu points from %.1f %.1f %.1f\n", p.name.c_str(), p.points.size(), p.points.empty() ? 0 : p.points[0][0], p.points.empty() ? 0 : p.points[0][1], p.points.empty() ? 0 : p.points[0][2]);
         }
     } else if (cmd == "places") {  // places: the levels with their names and groups
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
