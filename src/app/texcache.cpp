@@ -211,7 +211,9 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
         else d.layers[i] = {1, 1, 1, 0};
     }
     if (d.layer_mask.empty()) d.layered = false;
-    if (sh == "ikcharactertransparent") d.helper = true;  // (overlays: lenses, blush, holograms - drawn as helpers)
+    if (sh == "ikcharactertransparent") d.helper = true;
+    if (sh.find("unlit") != std::string::npos)
+        for (const char *k : {"fire", "flame", "eff", "glow", "spark", "aura"}) d.additive |= mn.find(k) != std::string::npos;  // (overlays: lenses, blush, holograms - drawn as helpers)
     if (sh == "ikcharacter") {  // (characters, Pokemon: toon shading)
         d.toon = true;
         d.shadow = m->vec4("ShadowingColor", {0.6f, 0.5f, 0.5f, 0});

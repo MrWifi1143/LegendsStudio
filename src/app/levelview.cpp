@@ -17,6 +17,7 @@
 #include "undo.h"
 #include "../formats/navmesh.h"
 #include "../formats/npc.h"
+#include "../formats/pokemon.h"
 #include "../formats/skeleton.h"
 
 namespace ls {
@@ -32,9 +33,36 @@ void LevelView::ensure_gl() {
 
 // Z-A: an area's NPC spawner scenes as layers (<area>_gimmick/<area>_placement_npc_spawner..._0.trscn beside its
 // field_ scene), and every spawner's NPC drawn with its parts (a marker when its look has none)
+// a Pokemon spawner object: its likeliest species' model (with its idle) as its part, what it spawns as its note
+static void dress_spawner(Game &g, Level &lv, int obj, const PokemonSpawn &s) {
+    LevelObject &o = lv.objects[obj];
+    o.type = "pokemon";
+    o.note = s.summary(g);
+    if (!s.when_text.empty()) o.note += "  [" + s.when_text + "]";
+    const Encounter *best = nullptr;
+    for (const Encounter &e : s.encounters) if (!best || e.weight > best->weight) best = &e;
+    NpcPart p;
+    if (best && pokemon_data().part(g, best->species, best->form, p)) lv.add_part(obj, p.key());
+    else lv.add_part(obj, lv.models[lv.marker_model()]);
+}
+
 void LevelView::add_npcs(Game &g, Level &lv) {
     std::string err;
     if (!npc_data().loaded()) npc_data().load(g, err);
+    pokemon_data().load(g, err);
+    if (g.kind() == GameKind::Arceus) {  // (the area's wild spawners: a Pokemon each, at the spawner)
+        for (const PokemonSpawn &s : pokemon_data().arceus_area(g, lv.scene_path)) {
+            LevelObject o;
+            o.name = "spawner " + pokemon_data().name(g, s.encounters[0].species);
+            mat_identity(o.local);
+            std::memcpy(o.local + 12, s.pos, 12);
+            std::memcpy(o.world, o.local, 64);
+            o.owner = (int)lv.objects.size();
+            o.layer = 0;
+            lv.objects.push_back(o);
+            dress_spawner(g, lv, o.owner, s);
+        }
+    }
     if (g.kind() == GameKind::Arceus) {  // (each NPC variant: its character's parts in place of the marker)
         size_t n = lv.objects.size();
         for (size_t i = 0; i < n; i++) {
@@ -61,11 +89,26 @@ void LevelView::add_npcs(Game &g, Level &lv) {
             bool on = tail.find("chapter") == std::string::npos || tail.find("chapter_00") != std::string::npos;  // (the first chapter's, and the ones always there)
             if (!lv.add_scene(g, p, on, err)) lv.warnings.push_back(err);
         }
+        // the area's Pokemon spawner scenes (its wild zones, its gimmicks)
+        std::string sub = sp.substr(0, e) + "/sub_scene/";
+        std::vector<std::string> ps;
+        for (const FileRef &f : g.files())
+            if (f.path.rfind(sub, 0) == 0 && f.path.find("_pokemon_spawner") != std::string::npos && f.path.size() > 8 &&
+                f.path.compare(f.path.size() - 8, 8, "_0.trscn") == 0)
+                ps.push_back(f.path);
+        std::sort(ps.begin(), ps.end());
+        ps.erase(std::unique(ps.begin(), ps.end()), ps.end());
+        for (const std::string &p : ps)
+            if (!lv.add_scene(g, p, true, err)) lv.warnings.push_back(err);
     }
     size_t n = lv.objects.size();
     for (size_t i = 0; i < n; i++) {
         LevelObject &o = lv.objects[i];
         if (o.owner != (int)i) continue;
+        if (const PokemonSpawn *s = pokemon_data().by_object(o.name)) {
+            dress_spawner(g, lv, (int)i, *s);
+            continue;
+        }
         NpcInfo *ni = npc_data().by_object(o.name);
         if (!ni) continue;
         lv.objects[i].type = "npc";
@@ -85,7 +128,7 @@ void LevelView::update_hidden(Game &g) {
     std::map<std::string, int> best;  // (Arceus: per NPC, the variant with the latest start the story has reached)
     for (size_t i = 0; i < L.objects.size(); i++) {
         const LevelObject &o = L.objects[i];
-        if (o.type != "npc") continue;
+        if (o.type != "npc" && o.type != "pokemon") continue;
         bool hide = false;
         if (npc_radius_ > 0) {
             float d = 0;
@@ -95,6 +138,7 @@ void LevelView::update_hidden(Game &g) {
         if (story_on_ && !hide) {
             if (g.kind() == GameKind::ZA) {
                 const SpawnWhen *w = npc_data().when_of(o.name);
+                if (o.type == "pokemon") w = pokemon_data().by_object(o.name) ? &pokemon_data().by_object(o.name)->when : nullptr;
                 hide = w && !spawn_visible(*w, story_);
             } else if (o.story_from >= 0) {
                 bool in = story_.phase >= o.story_from && (o.story_to < 0 || story_.phase <= o.story_to);
@@ -143,7 +187,7 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
     has_npcs_ = false;
-    for (const LevelObject &o : lv->objects) has_npcs_ |= o.type == "npc";
+    for (const LevelObject &o : lv->objects) has_npcs_ |= o.type == "npc" || o.type == "pokemon";
     layer_chapter_.clear();  // (Z-A's NPC spawner layers: their chapter, -1 for the ones always loaded; -2 not one)
     for (const LevelLayer &L : lv->layers) {
         int c = -2;
@@ -466,6 +510,7 @@ void LevelView::render(int w, int h) {
                     target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
     shader_.use(vp, nullptr);
     shader_.set_view(eye, fog_ ? 0.0009f : 0.0f);  // (a haze over the distance: ~half by 770 m)
+    bool glow = false;  // (something has additive parts: their pass after the scene)
     for (size_t i = 0; i < level_->objects.size(); i++) {
         const LevelObject &o = level_->objects[i];
         if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
@@ -483,12 +528,38 @@ void LevelView::render(int w, int h) {
         static const float sel_tint[4] = {1.0f, 0.55f, 0.15f, 0.45f};
         for (const GpuPart &p : gm.parts) {
             if (p.mat.helper && !helpers_) continue;
+            if (p.mat.additive) { glow = true; continue; }  // (after the scene)
             if (p.mat.helper) {
                 const float c[3] = {0.35f, 0.5f, 0.9f};
                 shader_.set_flat(c);
             } else shader_.set_material(p.mat, textured_, sel ? sel_tint : nullptr);
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
         }
+    }
+    if (glow) {  // the additive parts (fire, glows): over what's drawn, depth tested, not written
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+        for (size_t i = 0; i < level_->objects.size(); i++) {
+            const LevelObject &o = level_->objects[i];
+            if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
+            const GpuModel &gm = gpu_[o.model_id];
+            bool any = false;
+            for (const GpuPart &p : gm.parts) any |= p.mat.additive;
+            if (!any) continue;
+            float mvp[16];
+            mat_mul(vp, o.world, mvp);
+            shader_.use(mvp, o.world);
+            ls_glBindVertexArray(gm.vao);
+            for (const GpuPart &p : gm.parts) {
+                if (!p.mat.additive) continue;
+                shader_.set_material(p.mat, textured_, nullptr);
+                glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
+            }
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
     if (nav_on_ && nav_tris_) {  // (over the scene: translucent, its edges on top)
         glDisable(GL_CULL_FACE);

@@ -50,6 +50,8 @@ struct DrawMaterial {
     // characters (IkCharacter): toon shading (a shadowed tone instead of falling light), and their colour layers
     // from a palette texture (ColorTableMap): columns BaseColorIndex1..4 of ColorTableDivideNumber, lit row / shadow row
     bool toon = false;
+    bool additive = false;  // (glowing effects - fire, sparks: an unlit shader's fire / flame / effect materials, added
+                            // over the scene in a pass of their own)
     std::array<float, 4> shadow = {0.6f, 0.5f, 0.5f, 0};
     std::string color_table;
     int ct_div = 32;

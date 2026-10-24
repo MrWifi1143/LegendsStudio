@@ -30,6 +30,7 @@
 #include "formats/meshio.h"
 #include "formats/navmesh.h"
 #include "formats/npc.h"
+#include "formats/pokemon.h"
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/scene.h"
@@ -99,8 +100,13 @@ int main(int argc, char **argv) {
             }
         };
         P::out(fb::inspect(b.data(), b.size(), 8, 6), 0);
-    } else if (cmd == "grep" && argc - a > 2) {  // grep <text> [<path>]: files containing text (only <path>'s pack when given)
+    } else if (cmd == "grep" && argc - a > 2) {  // grep <text | #hex bytes> [<path>]: files containing it (only <path>'s pack when given)
         std::string text = argv[a + 2];
+        if (text.size() > 1 && text[0] == '#') {  // ("#8b924d3c": those bytes, as written)
+            std::string bytes;
+            for (size_t i = 1; i + 1 < text.size(); i += 2) bytes += (char)std::strtoul(text.substr(i, 2).c_str(), nullptr, 16);
+            text = bytes;
+        }
         int near = argc - a > 3 ? g.find(fnv1a64(argv[a + 3])) : -1;
         g.names().load_list(names_default());
         g.refresh_names();
@@ -193,6 +199,55 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "pokemon") {  // pokemon [area]: the spawners and what they spawn (Arceus: every area / that one; Z-A: all)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        PokemonData &pd = pokemon_data();
+        if (!pd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int spawners = 0, modelled = 0, idles = 0;
+        std::map<int, int> species;
+        auto count = [&](const PokemonSpawn &s) {
+            spawners++;
+            NpcPart p;
+            const Encounter *best = nullptr;
+            for (const Encounter &e : s.encounters) { species[e.species]++; if (!best || e.weight > best->weight) best = &e; }
+            bool ok = best && pd.part(g, best->species, best->form, p);
+            modelled += ok;
+            idles += ok && !p.idle.empty();
+            if (!ok && best && std::getenv("LS_MISSING")) std::printf("  no model: species %d form %d\n", best->species, best->form);
+        };
+        if (g.kind() == GameKind::Arceus) {
+            std::vector<std::string> areas;
+            for (const FileRef &f : g.files()) {
+                const std::string &q = f.path;
+                size_t k = q.find("/spawner/spawner_data.bin");
+                if (q.rfind("bin/field/param/placement/", 0) == 0 && k != std::string::npos) areas.push_back(q.substr(26, k - 26));
+            }
+            std::sort(areas.begin(), areas.end());
+            areas.erase(std::unique(areas.begin(), areas.end()), areas.end());
+            for (const std::string &ar : areas) {
+                if (argc - a > 2 && ar != argv[a + 2]) continue;
+                std::vector<PokemonSpawn> v = pd.arceus_area(g, ar);
+                for (const PokemonSpawn &s : v) count(s);
+                std::printf("%s: %zu spawners%s%s\n", ar.c_str(), v.size(), v.empty() ? "" : ", e.g. ", v.empty() ? "" : v[0].summary(g).c_str());
+            }
+        } else {
+            std::vector<std::string> names;
+            for (const FileRef &f : g.files())
+                if (f.path.find("_pokemon_spawner") != std::string::npos && f.path.size() > 8 && f.path.compare(f.path.size() - 8, 8, "_0.trscn") == 0) {
+                    Bytes b;
+                    Scene sc;
+                    if (!g.read(f, b, err) || !sc.parse(b, err)) continue;
+                    for (const SceneEntry &e : sc.entries) {
+                        if (e.data + e.size > b.size()) continue;
+                        fb::Table t = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+                        std::string nm(t.string(0));
+                        if (const PokemonSpawn *s = pd.by_object(nm)) { count(*s); if (names.size() < 3) names.push_back(nm + ": " + s->summary(g)); }
+                    }
+                }
+            for (const std::string &n : names) std::printf("  %s\n", n.c_str());
+        }
+        std::printf("%d spawners, %d with a model shown (%d with an idle), %zu species\n", spawners, modelled, idles, species.size());
     } else if (cmd == "navmesh" && argc - a > 2) {  // navmesh <file.trnm | "all">: its navmeshes (all: every .trnm of the game)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

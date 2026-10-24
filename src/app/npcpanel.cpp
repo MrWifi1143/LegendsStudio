@@ -275,6 +275,12 @@ void npc_window(Game &g, LevelView &lv) {
     }
     static char filter[128] = "";
     static std::string lang = "English";
+    static int kind = 0;  // (the list: 0 NPCs, 1 Pokemon - their spawners)
+    ImGui::RadioButton("NPCs", &kind, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Pokemon", &kind, 1);
+    ImGui::SameLine();
+    const char *want = kind ? "pokemon" : "npc";
     ImGui::SetNextItemWidth(220);
     ImGui::InputTextWithHint("##nf", "filter NPCs", filter, sizeof filter);
     ImGui::SameLine();
@@ -287,16 +293,16 @@ void npc_window(Game &g, LevelView &lv) {
     std::vector<int> list;
     for (size_t i = 0; i < lvl->objects.size(); i++) {
         const LevelObject &o = lvl->objects[i];
-        if (o.type != "npc" || !lvl->layers[o.layer].visible || lv.hidden((int)i)) continue;
+        if (o.type != want || !lvl->layers[o.layer].visible || lv.hidden((int)i)) continue;
         if (!has_ci(o.name, filter) && !has_ci(o.note, filter)) continue;
         list.push_back((int)i);
     }
-    ImGui::TextDisabled("%zu NPCs in the shown layers", list.size());
+    ImGui::TextDisabled(kind ? "%zu Pokemon spawners in the shown layers" : "%zu NPCs in the shown layers", list.size());
     float list_h = ImGui::GetContentRegionAvail().y;
     if (ImGui::BeginTable("npcs", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0, list_h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("NPC");
-        ImGui::TableSetupColumn(g.kind() == GameKind::ZA ? "Look" : "When");
+        ImGui::TableSetupColumn(kind ? "Spawner" : "NPC");
+        ImGui::TableSetupColumn(kind ? "Spawns" : g.kind() == GameKind::ZA ? "Look" : "When");
         ImGui::TableSetupColumn("Where");
         ImGui::TableHeadersRow();
         ImGuiListClipper clip;
@@ -311,7 +317,8 @@ void npc_window(Game &g, LevelView &lv) {
                 if (ImGui::Selectable(o.name.c_str(), lv.selected() == i, ImGuiSelectableFlags_SpanAllColumns)) lv.select(i), lv.frame_selection();
                 ImGui::PopID();
                 ImGui::TableSetColumnIndex(1);
-                if (g.kind() == GameKind::ZA) {
+                if (kind) ImGui::TextDisabled("%s", o.note.c_str());
+                else if (g.kind() == GameKind::ZA) {
                     NpcInfo *ni = npc_data().by_object(o.name);
                     ImGui::TextDisabled("%s", ni ? ni->asset.c_str() : "");
                 } else ImGui::TextDisabled("%s", o.note.c_str());
@@ -324,6 +331,15 @@ void npc_window(Game &g, LevelView &lv) {
     // the selected NPC: its own panel
     ImGui::Begin("NPC");
     int sel = lv.selected();
+    if (sel >= 0 && sel < (int)lvl->objects.size() && lvl->objects[sel].type == "pokemon") {  // (a Pokemon spawner)
+        const LevelObject &po = lvl->objects[sel];
+        ImGui::SeparatorText(po.name.c_str());
+        ImGui::TextDisabled("Pokemon spawner");
+        ImGui::TextWrapped("Spawns: %s", po.note.c_str());
+        ImGui::TextDisabled("At %.1f %.1f %.1f. The model shown is its likeliest Pokemon.", po.world[12], po.world[13], po.world[14]);
+        ImGui::End();
+        return;
+    }
     if (sel < 0 || sel >= (int)lvl->objects.size() || lvl->objects[sel].type != "npc") {
         ImGui::TextDisabled("Select an NPC (in the NPCs list, or click one in the level).");
         ImGui::End();

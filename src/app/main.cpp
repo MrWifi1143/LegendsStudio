@@ -38,6 +38,7 @@
 #include "npcpanel.h"
 #include "formats/message.h"
 #include "formats/npc.h"
+#include "formats/pokemon.h"
 #include "settings.h"
 #include "ui.h"
 #include "undo.h"
@@ -173,6 +174,7 @@ void open_game(GameKind k) {
     g.game = std::move(ng);
     undo_stack().clear();
     npc_data() = NpcData();
+    pokemon_data() = PokemonData();
     messages().clear();
     textures().clear();
     scan_mods();
@@ -968,6 +970,7 @@ void use_mod(const std::string &name) {
     textures().clear();  // (the mod may have its own textures, text and NPC tables)
     messages().clear();
     npc_data() = NpcData();
+    pokemon_data() = PokemonData();
     g.shown_dirty = true;
     logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
 }
