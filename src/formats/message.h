@@ -41,7 +41,7 @@ public:
     MsgFile *get(Game &g, const std::string &dat_path);  // (read once: the mod's copy when it has one)
     bool set(const std::string &dat_path, size_t line, const std::string &text);
     std::string text(const std::string &dat_path, size_t line) const;
-    bool add_line(Game &g, const std::string &dat_path, const std::string &label, const std::string &text);  // (a new label too)
+    bool add_line(Game &g, const std::string &dat_path, const std::string &label, const std::string &text, uint16_t flags = 0);  // (a new label too)
     bool remove_line(const std::string &dat_path, const std::string &label);  // (undoing an added line)
     bool dirty() const;
     bool save(Game &g, std::string &err);

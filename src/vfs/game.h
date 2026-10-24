@@ -27,6 +27,7 @@ struct FileRef {
     uint32_t index = 0;    // its entry in that container
     uint32_t pack = 0;     // Z-A: the TRPAK holding it (reading files pack by pack keeps each pack loaded once)
     bool modded = false;   // the active mod has a copy
+    bool extra = false;    // (a file only the mod has: a new event script...)
 };
 
 class Game {
@@ -43,7 +44,8 @@ public:
     }
     std::vector<int> read_order() const;  // files() indices grouped by pack / container (bulk reads)
 
-    void set_mod(const std::string &mod_romfs);  // "" none
+    void set_mod(const std::string &mod_romfs);  // "" none (Arceus: the mod's own new loose files listed too)
+    int add_file(const std::string &path);       // (a new file of the mod's, listed: its files() index)
     const std::string &mod() const { return mod_; }
     bool read(const FileRef &f, Bytes &out, std::string &err);
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);

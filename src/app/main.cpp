@@ -147,7 +147,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.11.0-alpha";
+static const char *kVersion = "0.12.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1416,6 +1416,7 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--event-phase")) events_show_phases(std::atoi(argv[i + 1]));  // (the i-th story phase)
     }
     if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
+    if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {

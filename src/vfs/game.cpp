@@ -76,8 +76,34 @@ void Game::refresh_names() {
 
 void Game::set_mod(const std::string &mod_romfs) {
     mod_ = mod_romfs;
+    size_t before = files_.size();
+    files_.erase(std::remove_if(files_.begin(), files_.end(), [](const FileRef &f) { return f.extra; }), files_.end());
+    if (files_.size() != before) {  // (the last mod's new files gone: the index made again)
+        index_.clear();
+        for (size_t i = 0; i < files_.size(); i++) index_.emplace(files_[i].hash, (int)i);
+    }
     for (FileRef &f : files_) f.modded = false;
+    std::error_code ec;
+    if (kind_ == GameKind::Arceus && !mod_.empty() && fs::is_directory(mod_ + "/bin", ec))
+        for (auto it = fs::recursive_directory_iterator(mod_ + "/bin", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
+            if (!ec && rel.find(".gfpak") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
+        }
     refresh_names();
+}
+
+int Game::add_file(const std::string &path) {
+    uint64_t h = fnv1a64(path);
+    int i = find(h);
+    if (i >= 0) return i;
+    FileRef f;
+    f.hash = h, f.path = path, f.extra = true, f.modded = true;
+    files_.push_back(f);
+    hashes_.insert(h);
+    index_.emplace(h, (int)files_.size() - 1);
+    names_.add(path);
+    return (int)files_.size() - 1;
 }
 
 std::vector<int> Game::read_order() const {

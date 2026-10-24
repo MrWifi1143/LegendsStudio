@@ -84,7 +84,7 @@ void set_str(const std::string &file, size_t slot, std::string *s, const std::st
     std::string before = *s;
     auto apply = [file, slot, s](const std::string &x) { event_data().set_string(file, slot, *s, x); };
     apply(v);
-    undo_stack().push({before + " -> " + v, UndoOwner::Table, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
+    undo_stack().push({before + " -> " + v, UndoOwner::Events, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
 }
 
 // a kind (what a trigger / phase action does), undoably
@@ -92,7 +92,18 @@ void set_kind(const std::string &file, size_t at, uint64_t *k, uint64_t v) {
     uint64_t before = *k;
     auto apply = [file, at, k](uint64_t x) { if (event_data().set_u64(file, at, x)) *k = x; };
     apply(v);
-    undo_stack().push({"what it does", UndoOwner::Table, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
+    undo_stack().push({"what it does", UndoOwner::Events, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
+}
+
+// something added to an event file (a trigger, a phase): undone by putting its bytes back. The edits before it point
+// into what was read from the file, read again now: dropped
+void structural(const std::string &label, const std::string &file, const Bytes &before) {
+    const Bytes *now = event_data().file_bytes(file);
+    if (!now) return;
+    Bytes after = *now;
+    auto put = [file](const Bytes &b) { event_data().restore_file(file, b); undo_stack().drop(UndoOwner::Events); };
+    undo_stack().drop(UndoOwner::Events);
+    undo_stack().push({label, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
 }
 
 // a choice of kinds: true with the one picked
@@ -141,7 +152,7 @@ void trigger_editor(Game &g, EvTrigger &t) {
                 EvTrigger *tp = &t;
                 auto apply = [tp](uint64_t x) { if (event_data().set_u64(tp->path, tp->at_where_kind, x)) tp->where_kind = x; };
                 apply(k);
-                undo_stack().push({"trigger kind", UndoOwner::Table, [apply, before] { apply(before); }, [apply, k] { apply(k); }});
+                undo_stack().push({"trigger kind", UndoOwner::Events, [apply, before] { apply(before); }, [apply, k] { apply(k); }});
             }
         ImGui::EndCombo();
     }
@@ -181,8 +192,24 @@ void trigger_editor(Game &g, EvTrigger &t) {
 
 // a story phase: its number (the story goes through the phases in number order), when it moves on, what it does then
 void phase_editor(Game &g, EvPhase &p) {
-    (void)g;
     const std::string file = EventData::phase_path();
+    {
+        std::vector<EvPhase> &ps = event_data().phases(g);
+        int idx = (int)(&p - ps.data());
+        if (ImGui::SmallButton("Duplicate this phase")) {
+            Bytes before = *event_data().file_bytes(file);
+            std::string err;
+            int k = event_data().add_phase(g, idx, err);
+            if (k < 0) g_ev.status = err;
+            else {
+                structural("a new phase", file, before);
+                g_ev.status = "Phase " + std::to_string(event_data().phases(g)[(size_t)k].phase) + " added: a copy, numbered just after it";
+                g_ev.group = 4, g_ev.phase_sel = k;
+            }
+            return;  // (the phases were read again)
+        }
+        ImGui::SetItemTooltip("A new phase, a copy of this one numbered just after it: then change when it moves on and what it does");
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Phase");
     ImGui::SameLine();
@@ -195,7 +222,7 @@ void phase_editor(Game &g, EvPhase &p) {
         EvPhase *pp = &p;
         auto apply = [pp](int x) { event_data().set_phase_number(*pp, x); };
         apply(n);
-        undo_stack().push({"phase " + std::to_string(before) + " -> " + std::to_string(n), UndoOwner::Table, [apply, before] { apply(before); }, [apply, n] { apply(n); }});
+        undo_stack().push({"phase " + std::to_string(before) + " -> " + std::to_string(n), UndoOwner::Events, [apply, before] { apply(before); }, [apply, n] { apply(n); }});
     }
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("WPHA_STORY becomes this when the story reaches it. The game takes the phases in number order:\n"
@@ -230,7 +257,7 @@ void change_value(const std::string &script, const LuaKRef &r, const LuaConst &b
         if (e) event_data().set_value(*e, r, x, err), g_ev.status = err, g_ev.buf_stale = true;
     };
     apply(nv);
-    undo_stack().push({"value in " + script, UndoOwner::Table, [apply, before] { apply(before); }, [apply, nv] { apply(nv); }});
+    undo_stack().push({"value in " + script, UndoOwner::Events, [apply, before] { apply(before); }, [apply, nv] { apply(nv); }});
 }
 
 // the event class's statements, each with its values as fields: numbers, names, message labels (their text editable)
@@ -239,7 +266,6 @@ void value_editor(Game &g, const std::string &script) {
     EvScriptEdit *se = ed.script_edit(g, script);
     if (!se) { ImGui::TextDisabled("This script can't be read."); return; }
     ImGui::TextDisabled("Change positions, waits, who appears, which line is said... Saved with the mod (Ctrl+S).");
-    if (!g_ev.status.empty()) ImGui::TextColored(ImVec4(1, 0.75f, 0.4f, 1), "%s", g_ev.status.c_str());
     struct Row { const LuaStmt *st; int depth; std::string head; };
     std::vector<Row> rows;
     for (const LuaMethod &m : se->methods) {
@@ -296,6 +322,22 @@ void value_editor(Game &g, const std::string &script) {
                         size_t line;
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", ed.line_text(g, c->s).c_str());
                         if (ed.line_ref(g, c->s, file, line)) {
+                            ImGui::SameLine(0, 2);
+                            if (ImGui::SmallButton("new")) {  // (a line of its own: a new label in the same file, this value pointed at it)
+                                MsgFile *mf = messages().get(g, file);
+                                std::string base = "msg_" + script + "_line_", label;
+                                for (int n = 1; mf && label.empty(); n++) {
+                                    char b[96];
+                                    std::snprintf(b, sizeof b, "%s%02d", base.c_str(), n);
+                                    if (std::none_of(mf->lines.begin(), mf->lines.end(), [&](const MsgLine &l) { return l.label == b; })) label = b;
+                                }
+                                if (mf && line < mf->lines.size() && messages().add_line(g, file, label, messages().text(file, line), mf->lines[line].flags)) {
+                                    ed.note_line(label, file, mf->lines.size() - 1);
+                                    nv.s = label, changed = true;
+                                    g_ev.status = label + " added to " + file + " (a copy of the line): change its text with \"text\"";
+                                }
+                            }
+                            ImGui::SetItemTooltip("A new line of its own for this, to change without changing the game's");
                             ImGui::SameLine(0, 2);
                             if (ImGui::SmallButton("text")) ImGui::OpenPopup("##msgtext");
                             ImGui::SetItemTooltip("Change what's said (the English text)");
@@ -397,7 +439,7 @@ void events_test_edit(Game &g) {
                     EvPhase *pp = &p;
                     auto apply = [pp](int x) { event_data().set_phase_number(*pp, x); };
                     apply(was + 1);
-                    undo_stack().push({"phase", UndoOwner::Table, [apply, was] { apply(was); }, [apply, was] { apply(was + 1); }});
+                    undo_stack().push({"phase", UndoOwner::Events, [apply, was] { apply(was); }, [apply, was] { apply(was + 1); }});
                     std::fprintf(stderr, "  phase %d -> %d\n", was, p.phase);
                     u = undo_stack().undo();
                     std::fprintf(stderr, "  undo: phase %d\n", p.phase);
@@ -412,6 +454,38 @@ void events_test_edit(Game &g) {
                 return;
             }
     std::fprintf(stderr, "evedit test: no message label in %s\n", name.c_str());
+}
+
+// (tests: the selected event's first trigger duplicated, undone, redone; its phase duplicated; a new script from it)
+void events_test_add(Game &g) {
+    EventData &ed = event_data();
+    std::string err;
+    ed.load(g, err);
+    const std::string name = g_ev.sel;
+    auto ts = ed.triggers_of(name);
+    if (ts.empty()) { std::fprintf(stderr, "evadd test: no trigger runs %s\n", name.c_str()); return; }
+    std::string file = ts[0]->path;
+    size_t n0 = ed.triggers().size();
+    Bytes before = *ed.file_bytes(file);
+    int k = ed.add_trigger(*ts[0], err);
+    if (k < 0) { std::fprintf(stderr, "evadd test: %s\n", err.c_str()); return; }
+    structural("a new trigger", file, before);
+    std::fprintf(stderr, "evadd test: trigger added: %zu -> %zu, %zu run %s\n", n0, ed.triggers().size(), ed.triggers_of(name).size(), name.c_str());
+    std::string u = undo_stack().undo();
+    std::fprintf(stderr, "  undo %s: %zu triggers\n", u.c_str(), ed.triggers().size());
+    u = undo_stack().redo();
+    std::fprintf(stderr, "  redo %s: %zu triggers\n", u.c_str(), ed.triggers().size());
+    int pi = ed.phase_index(g, name);
+    if (pi >= 0) {
+        size_t p0 = ed.phases(g).size();
+        Bytes pb = *ed.file_bytes(EventData::phase_path());
+        int pk = ed.add_phase(g, pi, err);
+        if (pk >= 0) structural("a new phase", EventData::phase_path(), pb);
+        std::fprintf(stderr, "  phase added: %zu -> %zu (%d) %s\n", p0, ed.phases(g).size(), pk >= 0 ? ed.phases(g)[(size_t)pk].phase : -1, err.c_str());
+    }
+    bool ok = ed.new_script(g, name, "ev_mod_test", err);
+    EvScriptEdit *e = ed.script_edit(g, "ev_mod_test");
+    std::fprintf(stderr, "  new script: %d %s, its methods %zu, dirty %d\n", ok, err.c_str(), e ? e->methods.size() : 0, ed.dirty());
 }
 
 void events_select(const std::string &script) { g_ev.sel = script; }
@@ -557,6 +631,31 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     }
     ImGui::SetItemTooltip("Runs the event's script in the level view: characters placed, walking and talking, the event camera.\n"
                           "Commands the editor can't show are listed in its bar. Nothing is saved.");
+    ImGui::SameLine();
+    static char new_name[64];
+    if (ImGui::Button("New event from this one")) {
+        int n = 1;
+        do std::snprintf(new_name, sizeof new_name, "ev_mod_%04d", n++);
+        while (std::any_of(ed.scripts().begin(), ed.scripts().end(), [](const EvScript &x) { return x.name == new_name; }));
+        ImGui::OpenPopup("##newev");
+    }
+    ImGui::SetItemTooltip("A new event script: a copy of this one under a name of its own (registered with the game's list\n"
+                          "of scripts). Change its values and lines, then run it from a trigger (Duplicate one in Starts).");
+    if (ImGui::BeginPopup("##newev")) {
+        ImGui::TextDisabled("Its name (letters, digits, _):");
+        ImGui::SetNextItemWidth(220);
+        ImGui::InputText("##nn", new_name, sizeof new_name);
+        if (ImGui::Button("Make it")) {
+            std::string err, from = name;
+            if (ed.new_script(g, from, new_name, err)) g_ev.sel = lower(new_name), g_ev.status = "New event " + lower(new_name) + " (a copy of " + from + "): saved with the mod";
+            else g_ev.status = err;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!g_ev.status.empty()) ImGui::TextColored(ImVec4(1, 0.75f, 0.4f, 1), "%s", g_ev.status.c_str());
     // when it starts
     auto ts = ed.triggers_of(name);
     ImGui::SeparatorText("Starts");
@@ -568,11 +667,21 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
         ImGui::TextWrapped("%s", ed.describe(*t).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t->file.c_str());
         if (std::getenv("LS_TEST_EVEDIT")) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        bool added = false;
         if (ImGui::TreeNode("Edit this trigger")) {
             trigger_editor(g, *ed.trigger_mut(t));
+            if (ImGui::SmallButton("Duplicate this trigger")) {
+                std::string file = t->path, short_name = t->file, err;
+                Bytes before = *ed.file_bytes(file);
+                if (ed.add_trigger(*t, err) < 0) g_ev.status = err;
+                else structural("a new trigger", file, before), g_ev.status = "A copy added to " + short_name + ": change where it applies, when, and what it does", added = true;
+            }
+            ImGui::SetItemTooltip("A new trigger, a copy of this one in the same file: then change what starts it\n"
+                                  "(an NPC of your own, a zone), its conditions and what it runs");
             ImGui::TreePop();
         }
         ImGui::PopID();
+        if (added) break;  // (the triggers were read again)
     }
     // the story phase it belongs to
     if (name.rfind("ev_main_", 0) == 0) {
@@ -589,6 +698,7 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             }
         }
     }
+    ts = ed.triggers_of(name);  // (again: one may have been added)
     // what follows: events started once this one has run, and the warps / area changes / doors its triggers do
     ImGui::SeparatorText("Leads to");
     int leads = 0;

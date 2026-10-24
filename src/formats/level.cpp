@@ -1,9 +1,12 @@
 #include "level.h"
 
+#include "../fb/grow.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <ctime>
 #include <unordered_map>
 
@@ -556,6 +559,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                 std::memcpy(o.world, o.local, 64);
                 o.kind = PlaceKind::Fields;
                 o.file = nf;
+                o.scene_file = nf, o.entry = {i, k};  // (NPC, variant: what a copy changes)
                 o.owner = (int)objects.size();
                 objects.push_back(o);
             }
@@ -693,7 +697,50 @@ static void place_in(const LevelObject &o, int64_t rel[3]) {
     for (int c = 0; c < 3; c++) rel[c] = o.kind == PlaceKind::Srt && o.at[c] >= o.entry_data ? o.at[c] - o.entry_data : -1;
 }
 
+// Arceus: an NPC copied (npc.bin grown: the game's entries kept as they were, the copy after them), with a name of
+// its own (talking to it, triggers, events name it) and its places (every story variant) moved by off
+static bool arceus_npc_copy(Level &lv, int k, const float off[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
+    const LevelObject &o = lv.objects[k];
+    LevelFile &f = lv.files[o.scene_file];
+    fb::GrowShape sh;  // (its name and behaviour shared until changed; its variants and their places its own)
+    sh.strs = {0}, sh.share = {5};
+    fb::GrowShape var;
+    var.list = true, var.strs = {2, 3, 4, 5, 6};
+    for (int t = 7; t <= 9; t++) var.deep[t] = fb::GrowShape{};
+    sh.deep[4] = var;
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(f.data, 0, {o.entry[0]}, sh, out, made, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{out.data(), out.size()});
+    fb::Vec npcs = r.vec(0);
+    std::set<std::string> names;
+    for (uint32_t i = 0; i < npcs.count; i++) names.insert(std::string(npcs.table(i).string(0)));
+    std::string name = o.name + "_copy";
+    for (int n = 2; names.count(name); n++) name = o.name + "_copy" + std::to_string(n);
+    fb::Table c = npcs.table(npcs.count - 1);
+    size_t name_slot = c.pos + c.field_off(0);
+    fb::Vec vars = c.vec(4);
+    for (uint32_t v = 0; v < vars.count; v++) {  // (every variant: the copy stands beside the original at each stage)
+        fb::Table pt = vars.table(v).table(7);
+        for (int a = 0; a < 3 && pt.ok; a++) {
+            uint16_t fo = pt.field_off(a);
+            if (!fo || off[a] == 0) continue;
+            float x;
+            std::memcpy(&x, out.data() + pt.pos + fo, 4);
+            x += off[a];
+            std::memcpy(out.data() + pt.pos + fo, &x, 4);
+        }
+    }
+    if (!fb::set_string(out, name_slot, name)) { err = "its name can't be set"; return false; }
+    f.data = std::move(out), f.dirty = true;
+    if (file) *file = o.scene_file;
+    if (entry) *entry = {npcs.count - 1, o.entry[1]};
+    return true;
+}
+
 bool Level::duplicate(int k, const float off[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
+    if (can_restructure(k) && objects[k].type == "npc" && files[objects[k].scene_file].path.find("/npc/npc.bin") != std::string::npos)
+        return arceus_npc_copy(*this, k, off, err, file, entry);
     if (can_restructure(k) && is_arceus(*this, k)) {
         // a part of its own (a new id, this placement only): the game keeps one object per part id - another placement
         // in the same part showed nothing
@@ -742,6 +789,10 @@ bool Level::duplicate(int k, const float off[3], std::string &err, int *file, st
 }
 
 bool Level::remove(int k, std::string &err) {
+    if (can_restructure(k) && objects[k].type == "npc" && files[objects[k].scene_file].path.find("/npc/npc.bin") != std::string::npos) {
+        err = "Arceus NPCs can't be removed yet (copies and moves can)";
+        return false;
+    }
     if (can_restructure(k) && is_arceus(*this, k)) {
         fb::Doc d;
         std::string vec;

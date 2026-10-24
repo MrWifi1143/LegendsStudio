@@ -9,7 +9,7 @@
 
 namespace ls {
 
-enum class UndoOwner { Level, Anim, Table, ModFiles, Messages, Talk };
+enum class UndoOwner { Level, Anim, Table, ModFiles, Messages, Talk, Events };
 
 struct UndoStep {
     std::string label;

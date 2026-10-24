@@ -21,6 +21,7 @@
 
 #include "fb/doc.h"
 #include "fb/flatbuf.h"
+#include "fb/grow.h"
 #include "fb/inspect.h"
 #include "fb/reflection.h"
 #include "formats/material.h"
@@ -99,6 +100,22 @@ int main(int argc, char **argv) {
         if (!g.read(g.files()[fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (!write_file(argv[a + 3], b.data(), b.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
         std::printf("%zu bytes\n", b.size());
+    } else if (cmd == "fbgrow" && argc - a > 4) {  // fbgrow <local file> <entry> <out> [npc|trigger]: root list 0 grown by a copy (tests)
+        Bytes in, out;
+        if (!read_file(argv[a + 2], in)) { std::fprintf(stderr, "can't read\n"); return 1; }
+        fb::GrowShape sh;
+        std::string kind = argc - a > 5 ? argv[a + 5] : "";
+        if (kind == "npc") {
+            sh.strs = {0}, sh.share = {5};
+            fb::GrowShape var;
+            var.list = true, var.strs = {2, 3, 4, 5, 6};
+            for (int k = 7; k <= 9; k++) var.deep[k] = fb::GrowShape{};
+            sh.deep[4] = var;
+        }
+        std::vector<size_t> copies;
+        if (!fb::grow(in, 0, {(uint32_t)std::atoi(argv[a + 3])}, sh, out, copies, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (!write_file(argv[a + 4], out.data(), out.size())) return 1;
+        std::printf("%zu -> %zu bytes, the copy at %zu\n", in.size(), out.size(), copies[0]);
     } else if (cmd == "tree" && argc - a > 2) {  // tree <path|#hash|local file>: the schema-less FlatBuffer view
         std::string want = argv[a + 2];
         Bytes b;
@@ -460,7 +477,7 @@ int main(int argc, char **argv) {
             bool ok = false;
             if (what == "where") ok = ed.set_trigger_string(t, t.at_where, t.where, val);
             if (what == "kind") {  // (kind zone | talk: what starts it)
-                uint64_t k = val == "zone" ? 0xbd5314ec693575d4ull : 0xab00e1a6f5d27687ull;
+                uint64_t k = val == "zone" ? 0xbd5314ec693575d4ull : val == "talk" ? 0xab00e1a6f5d27687ull : kind_by_id(val);
                 if ((ok = ed.set_u64(t.path, t.at_where_kind, k))) t.where_kind = k;
             }
             if (what == "akind") {  // (akind <n>=<game id>: the n-th action's kind: akind 0=flag_set)
@@ -515,6 +532,25 @@ int main(int argc, char **argv) {
             std::printf("zone %s now: %s - saved\n", z->name.c_str(), c.text().c_str());
         } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "phases") {  // (the story's phases, in order)
             for (const EvPhase &p : ed.phases(g)) std::printf("%6d  %s\n", p.phase, ed.describe(p).c_str());
+        } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "newscript") {
+            // --mod <dir> events newscript <from> <name>: a new event script, a copy of from's (its class renamed)
+            if (!ed.new_script(g, argv[a + 3], argv[a + 4], err) || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s made from %s - saved\n", argv[a + 4], argv[a + 3]);
+        } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "addtrigger") {
+            // --mod <dir> events addtrigger <where> <n>: a copy of the n-th trigger there, added to its file
+            auto ts = ed.triggers_at(argv[a + 3]);
+            size_t n = (size_t)std::atol(argv[a + 4]);
+            if (n >= ts.size()) { std::fprintf(stderr, "only %zu triggers there\n", ts.size()); return 1; }
+            int k = ed.add_trigger(*ts[n], err);
+            if (k < 0 || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("added: %s (%s) - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
+        } else if (cmd == "events" && argc - a > 3 && std::string(argv[a + 2]) == "addphase") {
+            // --mod <dir> events addphase <phase>: a copy of that phase, numbered just after it
+            int like = -1, i = 0;
+            for (const EvPhase &p : ed.phases(g)) { if (p.phase == std::atoi(argv[a + 3])) like = i; i++; }
+            int k = ed.add_phase(g, like, err);
+            if (k < 0 || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("added phase %d: %s - saved\n", ed.phases(g)[(size_t)k].phase, ed.describe(ed.phases(g)[(size_t)k]).c_str());
         } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "phasenum") {
             // --mod <dir> events phasenum <phase> <new number>: that entry renumbered (the story jumps to it from the one before)
             int from = std::atoi(argv[a + 3]), to = std::atoi(argv[a + 4]), n = 0;
@@ -1107,6 +1143,17 @@ int main(int argc, char **argv) {
         if (!m) { std::fprintf(stderr, "no message file %s\n", argv[a + 2]); return 1; }
         if (!messages().set(argv[a + 2], (size_t)std::atoi(argv[a + 3]), argv[a + 4]) || !messages().save(g, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
         std::printf("line %s of %s set into %s\n", argv[a + 3], argv[a + 2], g.mod().c_str());
+    } else if (cmd == "msgadd" && argc - a > 4) {  // --mod <dir> msgadd <file.dat> <label> <text>: a new line (a new label), into the mod
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        uint16_t flags = 0;  // (LS_LIKE=<label>: its flags - the speaker's name box)
+        if (const char *like = std::getenv("LS_LIKE")) {
+            MsgFile *m = messages().get(g, argv[a + 2]);
+            int i = m ? m->find(std::string(like)) : -1;
+            if (i >= 0) flags = m->lines[(size_t)i].flags, std::printf("flags %04x like %s\n", flags, like);
+        }
+        if (!messages().add_line(g, argv[a + 2], argv[a + 3], argv[a + 4], flags) || !messages().save(g, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("%s added to %s\n", argv[a + 3], argv[a + 2]);
     } else if (cmd == "msg" && argc - a > 2) {  // msg <file.dat>: its lines
         g.names().add(argv[a + 2]);
         g.refresh_names();

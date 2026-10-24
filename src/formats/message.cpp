@@ -205,11 +205,11 @@ std::string MsgStore::text(const std::string &path, size_t line) const {
     return it == files_.end() || !it->second.ok || line >= it->second.f.lines.size() ? std::string() : it->second.f.lines[line].text;
 }
 
-bool MsgStore::add_line(Game &g, const std::string &path, const std::string &label, const std::string &text) {
+bool MsgStore::add_line(Game &g, const std::string &path, const std::string &label, const std::string &text, uint16_t flags) {
     if (!get(g, path)) return false;
     Entry &e = files_[path];
     MsgLine l;
-    l.label = label, l.text = text;
+    l.label = label, l.text = text, l.flags = flags;  // (flags: like the line it's made from - the speaker's name box)
     e.f.lines.push_back(l);
     e.dirty = e.labels = true;
     return true;

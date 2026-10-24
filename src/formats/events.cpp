@@ -1,5 +1,7 @@
 #include "events.h"
 
+#include "../fb/grow.h"
+
 #include <algorithm>
 #include <cstring>
 #include <regex>
@@ -151,11 +153,23 @@ std::string EventData::describe(const EvTrigger &t) const {
     return s;
 }
 
+static std::string lower(std::string s) {
+    for (char &c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
 std::vector<EvPhase> &EventData::phases(Game &g) {
     if (phases_read_) return phases_;
     phases_read_ = true;
     Bytes &b = trig_bytes_[phase_path()];
     if (b.empty() && !read_path(g, phase_path(), b)) return phases_;
+    parse_phases();
+    return phases_;
+}
+
+void EventData::parse_phases() {
+    phases_.clear();
+    const Bytes &b = trig_bytes_[phase_path()];
     fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
     fb::Vec v = r.vec(0);
     for (uint32_t i = 0; v && v.fits(4) && i < v.count; i++) {
@@ -180,7 +194,142 @@ std::vector<EvPhase> &EventData::phases(Game &g) {
         }
         phases_.push_back(std::move(ph));
     }
-    return phases_;
+}
+
+// ---- new things
+
+
+namespace {
+const char *const kScriptRecords = "bin/event/script_id_record_release.bin";
+
+fb::GrowShape trigger_shape() {  // (a trigger copy: its where, conditions and actions its own; strings shared until set)
+    fb::GrowShape where, cond, act, strs, sh;
+    strs.list = true, strs.strings = true;
+    where.strs = {2, 3, 4};
+    cond.list = true, cond.strs = {2, 3, 4, 5, 6}, cond.deep[1] = strs;  // (field 1: a comparison, or a list of names)
+    act.list = true, act.deep[1] = strs, act.deep[2] = strs;  // (a trigger's arguments are field 1, a phase's field 2)
+    sh.deep[0] = where, sh.deep[1] = cond, sh.deep[2] = act;
+    return sh;
+}
+
+fb::GrowShape phase_shape() {  // (a phase copy: field 0 its number, then the same conditions and actions as a trigger's)
+    fb::GrowShape sh = trigger_shape();
+    sh.deep.erase(0);
+    return sh;
+}
+}  // namespace
+
+int EventData::add_trigger(const EvTrigger &t, std::string &err) {
+    auto it = trig_bytes_.find(t.path);
+    if (it == trig_bytes_.end()) { err = "its file isn't read"; return -1; }
+    // which entry of its file it is: the n-th trigger read from it
+    uint32_t n = 0;
+    bool found = false;
+    for (const EvTrigger &x : triggers_) {
+        if (x.path != t.path) continue;
+        if (&x == &t) { found = true; break; }
+        n++;
+    }
+    if (!found) { err = "not one of the triggers"; return -1; }
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(it->second, 0, {n}, trigger_shape(), out, made, err)) return -1;
+    it->second = std::move(out);
+    dirty_.insert(t.path);
+    std::string path = t.path;
+    triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == path; }), triggers_.end());
+    parse_triggers(path);
+    return (int)triggers_.size() - 1;
+}
+
+int EventData::add_phase(Game &g, int like, std::string &err) {
+    std::vector<EvPhase> &ps = phases(g);
+    if (like < 0 || like >= (int)ps.size()) { err = "no such phase"; return -1; }
+    if (!ps[(size_t)like].at_phase) { err = "phase 0 can't be copied (its number isn't stored): copy another"; return -1; }
+    int num = ps[(size_t)like].phase;
+    Bytes &b = trig_bytes_[phase_path()];
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 0, {(uint32_t)like}, phase_shape(), out, made, err)) return -1;
+    b = std::move(out);
+    dirty_.insert(phase_path());
+    parse_phases();
+    int k = (int)phases_.size() - 1;
+    int next = num + 1;  // (just after it: a free number, so the game takes it next)
+    for (bool clash = true; clash;) {
+        clash = false;
+        for (const EvPhase &p : phases_) if (p.phase == next && &p != &phases_.back()) clash = true, next++;
+    }
+    set_phase_number(phases_[(size_t)k], next);
+    return k;
+}
+
+bool EventData::new_script(Game &g, const std::string &from, const std::string &name, std::string &err) {
+    std::string nm = lower(name);
+    if (nm.empty() || nm.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) { err = "a name of letters, digits and _"; return false; }
+    for (const EvScript &s : scripts_) if (s.name == nm) { err = nm + " is taken"; return false; }
+    EvScriptEdit *src = script_edit(g, from);
+    if (!src) { err = "no script " + from; return false; }
+    std::string cls_from = script_class(from), cls = script_class(nm), path = "bin/haxe/release/event/" + nm + ".blua";
+    // the game's list of scripts: a record like from's {class, package, script, messages}
+    Bytes &rec = trig_bytes_[kScriptRecords];
+    if (rec.empty() && !read_path(g, kScriptRecords, rec)) { err = "no " + std::string(kScriptRecords); return false; }
+    fb::Table r = fb::Table::root(fb::Buf{rec.data(), rec.size()});
+    fb::Vec v = r.vec(0);
+    int at = -1;
+    for (uint32_t i = 0; v && i < v.count && at < 0; i++) if (lower(std::string(v.table(i).string(0))) == lower(cls_from)) at = (int)i;
+    if (at < 0) { err = cls_from + " isn't in the game's list of scripts"; return false; }
+    fb::GrowShape sh;
+    sh.strs = {0, 1, 2, 3};
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(rec, 0, {(uint32_t)at}, sh, out, made, err)) return false;
+    fb::Table c = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0).table(v.count);
+    size_t s0 = c.pos + c.field_off(0), s2 = c.pos + c.field_off(2);
+    if (!c.field_off(0) || !c.field_off(2) || !fb::set_string(out, s0, cls) || !fb::set_string(out, s2, path)) { err = "its record can't be written"; return false; }
+    rec = std::move(out);
+    dirty_.insert(kScriptRecords);
+    // the script: from's code with its class named for the new one
+    EvScriptEdit e = *src;
+    std::vector<LuaProto *> st{&e.code};
+    int renamed = 0;
+    while (!st.empty()) {
+        LuaProto *q = st.back();
+        st.pop_back();
+        for (LuaConst &k : q->k) {  // (the class, and its full Haxe name "main.Ev_main_012610")
+            if (k.kind != LuaConst::Str) continue;
+            if (k.s == cls_from) k.s = cls, renamed++;
+            else if (k.s.size() > cls_from.size() && k.s.compare(k.s.size() - cls_from.size() - 1, std::string::npos, "." + cls_from) == 0)
+                k.s = k.s.substr(0, k.s.size() - cls_from.size()) + cls, renamed++;
+        }
+        for (LuaProto &p : q->protos) st.push_back(&p);
+    }
+    if (!renamed) { err = "its class name wasn't found in its code"; return false; }
+    e.name = nm, e.path = path, e.dirty = true;
+    e.listing = lua_listing(e.code);
+    e.methods.clear();
+    for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == lower(cls)) e.methods.push_back(m);
+    edits_[nm] = std::move(e);
+    g.add_file(path);
+    EvScript s;
+    s.name = nm, s.path = path;
+    if (nm.rfind("ev_main_", 0) == 0) s.group = "Story", s.phase = std::atoi(nm.c_str() + 8);
+    else if (nm.rfind("ev_sub", 0) == 0) s.group = "Requests";
+    else s.group = "Other";
+    scripts_.push_back(s);
+    names_.emplace(fnv1a64(cls), cls);
+    text_.erase(nm);
+    return true;
+}
+
+void EventData::restore_file(const std::string &file, const Bytes &b) {
+    trig_bytes_[file] = b;
+    dirty_.insert(file);
+    if (file == phase_path()) parse_phases();
+    else if (file.rfind("bin/event/event_progress/trigger/", 0) == 0) {
+        triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == file; }), triggers_.end());
+        parse_triggers(file);
+    }
 }
 
 int EventData::phase_index(Game &g, const std::string &script) {
@@ -261,6 +410,18 @@ bool EventData::load(Game &g, std::string &err) {
         } else if (p.rfind(tp, 0) == 0 && p.size() > 4 && p.compare(p.size() - 4, 4, ".bin") == 0) {
             Bytes &b = trig_bytes_[p];
             if (!g.read(f, b, err)) continue;
+            parse_triggers(p);
+        }
+    }
+    after_load(g, err);
+    return true;
+}
+
+void EventData::parse_triggers(const std::string &p) {
+    const std::string tp = "bin/event/event_progress/trigger/";
+    {
+        {
+            const Bytes &b = trig_bytes_[p];
             fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
             fb::Vec v = r.vec(0);
             std::string file = p.substr(tp.size(), p.size() - tp.size() - 4);
@@ -289,6 +450,9 @@ bool EventData::load(Game &g, std::string &err) {
             }
         }
     }
+}
+
+void EventData::after_load(Game &g, std::string &err) {
     // hashed names: every string the triggers and the scripts' constants hold (flags, works, NPCs, zones...)
     auto add = [&](const std::string &n) { if (!n.empty()) names_.emplace(fnv1a64(n), n); };
     for (const EvTrigger &t : triggers_) {
@@ -329,12 +493,6 @@ bool EventData::load(Game &g, std::string &err) {
         if (a.phase != b.phase) return a.phase < b.phase;
         return a.name < b.name;
     });
-    return true;
-}
-
-static std::string lower(std::string s) {
-    for (char &c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
 }
 
 std::vector<const EvTrigger *> EventData::triggers_of(const std::string &script) const {
@@ -386,34 +544,7 @@ EvZone *EventData::zone_mut(Game &g, const std::string &area, const std::string 
 
 bool EventData::set_string(const std::string &file, size_t slot, std::string &s, const std::string &v) {
     auto it = trig_bytes_.find(file);
-    if (it == trig_bytes_.end() || !slot || slot + 4 > it->second.size()) return false;
-    Bytes &b = it->second;
-    {   // (no longer than the string there: written in its place - the file otherwise unchanged, as the game reads it)
-        uint32_t o, old;
-        std::memcpy(&o, b.data() + slot, 4);
-        size_t sp = slot + o;
-        if (o && sp + 4 <= b.size()) {
-            std::memcpy(&old, b.data() + sp, 4);
-            if (v.size() <= old && sp + 4 + old < b.size()) {
-                uint32_t len = (uint32_t)v.size();
-                std::memcpy(b.data() + sp, &len, 4);
-                std::memcpy(b.data() + sp + 4, v.data(), len);
-                std::memset(b.data() + sp + 4 + len, 0, old - len + 1);
-                s = v;
-                dirty_.insert(file);
-                names_.emplace(fnv1a64(v), v);
-                return true;
-            }
-        }
-    }
-    while (b.size() % 4) b.push_back(0);  // (longer: the new string at the end, a forward offset from anywhere before it)
-    size_t at = b.size();
-    uint32_t len = (uint32_t)v.size(), rel = (uint32_t)(at - slot);
-    b.resize(at + 4 + len + 1, 0);
-    std::memcpy(b.data() + at, &len, 4);
-    std::memcpy(b.data() + at + 4, v.data(), len);
-    while (b.size() % 4) b.push_back(0);
-    std::memcpy(b.data() + slot, &rel, 4);
+    if (it == trig_bytes_.end() || !fb::set_string(it->second, slot, v)) return false;
     s = v;
     dirty_.insert(file);
     names_.emplace(fnv1a64(v), v);
@@ -476,7 +607,7 @@ bool EventData::save(Game &g, std::string &err) {
     for (auto &[k, e] : edits_) {  // (the edited scripts: their bytecode written again)
         if (!e.dirty) continue;
         int fi = g.find(fnv1a64(e.path));
-        if (fi < 0) { err = "no " + e.path; return false; }
+        if (fi < 0) fi = g.add_file(e.path);  // (a new script)
         g.names().add(e.path), g.refresh_names();
         if (!g.write_mod(g.files()[fi], lua_write(e.code), err)) return false;
         e.dirty = false;

@@ -34,7 +34,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded. Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: Play here into another level (through its doors), Z-A's events, compressed custom textures (BC7), new bones and
+Planned next: Z-A's events, Play here into another Z-A level, compressed custom textures (BC7), new bones and
 animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (event scripts).
 
 ### The window
@@ -65,10 +65,13 @@ mod writes what changed; pick the mod on the recomp's start screen to play it.
 **Play** (toolbar, or Level > Play) saves everything into the mod and starts the game: the recomp in File > Settings'
 "recomp folder", with the open mod for that run only (its start screen's choice stays as it was). The mod has to be in
 that recomp's `mods/` folder (point File > Settings' mods folder there). **Play here** (right-click a spot in the level,
-or Level > Play here for where the camera looks) also puts the player at that spot once the level has loaded. The game
-starts from your save, so the save has to be in that level: Lumiose's streets for a spot outdoors, the room itself for
-a spot in an interior, the area in Arceus. It needs a recomp from 2026-10-24 on (LegendsZA 8f1cada, LegendsA 4e37ead:
-`LARECOMP_WARP` / `LARECOMP_MOD`); an older one starts with the mod but leaves the player where the save was.
+or Level > Play here for where the camera looks) also puts the player at that spot once the level has loaded.
+**Arceus: any area** - wherever your save is, the game first changes to the open area (its own map change, as the
+triggers' map_change does it: an interior, Jubilife, the Fieldlands...), then puts you at the spot. Checked: a save in
+Jubilife played into the Obsidian Fieldlands, the Crimson Mirelands and Galaxy HQ. Z-A: the save has to be in that level.
+**Your save is never touched**: each Play runs on a fresh copy of it (in the editor's settings folder,
+play-save-pla / play-save-za), so nothing done in a test is kept. With no save at all the game starts a new one.
+Needs a recomp from 2026-10-24 on (LegendsZA 8f1cada; LegendsA 41cfb00 for other areas: `LARECOMP_WARP_AREA`).
 
 ### Events (Arceus)
 The **Events** panel lists the game's events: **Story** in order (numbered by the story phase each belongs to - the
@@ -112,8 +115,26 @@ words of the game's own strings (pos_enter, npc_talk, flag_set, quest_progress_s
 sound_event_post...), shown as tooltips; the rest are labelled from what they do. The conditions' comparisons are
 equal, not_equal, greater_than_equal, less_than_equal and between.
 
+**New events.** Everything is made from a copy, then changed:
+- **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
+  metre over at each of its story stages; move it with the gizmo.
+- **A trigger**: *Edit this trigger* > **Duplicate this trigger**, then change what starts it (talk to your NPC, a
+  zone), when (the story phase) and what it does.
+- **A script**: **New event from this one** (beside Play): a copy under a new name, registered with the game's list of
+  scripts (script_id_record_release.bin); change its values in Edit values. A trigger runs it by its class name
+  (Ev_mod_0001).
+- **A line**: in Edit values, **new** beside a message label makes a line of its own (a copy of that one, in the same
+  file), then **text** changes what's said.
+- **A story phase**: **Duplicate this phase**, numbered just after the original.
+The game's files are grown, not rewritten: their own entries stay byte for byte as they were, and the copies are
+added in front (fb/grow). Checked in the game: a copied Ress beside the gate, a talk trigger for him at the save's
+phase, running a new script (a copy of Ev_main_012610) whose first line was a brand new one: "Psst! I'm the new guard.
+Legends Studio put me here, and this whole event too."
+
 Known limits: values the scripts compute (not written as constants) aren't fields; the speaker / player placeholders in
-lines stay as the game's codes; phases can be renumbered and changed but not added or removed.
+lines stay as the game's codes; things can be added (copies) but not removed yet - a copy you don't want, edit it out
+(another name, an impossible condition) or remove the mod's file; a line typed from scratch shows no speaker name
+unless its text keeps the [VAR BD06 0000] tag of the line it was made from.
 
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in

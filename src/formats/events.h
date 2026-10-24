@@ -140,7 +140,22 @@ public:
     std::vector<std::string> users(const std::string &name) const;  // (the events whose scripts name it: an NPC, a zone...)
     std::string next_of(const std::string &script) const;         // (what follows it: an event run after it, else the story's next)  // (a message label's English text: msg_ev000040_talk_01; "" unknown)
 
+    // ---- new things: copies grown into the game's files (fb::grow: theirs kept as they were), then edited
+    // a trigger like t, in t's file: the copy's index in triggers() (-1: not added). Pointers into triggers() go stale
+    int add_trigger(const EvTrigger &t, std::string &err);
+    int add_phase(Game &g, int like, std::string &err);  // (a phase like phases()[like], numbered just after it)
+    // a new event script: a copy of from's under name ("ev_mod_0001": its class Ev_mod_0001), registered with the
+    // game's script list (bin/event/script_id_record_release.bin) - then edited like any
+    bool new_script(Game &g, const std::string &from, const std::string &name, std::string &err);
+    // a whole event file's bytes put back (undoing an addition): its triggers / phases read again
+    void restore_file(const std::string &file, const Bytes &b);
+    void note_line(const std::string &label, const std::string &file, size_t line) { lines_[fnv1a64(label)] = {file, line}; }  // (a line added)
+    const Bytes *file_bytes(const std::string &file) const { auto it = trig_bytes_.find(file); return it == trig_bytes_.end() ? nullptr : &it->second; }
+
 private:
+    void parse_triggers(const std::string &file);
+    void parse_phases();
+    void after_load(Game &g, std::string &err);
     bool loaded_ = false;
     std::vector<EvScript> scripts_;
     std::vector<EvTrigger> triggers_;
