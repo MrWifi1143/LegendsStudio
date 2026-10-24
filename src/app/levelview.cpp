@@ -15,6 +15,7 @@
 #include "ImGuizmo.h"
 #include "gl.h"
 #include "undo.h"
+#include "../formats/navmesh.h"
 #include "../formats/npc.h"
 #include "../formats/skeleton.h"
 
@@ -153,6 +154,8 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
         layer_chapter_.push_back(c);
     }
     hidden_.assign(lv->objects.size(), 0);
+    nav_files_.clear(), nav_file_ = 0, nav_mesh_ = 0, nav_loaded_ = -1, nav_tris_ = nav_lines_ = 0;  // (another level's)
+    if (nav_on_) nav_files_ = navmesh_files(g, lv->scene_path);
     undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
     sel_ = -1;
@@ -215,6 +218,61 @@ static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err)
     }
     if (nv) std::memcpy(m.lo, lo, 12), std::memcpy(m.hi, hi, 12);
     return true;
+}
+
+// the chosen navmesh to the GPU: its faces as triangle fans (9 floats a vertex: position lifted a little off the
+// ground, normal, colour by height), its edges as lines (outer edges dark red, the others faint)
+void LevelView::load_navmesh(Game &g) {
+    nav_loaded_ = nav_file_, nav_loaded_mesh_ = nav_mesh_;
+    nav_tris_ = nav_lines_ = 0;
+    if (nav_file_ < 0 || nav_file_ >= (int)nav_files_.size()) return;
+    Bytes d;
+    std::string err;
+    std::vector<NavMesh> ms;
+    int fi = g.find(fnv1a64(nav_files_[nav_file_]));
+    if (fi < 0 || !g.read(g.files()[fi], d, err) || !parse_navmeshes(d, ms, err)) { nav_status_ = err; nav_meshes_ = 0; return; }
+    nav_meshes_ = (int)ms.size();
+    if (nav_mesh_ >= nav_meshes_) nav_mesh_ = nav_loaded_mesh_ = 0;
+    std::vector<float> tv, lv;
+    size_t faces = 0;
+    for (int mi = 0; mi < nav_meshes_; mi++) {
+        if (nav_mesh_ >= 0 && mi != nav_mesh_) continue;  // (-1: all of them)
+        const NavMesh &m = ms[mi];
+        float span = std::max(m.hi[1] - m.lo[1], 1.0f);
+        auto put = [&](std::vector<float> &v, uint32_t i, const float c[3]) {
+            v.insert(v.end(), {m.pos[i * 3], m.pos[i * 3 + 1] + 0.06f, m.pos[i * 3 + 2], 0, 1, 0, c[0], c[1], c[2]});
+        };
+        for (size_t f = 0; f < m.faces(); f++) {
+            uint32_t a = m.first[f], n = m.first[f + 1] - a;
+            float y = 0;
+            for (uint32_t k = 0; k < n; k++) y += m.pos[m.poly[a + k] * 3 + 1];
+            float t = std::clamp((y / n - m.lo[1]) / span, 0.0f, 1.0f);  // (low: green, high: blue)
+            const float c[3] = {0.15f + 0.2f * t, 0.85f - 0.35f * t, 0.35f + 0.6f * t};
+            for (uint32_t k = 1; k + 1 < n; k++) put(tv, m.poly[a], c), put(tv, m.poly[a + k], c), put(tv, m.poly[a + k + 1], c);
+            for (uint32_t k = 0; k < n; k++) {
+                static const float edge_out[3] = {0.55f, 0.05f, 0.05f}, edge_in[3] = {0.1f, 0.25f, 0.15f};
+                const float *ec = m.outer[a + k] ? edge_out : edge_in;
+                put(lv, m.poly[a + k], ec), put(lv, m.poly[a + (k + 1) % n], ec);
+            }
+            faces++;
+        }
+    }
+    auto upload = [](unsigned &vao, unsigned &vbo, const std::vector<float> &v) {
+        if (!vao) ls_glGenVertexArrays(1, &vao), ls_glGenBuffers(1, &vbo);
+        ls_glBindVertexArray(vao);
+        ls_glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        ls_glBufferData(GL_ARRAY_BUFFER, (long)(v.size() * 4), v.data(), GL_STATIC_DRAW);
+        const int loc[3] = {0, 1, 3};
+        for (int a = 0; a < 3; a++) {
+            ls_glEnableVertexAttribArray(loc[a]);
+            ls_glVertexAttribPointer(loc[a], 3, GL_FLOAT, GL_FALSE, 36, (void *)(intptr_t)(a * 12));
+        }
+        ls_glBindVertexArray(0);
+    };
+    upload(nav_vao_, nav_vbo_, tv);
+    upload(nav_lvao_, nav_lvbo_, lv);
+    nav_tris_ = (int)(tv.size() / 9), nav_lines_ = (int)(lv.size() / 9);
+    nav_status_ = std::to_string(faces) + " faces";
 }
 
 void LevelView::upload_some(Game &g, int budget) {
@@ -370,6 +428,24 @@ void LevelView::render(int w, int h) {
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
         }
     }
+    if (nav_on_ && nav_tris_) {  // (over the scene: translucent, its edges on top)
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-2, -2);
+        shader_.use(vp, nullptr);
+        shader_.set_vertex_colors_alpha(0.42f);
+        ls_glBindVertexArray(nav_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, nav_tris_);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        shader_.set_vertex_colors_alpha(0.9f);
+        ls_glBindVertexArray(nav_lvao_);
+        glDrawArrays(GL_LINES, 0, nav_lines_);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
     ls_glBindVertexArray(0);
     ls_glUseProgram(0);
     glDisable(GL_DEPTH_TEST);
@@ -514,6 +590,36 @@ bool LevelView::window(Game &g) {
     ImGui::SameLine();
     ImGui::Checkbox("Haze", &fog_);
     ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Navmesh", &nav_on_) && nav_on_ && nav_files_.empty()) nav_files_ = navmesh_files(g, level_->scene_path);
+    ImGui::SetItemTooltip("Where characters and Pokemon can walk (the game's navigation mesh): green low, blue high, "
+                          "dark red edges where the walkable ground ends");
+    if (nav_on_) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220);
+        const char *cur = nav_file_ < (int)nav_files_.size() ? nav_files_[nav_file_].c_str() : "(none)";
+        const char *base = std::strrchr(cur, '/');
+        if (ImGui::BeginCombo("##navfile", base ? base + 1 : cur)) {
+            for (int i = 0; i < (int)nav_files_.size(); i++)
+                if (ImGui::Selectable(nav_files_[i].c_str(), i == nav_file_)) nav_file_ = i, nav_mesh_ = 0;
+            ImGui::EndCombo();
+        }
+        if (nav_meshes_ > 1) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(110);
+            std::string lbl = nav_mesh_ < 0 ? "all meshes" : "mesh " + std::to_string(nav_mesh_ + 1) + " / " + std::to_string(nav_meshes_);
+            if (ImGui::BeginCombo("##navmesh", lbl.c_str())) {
+                if (ImGui::Selectable("all meshes", nav_mesh_ < 0)) nav_mesh_ = -1;
+                for (int i = 0; i < nav_meshes_; i++)
+                    if (ImGui::Selectable(("mesh " + std::to_string(i + 1)).c_str(), i == nav_mesh_)) nav_mesh_ = i;
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Arceus keeps two: one for people (the first), one for larger agents");
+        }
+        if (nav_loaded_ != nav_file_ || nav_loaded_mesh_ != nav_mesh_) load_navmesh(g);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", nav_status_.c_str());
+    }
     ImGui::SameLine();
     if (ImGui::Button("Frame (F)")) frame_selection();
     ImGui::SameLine();

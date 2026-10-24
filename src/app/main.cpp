@@ -1312,6 +1312,8 @@ int main(int argc, char **argv) {
         do_undo();
         logf("undo test: undone again %s; can redo %d, can undo %d", same(p0, lv->placement(o)) ? "ok" : "WRONG", undo_stack().can_redo(), undo_stack().can_undo());
     }
+    for (int i = 1; i < argc; i++)  // --navmesh: the navmesh overlay on
+        if (!std::strcmp(argv[i], "--navmesh") && g.game && g.lv.is_open()) g.lv.show_navmesh(*g.game, true);
     for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on
         if (!std::strcmp(argv[i], "--story")) g.lv.set_story(true, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]) != 0, (float)std::atof(argv[i + 3]));
     for (int i = 1; i + 1 < argc; i++)  // --focus <panel>: that panel to the front

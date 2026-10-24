@@ -75,6 +75,7 @@ public:
     void set_material(const DrawMaterial &m, bool textured, const float tint[4] = nullptr);
     void set_view(const float eye[3], float fog);  // (lighting: where the camera is, how thick the distance haze)
     void sky();                                    // a sky gradient over the whole target (before the scene)
+    void set_vertex_colors_alpha(float alpha);     // unlit vertex colours at this opacity (overlays: navmeshes)
     unsigned program() const { return prog_; }
     std::string log;
 

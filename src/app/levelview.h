@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../formats/level.h"
+#include "../formats/navmesh.h"
 #include "../formats/model.h"
 #include "texcache.h"
 #include "../formats/npc.h"
@@ -24,6 +25,7 @@ public:
         return false;
     }
     Level *level() { return level_.get(); }
+    void show_navmesh(Game &g, bool on) { nav_on_ = on; if (on && level_ && nav_files_.empty()) nav_files_ = navmesh_files(g, level_->scene_path); }
     int selected() const { return sel_; }
     void select(int obj);
     void frame_selection();
@@ -92,6 +94,15 @@ private:
     bool helpers_ = false;  // also draw shadow / occluder / dither meshes
     bool fog_ = true;       // distance haze
     bool see_in_ = true;    // back faces culled: walls facing away vanish, rooms are seen into
+    // the navmesh overlay (formats/navmesh.h): where characters can walk, translucent over the level; its outer
+    // edges (no walkable face beyond) drawn darker
+    bool nav_on_ = false;
+    std::vector<std::string> nav_files_;  // (this level's first)
+    int nav_file_ = 0, nav_mesh_ = 0, nav_meshes_ = 0, nav_loaded_ = -1, nav_loaded_mesh_ = -1;
+    unsigned nav_vao_ = 0, nav_vbo_ = 0, nav_lvao_ = 0, nav_lvbo_ = 0;
+    int nav_tris_ = 0, nav_lines_ = 0;
+    std::string nav_status_;
+    void load_navmesh(Game &g);
     char filter_[128] = "";
 };
 

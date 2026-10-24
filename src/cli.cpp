@@ -28,6 +28,7 @@
 #include "formats/importer.h"
 #include "formats/message.h"
 #include "formats/meshio.h"
+#include "formats/navmesh.h"
 #include "formats/npc.h"
 #include "formats/texture.h"
 #include "formats/model.h"
@@ -192,6 +193,23 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "navmesh" && argc - a > 2) {  // navmesh <file.trnm | "all">: its navmeshes (all: every .trnm of the game)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::vector<std::string> files;
+        if (std::string(argv[a + 2]) == "all") files = navmesh_files(g, "");
+        else files.push_back(argv[a + 2]);
+        int bad = 0;
+        for (const std::string &p : files) {
+            Bytes d;
+            std::vector<NavMesh> ms;
+            int fi = g.find(fnv1a64(p));
+            if (fi < 0 || !g.read(g.files()[fi], d, err) || !parse_navmeshes(d, ms, err)) { std::printf("%s: %s\n", p.c_str(), err.c_str()); bad++; continue; }
+            std::printf("%s:", p.c_str());
+            for (const NavMesh &m : ms) std::printf(" [%zu faces, %zu verts, %.0f..%.0f x %.0f..%.0f z]", m.faces(), m.pos.size() / 3, m.lo[0], m.hi[0], m.lo[2], m.hi[2]);
+            std::printf("\n");
+        }
+        std::printf("%zu files, %d unreadable\n", files.size(), bad);
     } else if (cmd == "groundcheck" && argc - a > 2) {  // groundcheck <Arceus area>: placed things' heights vs the terrain under them
         g.names().load_list(names_default_pla());
         g.refresh_names();

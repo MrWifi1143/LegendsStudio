@@ -292,6 +292,7 @@ void main() {
     if (u_mode == 0) { o = vec4(u_color.rgb * (0.35 + 0.65 * d) + u_color.a, 1.0); return; }
     if (u_mode == 2) { o = vec4(v_c * (0.35 + 0.65 * d), 1.0); return; }
     if (u_mode == 3) { o = vec4(v_c, 1.0); return; }
+    if (u_mode == 7) { o = vec4(v_c * (0.55 + 0.45 * d), u_color.a); return; }  // (an overlay, lit a little)
     if (u_mode == 6) {  // the sky: v_uv.y up the target
         vec3 c = mix(lin(HAZE), lin(vec3(0.33, 0.47, 0.72)), clamp((1.0 - v_uv.y) * 1.6 - 0.75, 0.0, 1.0));
         o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
@@ -437,6 +438,11 @@ void MatShader::set_flat(const float c[3], float lift) {
 }
 
 void MatShader::set_vertex_colors(bool lit) { ls_glUniform1i(u_mode, lit ? 2 : 3); }
+
+void MatShader::set_vertex_colors_alpha(float alpha) {
+    ls_glUniform1i(u_mode, 7);
+    ls_glUniform4f(u_color, 0, 0, 0, alpha);
+}
 
 void MatShader::set_material(const DrawMaterial &m, bool textured, const float tint[4]) {
     if (m.terrain && textured) {
