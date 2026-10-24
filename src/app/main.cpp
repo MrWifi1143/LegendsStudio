@@ -1027,11 +1027,24 @@ void play_game(const float *at) {
         if (anything_unsaved()) save_all();
     }
     std::string err;
-    if (!play_recomp(root, mod, at, err)) { logf("Not started: %s", err.c_str()); return; }
+    PlayOpts o;
+    o.mod = mod, o.at = at;
+    // Arceus: the open area, gone to first (the game's own map change), so the save can be anywhere
+    if (!za && at && g.lv.is_open() && g.lv.level()->scene_path.rfind("ha_area", 0) == 0) o.area = g.lv.level()->scene_path;
+    // a copy of the save, made again each time: what's done in the game isn't kept, and the player's own save is safe
+    std::string copy = Settings::dir() + (za ? "/play-save-za" : "/play-save-pla");
+    bool have_save = play_save_copy(root, copy, err);
+    if (have_save) o.save_dir = copy;
+    else logf("No save to start from (%s): the game starts a new one, its prologue first. Play once yourself past it and save.", err.c_str()), o.save_dir = copy;
+    err.clear();
+    if (!play_recomp(root, o, err)) { logf("Not started: %s", err.c_str()); return; }
     std::string with = mod.empty() ? "no mod" : "the mod " + mod;
-    if (at) logf("Starting the game with %s. Once the level has loaded you'll be put at %.1f %.1f %.1f (your save has to be in this level: "
-                 "the game starts where you last saved)", with.c_str(), at[0], at[1], at[2]);
-    else logf("Starting the game with %s", with.c_str());
+    if (at && !o.area.empty())
+        logf("Starting the game with %s, on a copy of your save (nothing is kept). Once it has loaded it goes to %s, at %.1f %.1f %.1f",
+             with.c_str(), o.area.c_str(), at[0], at[1], at[2]);
+    else if (at) logf("Starting the game with %s, on a copy of your save. Once the level has loaded you'll be put at %.1f %.1f %.1f (Z-A: "
+                      "your save has to be in this level)", with.c_str(), at[0], at[1], at[2]);
+    else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 
 bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty(); }

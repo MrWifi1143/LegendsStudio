@@ -39,7 +39,20 @@ bool recomp_running(const std::string &root) {
     return false;
 }
 
-bool play_recomp(const std::string &root, const std::string &mod, const float *at, std::string &err) {
+bool play_save_copy(const std::string &root, const std::string &dir, std::string &err) {
+    std::error_code ec;
+    fs::path from = fs::path(root) / "save";
+    if (!fs::exists(from, ec) || fs::is_empty(from, ec)) { err = "no save in " + from.string(); return false; }
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    fs::copy(from, dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) { err = "could not copy the save: " + ec.message(); return false; }
+    return true;
+}
+
+bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err) {
+    const std::string &mod = o.mod;
+    const float *at = o.at;
     std::string exe = recomp_exe(root);
     if (exe.empty()) { err = "no recomp (build/lasrecomp or the .exe) in " + root + ": set it in File > Settings"; return false; }
     if (recomp_running(root)) { err = "the game is already running: close it first (Play starts it with the mod)"; return false; }
@@ -59,6 +72,10 @@ bool play_recomp(const std::string &root, const std::string &mod, const float *a
     char warp[96] = "";
     if (at) std::snprintf(warp, sizeof warp, "%.3f %.3f %.3f", at[0], at[1], at[2]), SDL_SetEnvironmentVariable(env, "LARECOMP_WARP", warp, true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_WARP");
+    if (at && !o.area.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_WARP_AREA", o.area.c_str(), true);  // (Arceus: the map change first)
+    else SDL_UnsetEnvironmentVariable(env, "LARECOMP_WARP_AREA");
+    if (!o.save_dir.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_SAVE_DIR", o.save_dir.c_str(), true);
+    else SDL_UnsetEnvironmentVariable(env, "LARECOMP_SAVE_DIR");
     SDL_PropertiesID pr = SDL_CreateProperties();
     SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)(sh ? sh_args : exe_args));
     SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
