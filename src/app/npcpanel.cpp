@@ -1,5 +1,8 @@
 #include "npcpanel.h"
 
+#include "../formats/events.h"
+#include "eventpanel.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -494,6 +497,27 @@ void npc_window(Game &g, LevelView &lv) {
         talk_rules(g, *ni, lang);
     } else {
         ImGui::TextDisabled("stands here: %s", o.note.c_str());
+        // the events it is in: played here, step by step, until the next one
+        std::string err;
+        EventData &ed = event_data();
+        ed.load(g, err);
+        std::vector<std::string> evs = ed.users(o.name);
+        ImGui::SeparatorText(("Events (" + std::to_string(evs.size()) + ")").c_str());
+        if (evs.empty()) ImGui::TextDisabled("(no event script names it)");
+        for (size_t k = 0; k < evs.size() && k < 40; k++) {
+            ImGui::PushID((int)k);
+            if (ImGui::SmallButton("Play")) {
+                std::string e2;
+                if (!lv.play_event(g, evs[k], e2)) ImGui::SetTooltip("%s", e2.c_str());
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Script")) { events_select(evs[k]); ImGui::SetWindowFocus("Events"); }
+            ImGui::SameLine();
+            std::string area = ed.area_of(evs[k]);
+            ImGui::Text("%s", evs[k].c_str());
+            if (!area.empty() && lv.level() && area != lv.level()->scene_path) ImGui::SameLine(), ImGui::TextDisabled("(in %s)", area.c_str());
+            ImGui::PopID();
+        }
         std::vector<TalkLine> talk = npc_data().talk_arceus(o.name);
         ImGui::SeparatorText("Says");
         if (talk.empty()) ImGui::TextDisabled("(no talk table names it)");

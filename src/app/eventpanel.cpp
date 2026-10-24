@@ -149,6 +149,12 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             else if (have) lv.focus_on(p, 25);
         }
     }
+    if (ImGui::Button(lv.playing() ? "Play it again" : "Play in the level")) {
+        if (!area.empty() && level != area) ask.open_area = area;
+        ask.play = name;
+    }
+    ImGui::SetItemTooltip("Runs the event's script in the level view: characters placed, walking and talking, the event camera.\n"
+                          "Commands the editor can't show are listed in its bar. Nothing is saved.");
     // when it starts
     auto ts = ed.triggers_of(name);
     ImGui::SeparatorText("Starts");

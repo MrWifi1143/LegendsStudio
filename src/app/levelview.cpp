@@ -1,5 +1,7 @@
 #include "levelview.h"
 
+#include "evplay.h"
+
 #include <algorithm>
 #include "../formats/material.h"
 #include <cctype>
@@ -21,6 +23,8 @@
 #include "../formats/skeleton.h"
 
 namespace ls {
+
+LevelView::LevelView() = default;
 
 LevelView::~LevelView() {
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
@@ -207,6 +211,7 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     gpu_.assign(lv->models.size(), GpuModel{});
     nav_files_.clear(), nav_file_ = 0, nav_mesh_ = 0, nav_loaded_ = -1, nav_tris_ = nav_lines_ = 0;  // (another level's)
     ev_built_ = false, ev_sel_.clear();
+    play_.reset();  // (an event playing in the level before)
     if (nav_on_) nav_files_ = navmesh_files(g, lv->scene_path);
     undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
@@ -287,6 +292,22 @@ static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err,
 
 // the chosen navmesh to the GPU: its faces as triangle fans (9 floats a vertex: position lifted a little off the
 // ground, normal, colour by height), its edges as lines (outer edges dark red, the others faint)
+bool LevelView::hidden(int obj) const {
+    bool is;
+    if (play_ && play_->hidden(obj, is)) return is;
+    return obj >= 0 && obj < (int)hidden_.size() && hidden_[obj];
+}
+
+bool LevelView::play_event(Game &g, const std::string &script, std::string &err) {
+    play_ = std::make_unique<EvPlayer>(*this, g);
+    if (!play_->start(script, err)) { play_.reset(); return false; }
+    sel_ = -1;
+    return true;
+}
+
+bool LevelView::playing() const { return play_ != nullptr; }
+void LevelView::stop_event() { play_.reset(); }
+
 void LevelView::adopt() {
     has_npcs_ = false;
     for (const LevelObject &o : level_->objects) has_npcs_ |= o.type == "npc" || o.type == "pokemon";
@@ -1094,10 +1115,21 @@ bool LevelView::window(Game &g) {
     }
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int w = std::max(16, (int)avail.x), h = std::max(16, (int)avail.y);
+    if (play_) play_->update(ImGui::GetIO().DeltaTime);
     render(w, h);
     ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)tex_, ImVec2((float)w, (float)h), ImVec2(0, 1), ImVec2(1, 0));
     bool hovered = ImGui::IsItemHovered();
+    if (play_) {  // (the event playing: its bar, the line said, the fade - over the view)
+        ImVec2 keep = ImGui::GetCursorScreenPos();
+        play_->overlay(at.x, at.y, (float)w, (float)h);
+        ImGui::SetCursorScreenPos(keep);
+        if (!play_->want_next.empty()) {  // (its bar's Next: the following event, here when it's in this level)
+            std::string next = play_->want_next, err;
+            play_->want_next.clear();
+            if (!play_event(g, next, err)) status = "can't play " + next + ": " + err;
+        } else if (!play_->has_run()) play_.reset();
+    }
     if (ev_on_) {  // (the zones' and paths' names, near the camera)
         if (!ev_built_) build_events(g);
         float view[16], proj[16], vp[16];

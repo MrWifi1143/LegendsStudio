@@ -81,7 +81,9 @@ public:
     static const char *action_kind(uint64_t k);
     std::string name(uint64_t fnv) const;  // (a hashed name, from every string of the triggers and scripts; "#hex" unknown)
     std::string describe(const EvTrigger &t) const;  // ("When you enter pos_area00_050 (story 10000): runs Ev_main_010000; ...")
-    std::string line_text(Game &g, const std::string &label);  // (a message label's English text: msg_ev000040_talk_01; "" unknown)
+    std::string line_text(Game &g, const std::string &label);
+    std::vector<std::string> users(const std::string &name) const;  // (the events whose scripts name it: an NPC, a zone...)
+    std::string next_of(const std::string &script) const;         // (what follows it: an event run after it, else the story's next)  // (a message label's English text: msg_ev000040_talk_01; "" unknown)
 
 private:
     bool loaded_ = false;
@@ -92,6 +94,8 @@ private:
     std::map<std::string, std::vector<EvPath>> paths_;
     std::map<std::string, std::string> text_;
     std::map<uint64_t, std::string> names_;
+    std::map<std::string, std::vector<int>> users_;  // (a string -> the scripts holding it, those it's particular to)
+    std::map<std::string, std::vector<std::string>> users_names_;
     std::map<uint64_t, std::pair<std::string, size_t>> lines_;  // (label hash -> message file, line)
     bool lines_read_ = false;
 };

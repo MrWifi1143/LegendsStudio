@@ -19,8 +19,12 @@
 
 namespace ls {
 
+class EvPlayer;
+
 class LevelView {
+    friend class EvPlayer;  // (app/evplay: an event played in the view moves its characters and camera)
 public:
+    LevelView();
     ~LevelView();
     bool open(Game &g, const std::string &scene, std::string &err);  // (loads the level; models upload over the next frames)
     bool is_open() const { return level_ != nullptr; }
@@ -31,6 +35,9 @@ public:
     Level *level() { return level_.get(); }
     // Arceus's events over the level (formats/events): trigger zones as boxes, paths as lines; a zone can be selected
     void show_events(bool on) { ev_on_ = on, ev_built_ = false; }
+    bool play_event(Game &g, const std::string &script, std::string &err);  // (Arceus: the event played in the view)
+    bool playing() const;
+    void stop_event();
     bool events_on() const { return ev_on_; }
     const std::string &selected_zone() const { return ev_sel_; }
     void select_zone(const std::string &name) { ev_sel_ = name, ev_built_ = false; }
@@ -47,7 +54,7 @@ public:
     int find_object(const std::string &part) const;
     void note_change(const char *what);  // (before the selection's placement changes: for undo)
     void sync_models();
-    bool hidden(int obj) const { return obj >= 0 && obj < (int)hidden_.size() && hidden_[obj]; }  // (the story / distance filter)
+    bool hidden(int obj) const;  // (the story / distance filter; an event playing may show or hide it)
     bool has_npcs() const { return has_npcs_; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     void add_npcs(Game &g, Level &lv);
@@ -157,6 +164,7 @@ private:
     std::vector<EvLabel> ev_labels_;
     void build_events(Game &g);
     std::string pick_zone(float mx, float my, int w, int h);
+    std::unique_ptr<EvPlayer> play_;
     char filter_[128] = "";
 };
 

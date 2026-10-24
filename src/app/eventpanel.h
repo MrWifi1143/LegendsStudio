@@ -14,6 +14,7 @@ struct EventsAsk {             // (what the panel wants main to do this frame)
     std::string open_area;     // an area to open in the level editor
     bool look = false;         // then the camera on this point
     float at[3] = {0, 0, 0};
+    std::string play;          // an event to play in the level (its area opened first when it isn't)
 };
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask);

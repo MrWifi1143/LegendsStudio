@@ -8,7 +8,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.8, early)
+## Status (v0.9, early)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -30,10 +30,11 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Navmeshes** | the navigation meshes (Havok AI) of Lumiose, its interiors and battle areas, drawn over the level | each area's navmesh (two: people and larger agents) |
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
+| **Events** | (in the game's code: not yet) | the story in order (the prologue on Prelude Beach, then each chapter), the requests and the rest: where and when each event starts (its trigger zone, the story phase), what it leads to (the next events, warps into other areas, doors), and its **script**, decompiled from the game's Lua bytecode, with what everyone says beside each line. The level view's **Events** shows the trigger zones and the paths. **Play in the level**: the event's script runs for real in the editor (Lua 5.3), characters placed, walking and talking, the event camera, fades; then Next for the following event. An NPC's panel lists the events it's in, each with Play |
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded. Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: Play here into another level (through its doors), compressed custom textures (BC7), new bones and
+Planned next: editing the events' scripts and triggers, Play here into another level (through its doors), Z-A's events, compressed custom textures (BC7), new bones and
 animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (event scripts).
 
 ### The window
@@ -68,6 +69,23 @@ or Level > Play here for where the camera looks) also puts the player at that sp
 starts from your save, so the save has to be in that level: Lumiose's streets for a spot outdoors, the room itself for
 a spot in an interior, the area in Arceus. It needs a recomp from 2026-10-24 on (LegendsZA 8f1cada, LegendsA 4e37ead:
 `LARECOMP_WARP` / `LARECOMP_MOD`); an older one starts with the mod but leaves the player where the save was.
+
+### Events (Arceus)
+The **Events** panel lists the game's events: **Story** in order (numbered by the story phase each belongs to - the
+prologue starts with ev_main_000040, waking up on Prelude Beach, part of Jubilife Village's area ha_area00),
+**Requests**, the rest, or **This level's**. Pick one to see when it starts (described from its trigger: "When you
+enter pos_area00_001 (WPHA_STORY 200): runs Ev_main_000200"), what it leads to (events the game runs after it, warps
+into other areas with an Open button, doors, the story's next) and its script: the game's commands one per line
+(FieldObjectCommand.FObjMove, CameraCommand.EvCameraMove, MessageCommand.ChrMsg...) with the line said beside each
+message. The level view's **Events** switch draws the trigger zones (orange: the story's) with the event each starts,
+and the paths characters walk; click a zone for its events.
+
+**Play in the level** runs the event's script (its bytecode, in an embedded Lua 5.3) in the level view: the characters
+it names are the level's own or ones it creates (NPCs by their character, Pokemon by species), placed, walking, shown
+and hidden; the view follows the event camera; each line said shows in a box (Next, or Auto lines); fades darken the
+view. The bar pauses, stops (everything back as it was - nothing is saved), changes the speed, lists the commands the
+editor doesn't act on, and at the end offers the next event. Select an NPC: its panel lists the events it's in, each
+with Play.
 
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in
@@ -163,6 +181,7 @@ File > Settings:
   alone.
 
 ## Credits and references
+- Lua 5.3.6 (MIT, third_party/lua): runs the event scripts.
 
 File formats were worked out from public community documentation; no code from GPL projects was copied.
 References: pkNX (kwsch), gftool / Trinity Mod Loader (pkZukan), PokeDocs (pkZukan), Switch-Toolbox (KillzXGaming),

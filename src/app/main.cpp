@@ -146,7 +146,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.8.0-alpha";
+static const char *kVersion = "0.9.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1385,6 +1385,11 @@ int main(int argc, char **argv) {
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trscn") == 0) open_level(p);
             if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmdl") == 0) open_anim(p);
         }
+    for (int i = 1; i + 1 < argc; i++)  // --play-event <script>: played in the open level (tests)
+        if (!std::strcmp(argv[i], "--play-event") && g.lv.is_open()) {
+            std::string err;
+            if (!g.lv.play_event(*g.game, argv[i + 1], err)) logf("Can't play %s: %s", argv[i + 1], err.c_str());
+        }
     for (int i = 1; i + 1 < argc; i++) {  // --events: the level's event overlay; --event <script>: that event in the Events panel
         if (!std::strcmp(argv[i], "--events") && g.lv.is_open()) g.lv.show_events(true);
         if (!std::strcmp(argv[i], "--event")) events_select(argv[i + 1]);
@@ -1540,6 +1545,11 @@ int main(int argc, char **argv) {
                     ImGui::SetWindowFocus("Level");
                 }
                 if (g.lv.zone_clicked) g.lv.zone_clicked = false, ImGui::SetWindowFocus("Events");
+                if (!ea.play.empty() && g.lv.is_open()) {
+                    std::string err;
+                    if (g.lv.play_event(*g.game, ea.play, err)) logf("Playing %s in the level", ea.play.c_str()), ImGui::SetWindowFocus("Level");
+                    else logf("Can't play %s: %s", ea.play.c_str(), err.c_str());
+                }
             }
             if (!g.lv.want_model.empty()) open_anim(g.lv.want_model), g.lv.want_model.clear();
             if (g.lv.ask != LevelView::Ask::None) {  // (the level view's right-click menu)

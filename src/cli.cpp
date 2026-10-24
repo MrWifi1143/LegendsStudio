@@ -37,6 +37,7 @@
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
 #include "formats/events.h"
+#include "formats/evrun.h"
 #include "formats/luadec.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
@@ -455,6 +456,47 @@ int main(int argc, char **argv) {
             }
             for (const EvPath &p : ed.paths(g, argv[a + 2])) std::printf("path %s  %zu points from %.1f %.1f %.1f\n", p.name.c_str(), p.points.size(), p.points.empty() ? 0 : p.points[0][0], p.points.empty() ? 0 : p.points[0][1], p.points.empty() ? 0 : p.points[0][2]);
         }
+    } else if (cmd == "evplay" && argc - a > 2) {  // evplay <event script> [frames]: the event run (the editor's player, its commands printed)
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        EventData &ed = event_data();
+        ed.load(g, err);
+        struct Print : EvHost {
+            EventData *ed; Game *g; long *fr; std::map<std::string, int> notes;
+            void out(const std::string &s) { std::printf("[%5ld] %s\n", *fr, s.c_str()); }
+            static std::string v3(const float p[3]) { char b[64]; std::snprintf(b, sizeof b, "%.2f %.2f %.2f", p[0], p[1], p[2]); return b; }
+            void place(const std::string &o, const float p[3], float y, bool hy) override { out("place " + o + " at " + v3(p) + (hy ? " yaw " + std::to_string((int)y) : "")); }
+            void move(const std::string &o, const float p[3], bool run) override { out(std::string(run ? "run " : "walk ") + o + " to " + v3(p)); }
+            bool moving(const std::string &) override { return false; }
+            void turn(const std::string &o, float y) override { out("turn " + o + " " + std::to_string((int)y)); }
+            void look_at(const std::string &o, const std::string &t) override { out(o + " looks at " + t); }
+            void visible(const std::string &o, bool on) override { out((on ? "show " : "hide ") + o); }
+            void create(const std::string &o, bool pk, const std::string &m, const float p[3], float y) override { out(std::string("create ") + (pk ? "Pokemon " : "NPC ") + o + " (" + m + ") at " + v3(p) + " yaw " + std::to_string((int)y)); }
+            void remove(const std::string &o) override { out("remove " + o); }
+            void camera(int f, const float e[3], const float t[3]) override { out("camera over " + std::to_string(f) + " frames: eye " + v3(e) + " -> " + v3(t)); }
+            bool camera_moving() override { return false; }
+            void camera_end() override { out("camera end"); }
+            void say(const std::string &w, const std::string &l) override { out(w + " says " + l + ": " + ed->line_text(*g, l)); }
+            bool waiting_for_key() override { return false; }
+            void close_message() override {}
+            void fade(bool o, int f) override { out(std::string(o ? "fade out " : "fade in ") + std::to_string(f)); }
+            bool fading() override { return false; }
+            void note(const std::string &w) override { if (!notes[w]++ && std::getenv("LS_EV_TRACE")) out("(" + w + ")"); }
+        } pr;
+        long fr = 0;
+        pr.ed = &ed, pr.g = &g, pr.fr = &fr;
+        std::string path = "bin/haxe/release/event/" + std::string(argv[a + 2]) + ".blua";
+        int fi = g.find(fnv1a64(path));
+        Bytes b;
+        if (fi < 0 || !g.read(g.files()[fi], b, err)) { std::fprintf(stderr, "no script %s\n", path.c_str()); return 1; }
+        EventRun run;
+        if (!run.start(b, argv[a + 2], &pr, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        long maxf = argc - a > 3 ? std::atol(argv[a + 3]) : 100000;
+        while (fr < maxf && run.frame()) fr++;
+        std::printf("%s after %ld frames%s%s\n", run.done() ? "ended" : "stopped", fr, run.error().empty() ? "" : ": ", run.error().c_str());
+        std::printf("other commands (not shown):");
+        for (auto &[k, n] : pr.notes) std::printf(" %s x%d", k.c_str(), n);
+        std::printf("\n");
     } else if (cmd == "places") {  // places: the levels with their names and groups
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

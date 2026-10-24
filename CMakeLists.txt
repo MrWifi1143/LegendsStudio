@@ -8,16 +8,24 @@ endif()
 
 find_package(SDL3 REQUIRED CONFIG)
 
+# Lua 5.3.6 (MIT, third_party/lua): runs Arceus's event scripts (their bytecode) in the editor
+file(GLOB LUA_SRC third_party/lua/*.c)
+add_library(lua53 STATIC ${LUA_SRC})
+target_include_directories(lua53 PUBLIC third_party/lua)
+if(NOT WIN32)
+  target_compile_definitions(lua53 PRIVATE LUA_USE_POSIX)
+endif()
+
 add_library(lscore STATIC
-  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp src/formats/skeleton.cpp src/formats/meshio.cpp src/formats/texture.cpp src/formats/material.cpp src/formats/message.cpp src/formats/npc.cpp src/formats/navmesh.cpp src/formats/pokemon.cpp src/formats/places.cpp src/formats/arceus_tables.cpp src/formats/luadec.cpp src/formats/events.cpp src/formats/gltf.cpp src/formats/importer.cpp src/fb/builder.cpp src/fb/doc.cpp src/core/json.cpp
+  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp src/formats/skeleton.cpp src/formats/meshio.cpp src/formats/texture.cpp src/formats/material.cpp src/formats/message.cpp src/formats/npc.cpp src/formats/navmesh.cpp src/formats/pokemon.cpp src/formats/places.cpp src/formats/arceus_tables.cpp src/formats/luadec.cpp src/formats/events.cpp src/formats/evrun.cpp src/formats/gltf.cpp src/formats/importer.cpp src/fb/builder.cpp src/fb/doc.cpp src/core/json.cpp
   third_party/lz4/lz4.c third_party/miniz/miniz.c
   src/vfs/codec.cpp src/vfs/nso.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp)
 target_include_directories(lscore PUBLIC src third_party/lz4 third_party/miniz)
-target_link_libraries(lscore PUBLIC SDL3::SDL3 ${CMAKE_DL_LIBS})
+target_link_libraries(lscore PUBLIC SDL3::SDL3 lua53 ${CMAKE_DL_LIBS})
 target_compile_options(lscore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(legends-studio-cli src/cli.cpp)
-target_link_libraries(legends-studio-cli lscore)
+target_link_libraries(legends-studio-cli lscore lua53)
 
 # The editor: SDL3 + OpenGL 3.3 + Dear ImGui (docking branch, third_party/imgui)
 if (NOT WIN32)
@@ -33,8 +41,8 @@ else()
   target_link_libraries(imgui PUBLIC SDL3::SDL3 OpenGL::GL)
 endif()
 
-add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp src/app/animview.cpp src/app/texcache.cpp src/app/ui.cpp src/app/npcpanel.cpp src/app/play.cpp src/app/eventpanel.cpp
+add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp src/app/animview.cpp src/app/texcache.cpp src/app/ui.cpp src/app/npcpanel.cpp src/app/play.cpp src/app/eventpanel.cpp src/app/evplay.cpp
   third_party/imguizmo/src/ImGuizmo.cpp)
 target_include_directories(legends-studio PRIVATE third_party/imguizmo/src)
-target_link_libraries(legends-studio lscore imgui)
+target_link_libraries(legends-studio lscore imgui lua53)
 target_compile_options(legends-studio PRIVATE -Wall -Wextra)

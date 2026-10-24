@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <regex>
+#include <set>
 
 #include "../fb/flatbuf.h"
 #include "luadec.h"
@@ -222,14 +223,27 @@ bool EventData::load(Game &g, std::string &err) {
         int fi = g.find(fnv1a64(sc.path));
         if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, lp, err)) continue;
         std::vector<const LuaProto *> st{&lp};
+        std::set<std::string> here;
         while (!st.empty()) {
             const LuaProto *q = st.back();
             st.pop_back();
-            for (const LuaConst &k : q->k) if (k.kind == LuaConst::Str && k.s.size() < 96) add(k.s);
+            for (const LuaConst &k : q->k) if (k.kind == LuaConst::Str && k.s.size() < 96) add(k.s), here.insert(k.s);
             for (const LuaProto &c : q->protos) st.push_back(&c);
         }
+        int me = (int)(&sc - scripts_.data());
+        for (const std::string &h : here) users_[h].push_back(me);
     }
     err.clear();
+    for (auto it = users_.begin(); it != users_.end();)  // (the command library's strings: in every script, no one's)
+        it = it->second.size() > 60 ? users_.erase(it) : std::next(it);
+    std::vector<std::string> names_by_index;
+    for (const EvScript &sc : scripts_) names_by_index.push_back(sc.name);
+    users_names_.clear();
+    for (auto &[k, v] : users_) {
+        std::vector<std::string> &n = users_names_[k];
+        for (int i : v) n.push_back(names_by_index[i]);
+    }
+    users_.clear();
     std::sort(scripts_.begin(), scripts_.end(), [](const EvScript &a, const EvScript &b) {
         if (a.group != b.group) return a.group == "Story" || (a.group == "Requests" && b.group == "Other");
         if (a.phase != b.phase) return a.phase < b.phase;
@@ -256,6 +270,29 @@ std::vector<const EvTrigger *> EventData::triggers_of(const std::string &script)
             if (hit) { out.push_back(&t); break; }
         }
     return out;
+}
+
+std::vector<std::string> EventData::users(const std::string &name) const {
+    auto it = users_names_.find(name);
+    if (it == users_names_.end()) return {};
+    std::vector<std::string> v = it->second;
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+std::string EventData::next_of(const std::string &script) const {
+    std::string me = lower(script);
+    for (const EvTrigger &t : triggers_)  // (an event the game runs once this one has)
+        if (t.where_kind == 0x2e632ed350d2bc4dull && lower(t.where) == me)
+            for (const EvAction &a : t.actions) {
+                std::string s = lower(a.script());
+                if (!s.empty() && s != me) return s;
+            }
+    int phase = -1;
+    for (const EvScript &s : scripts_) if (s.name == me) phase = s.phase;
+    if (phase < 0) return "";
+    for (const EvScript &s : scripts_) if (s.group == "Story" && s.phase > phase) return s.name;
+    return "";
 }
 
 std::vector<const EvTrigger *> EventData::triggers_at(const std::string &where) const {
