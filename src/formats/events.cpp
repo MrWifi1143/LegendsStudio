@@ -1,5 +1,6 @@
 #include "events.h"
 
+#include "../fb/builder.h"
 #include "../fb/grow.h"
 
 #include <algorithm>
@@ -417,6 +418,46 @@ int EventData::add_message_trigger(Game &g, const std::string &area, bool talk, 
         k = (int)triggers_.size() - 1;
     }
     return k;
+}
+
+int EventData::add_own_trigger(Game &g, const EvTriggerDef &d, std::string &err) {
+    // into a file the game loads and keeps (trigger_global.bin): the trigger built, then grown in after the file's own
+    // (a file of the editor's own isn't read - the game reads only the trigger files it lists, and a 152nd crashed it)
+    const std::string file = own_trigger_path();
+    auto it = trig_bytes_.find(file);
+    if (it == trig_bytes_.end() || it->second.empty()) { err = "no " + file; return -1; }
+    fb::NodeP w = fb::node();
+    w->u64(0, d.where_kind).string(2, d.where).string(3, "").string(4, "");
+    std::vector<fb::NodeP> cs, as;
+    for (const auto &c : d.conds) {
+        fb::NodeP n = fb::node();
+        n->u64(0, c.kind).u64(1, c.op).string(2, c.work).string(3, c.from).string(4, c.to);
+        cs.push_back(n);
+    }
+    if (cs.empty()) {  // (none: the empty condition, as the game's own triggers have)
+        fb::NodeP n = fb::node();
+        n->u64(0, 0xcbf29ce484222645ull).u64(1, 0xcbf29ce484222645ull).string(2, "").string(3, "").string(4, "");
+        cs.push_back(n);
+    }
+    for (const auto &a : d.actions) {
+        fb::NodeP n = fb::node();
+        n->u64(0, a.kind).strings(1, a.args);
+        as.push_back(n);
+    }
+    fb::NodeP t = fb::node();
+    t->table(0, w).tables(1, cs).tables(2, as);
+    fb::WNode root;
+    root.tables(0, {t});
+    Bytes mini = fb::build(root), out;
+    std::vector<size_t> made;
+    if (!fb::grow(it->second, 0, {}, fb::GrowShape{}, out, made, err, &mini)) return -1;
+    it->second = std::move(out);
+    dirty_.insert(file);
+    triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == file; }), triggers_.end());
+    parse_triggers(file);
+    for (const auto &a : d.actions) for (const std::string &x : a.args) names_.emplace(fnv1a64(x), x);
+    for (const auto &c : d.conds) names_.emplace(fnv1a64(c.work), c.work);
+    return (int)triggers_.size() - 1;
 }
 
 void EventData::restore_file(const std::string &file, const Bytes &b) {

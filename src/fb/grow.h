@@ -22,12 +22,15 @@ struct GrowShape {
     std::map<int, GrowShape> deep;    // fields copied too: a table (copied with that shape), or a list
     bool list = false;                // (deep: the field is a list - of tables, each copied with this shape's elem)
     bool strings = false;             // (deep list: of strings - the list and its strings copied)
+    bool scalars = false;             // (deep list: of 4-byte numbers - copied as they are)
 };                                    // (a deep list of tables: each table copied with this same shape's share / deep)
 
 // root field vf (a list of tables) with copies of entries idx added at its end; copies gets the copies' table
 // positions in out
 bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape, Bytes &out,
-          std::vector<size_t> &copies, std::string &err);
+          std::vector<size_t> &copies, std::string &err, const Bytes *extra = nullptr);
+// (extra: a buffer of new tables - fb::build of a root whose field 0 lists them - appended after the copies, as a
+// block: its own offsets are relative, so it can go anywhere after the list pointing at it)
 
 // the string an offset slot points at changed: in its place when no longer (the file otherwise unchanged), else the
 // new string appended at the end and the slot pointed at it (a forward offset from anywhere before)

@@ -89,6 +89,16 @@ struct EvScriptEdit {
     bool dirty = false;
 };
 
+// a trigger to write: what starts it, its conditions (kind, comparison, work / from / to), its actions (kind, arguments)
+struct EvTriggerDef {
+    uint64_t where_kind = 0;
+    std::string where;
+    struct Cond { uint64_t kind = 0xcbf29ce484222645ull, op = 0xcbf29ce484222645ull; std::string work, from, to; };
+    struct Act { uint64_t kind = 0; std::vector<std::string> args; };
+    std::vector<Cond> conds;
+    std::vector<Act> actions;
+};
+
 class EventData {
 public:
     bool load(Game &g, std::string &err);  // scripts and triggers (once per game)
@@ -145,6 +155,10 @@ public:
     // a trigger like t, in t's file: the copy's index in triggers() (-1: not added). Pointers into triggers() go stale
     int add_trigger(const EvTrigger &t, std::string &err);
     int add_phase(Game &g, int like, std::string &err);  // (a phase like phases()[like], numbered just after it)
+    // a trigger written as said - any conditions and actions - added to trigger_global.bin (built, then grown in after
+    // the file's own). Its index in triggers() (-1 none)
+    int add_own_trigger(Game &g, const EvTriggerDef &d, std::string &err);
+    static const char *own_trigger_path() { return "bin/event/event_progress/trigger/trigger_global.bin"; }
     // a new trigger zone in area at pos (a copy of one of the area's, always there): its name ("" not added)
     std::string add_zone(Game &g, const std::string &area, const float pos[3], std::string &err);
     // a new trigger in area's trigger file: when you enter the zone / talk to the NPC where, someone (npc, "" none)
@@ -157,6 +171,7 @@ public:
     // a whole event file's bytes put back (undoing an addition): its triggers / phases read again
     void restore_file(const std::string &file, const Bytes &b);
     void note_line(const std::string &label, const std::string &file, size_t line) { lines_[fnv1a64(label)] = {file, line}; }  // (a line added)
+    void note_name(const std::string &n) { names_.emplace(fnv1a64(n), n); }  // (a new name, known by its hash)
     const Bytes *file_bytes(const std::string &file) const { auto it = trig_bytes_.find(file); return it == trig_bytes_.end() ? nullptr : &it->second; }
 
 private:

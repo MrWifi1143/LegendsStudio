@@ -61,6 +61,12 @@ struct Grower {
             if (!dsh) {  // (a string)
                 nq = string(t);
                 if (!err.empty()) return 0;
+            } else if (dsh->list && dsh->scalars) {
+                uint32_t n = u32(t);
+                if (t + 4 + 4ull * n > in.size()) { err = "a list out of the file"; return 0; }
+                align(4);
+                nq = f.size();
+                f.insert(f.end(), in.data() + t, in.data() + t + 4 + 4 * n);
             } else if (dsh->list) {
                 uint32_t n = u32(t);
                 if (t + 4 + 4ull * n > in.size()) { err = "a list out of the file"; return 0; }
@@ -91,7 +97,7 @@ struct Grower {
 }  // namespace
 
 bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape, Bytes &out,
-          std::vector<size_t> &copies, std::string &err) {
+          std::vector<size_t> &copies, std::string &err, const Bytes *extra) {
     Grower g{in, {}, {}, {}, {}};
     if (in.size() < 8) { err = "too small"; return false; }
     size_t root = g.u32(0);
@@ -113,7 +119,18 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
     // the list: the old entries, then the copies
     g.align(4);
     size_t nl = g.f.size();
-    size_t total = n + idx.size();
+    std::vector<size_t> extra_tables;  // (the new tables' places in extra)
+    if (extra && extra->size() >= 8) {
+        const Bytes &x = *extra;
+        auto xu32 = [&x](size_t o) { uint32_t v; std::memcpy(&v, x.data() + o, 4); return v; };
+        auto xi32 = [&x](size_t o) { int32_t v; std::memcpy(&v, x.data() + o, 4); return v; };
+        size_t xr = xu32(0), xvt = xr - xi32(xr);
+        uint16_t xfo;
+        std::memcpy(&xfo, x.data() + xvt + 4, 2);
+        size_t xl = xr + xfo + xu32(xr + xfo);
+        for (uint32_t k = 0, xn = xu32(xl); k < xn; k++) extra_tables.push_back(xl + 4 + 4 * k + xu32(xl + 4 + 4 * k));
+    }
+    size_t total = n + idx.size() + extra_tables.size();
     g.f.resize(g.f.size() + 4 + 4 * total);
     g.put32(nl, (uint32_t)total);
     g.put32(nroot + lfo, (uint32_t)(nl - (nroot + lfo)));
@@ -128,6 +145,16 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
         if (!g.err.empty()) { err = g.err; return false; }
         g.put32(nl + 4 + 4 * (n + k), (uint32_t)(c - (nl + 4 + 4 * (n + k))));
         made.push_back(c);
+    }
+    if (!extra_tables.empty()) {  // (the new tables: their buffer as a block, the list's last entries pointing into it)
+        g.align(16);
+        size_t base = g.f.size();
+        g.f.insert(g.f.end(), extra->begin(), extra->end());
+        for (size_t k = 0; k < extra_tables.size(); k++) {
+            size_t at = nl + 4 + 4 * (n + idx.size() + k);
+            g.put32(at, (uint32_t)(base + extra_tables[k] - at));
+            made.push_back(base + extra_tables[k]);
+        }
     }
     // the old buffer after it, as a block (16-aligned: its alignment kept)
     g.align(16);

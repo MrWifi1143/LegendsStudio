@@ -34,6 +34,7 @@
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
+#include "formats/quests.h"
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
@@ -540,6 +541,19 @@ int main(int argc, char **argv) {
             int k = ed.add_message_trigger(g, argv[a + 3], false, zone, "", argv[a + 7], label, err);
             if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("zone %s: %s (%s) - saved\n", zone.c_str(), ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
+        } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "owntalk") {
+            // --mod <dir> events owntalk <area> <npc> <text> [work value]: in the editor's own trigger file, talking to
+            // the NPC says text (when work = value, if given)
+            std::string area = argv[a + 3], npc = argv[a + 4], dat = "script/z_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + ".dat";
+            std::string label = "msg_own_" + npc + "_" + std::to_string(ed.triggers().size());
+            if (!messages().add_line(g, "bin/message/English/" + dat, label, std::string("[VAR BD06 0000]") + argv[a + 5])) { std::fprintf(stderr, "no %s\n", dat.c_str()); return 1; }
+            EvTriggerDef d;
+            d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;
+            if (argc - a > 7) d.conds.push_back({0x2041c674206fe0a7ull, 0xb763cbe88b6f844full, argv[a + 6], argv[a + 7], ""});
+            d.actions.push_back({0xea08f03627ca535full, {label, dat, npc}});
+            int k = ed.add_own_trigger(g, d, err);
+            if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str());
         } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "addtalk") {
             // --mod <dir> events addtalk <area> <npc> <text>: talking to the NPC has them say text
             std::string label;
@@ -910,6 +924,58 @@ int main(int argc, char **argv) {
         if (k < 0 || !pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         const PokemonSpawn &s = pd.arceus_area(g, argv[a + 2])[(size_t)k];
         std::printf("spawner %s at %.1f %.1f %.1f: %s - saved\n", s.id.c_str(), s.pos[0], s.pos[1], s.pos[2], pd.name(g, s.encounters[0].species).c_str());
+    } else if (cmd == "quests" || cmd == "questadd" || cmd == "questwire") {
+        // quests: the requests; --mod <dir> questadd <like> <name> <title>: a new one; --mod <dir> questwire <name> <npc>
+        // <area> <line 1> <line 2>: talking to the NPC starts it (saying line 1), talking again completes it (line 2)
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        QuestData &qd = quest_data();
+        if (!qd.load(g, err)) { std::fprintf(stderr, "no requests %s\n", err.c_str()); return 1; }
+        auto find = [&](const std::string &n) { for (size_t i = 0; i < qd.quests().size(); i++) if (qd.quests()[i].name == n) return (int)i; return -1; };
+        if (cmd == "quests") {
+            for (const Quest &q : qd.quests()) {
+                if (argc - a > 2 && q.name != argv[a + 2]) continue;
+                std::printf("%-10s #%-4u %-40s client %s\n", q.name.c_str(), q.number, qd.text(g, q, q.title).c_str(), qd.text(g, q, q.client, true).c_str());
+                if (argc - a <= 2) continue;
+                std::printf("  %s\n", qd.description(g, q).c_str());
+                for (const QuestStage &st : q.stages)
+                    std::printf("  stage %3u: %s | outline: %.60s | marker %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
+                                event_data().name(st.marker).c_str());
+                for (const EvTrigger *t : qd.triggers(g, q)) std::printf("  trigger: %s\n", event_data().describe(*t).c_str());
+            }
+        } else if (cmd == "questadd" && argc - a > 4) {
+            uint32_t num = 0;
+            for (const Quest &q : qd.quests()) if (!q.main() && q.number >= num) num = q.number + 1;
+            int k = qd.add(g, find(argv[a + 2]), argv[a + 3], num, argv[a + 4], err);
+            if (k < 0 || !qd.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("request %s #%u \"%s\" - saved\n", argv[a + 3], num, qd.text(g, qd.quests()[(size_t)k], qd.quests()[(size_t)k].title).c_str());
+        } else if (cmd == "questwire" && argc - a > 6) {
+            EventData &ed = event_data();
+            std::string name = argv[a + 2], npc = argv[a + 3], area = argv[a + 4];
+            std::string dat = "script/z_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + ".dat";
+            for (int i = 0; i < 2; i++) {
+                std::string label = "msg_" + name + "_talk_" + std::to_string(i + 1);
+                if (!messages().add_line(g, "bin/message/English/" + dat, label, std::string("[VAR BD06 0000]") + argv[a + 5 + i])) { std::fprintf(stderr, "no %s\n", dat.c_str()); return 1; }
+                EvTriggerDef d;
+                d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;  // (npc_talk)
+                // (quest_progress_condition: <= 1 - not yet started, opened or not - then = 10)
+                d.conds.push_back({0x2041c674206fe0a7ull, i == 0 ? 0x488b1f9fbc949365ull : 0xb763cbe88b6f844full, name, i == 0 ? "1" : "10", ""});
+                if (i == 0 && std::getenv("LS_QUEST_UNLOCK")) d.actions.push_back({0x861ac906050fbc07ull, {"FSYS_QUEST_MENU_DISABLE"}});  // (tests: requests on early)
+                d.actions.push_back({0xea08f03627ca535full, {label, dat, npc}});  // (simple_message_chara)
+                if (i == 0) d.actions.push_back({0xacdcfb9b749a3d26ull, {name, "TRUE"}});  // (quest_start)
+                else d.actions.push_back({0x7f22b0cafa5dfd63ull, {name, "TRUE"}});        // (quest_end)
+                if (ed.add_own_trigger(g, d, err) < 0) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            }
+            int qi = find(name);  // (its stages point at the NPC; its first step's objective: talk to them again)
+            if (qi >= 0) {
+                Quest &q = qd.quests()[(size_t)qi];
+                for (size_t k = 0; k < q.stages.size(); k++) qd.set_marker(q, k, npc, area);
+                for (const QuestStage &st : q.stages)
+                    if (st.value == 10) qd.set_text(g, q, st.objective, "Talk to the new NPC by the village gate again.");
+            }
+            if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
+        }
     } else if (cmd == "npcadd" && argc - a > 5) {  // --mod <dir> npcadd <Arceus area> x y z [chara hex]: a new NPC standing there, always
         g.names().load_list(names_default_pla());
         g.refresh_names();
@@ -1208,7 +1274,9 @@ int main(int argc, char **argv) {
         if (fi < 0 || !g.read(g.files()[fi], d, err)) { std::fprintf(stderr, "no such file\n"); return 1; }
         bool has_t = ti >= 0 && g.read(g.files()[ti], t, err);
         if (!m.parse(d, has_t ? &t : nullptr, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-        for (size_t i = 0; i < m.lines.size(); i++) std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+        for (size_t i = 0; i < m.lines.size(); i++)
+            if (std::getenv("LS_HASH")) std::printf("%3zu %016llx %-44s %s\n", i, (unsigned long long)m.lines[i].hash, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+            else std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
     } else if (cmd == "npcs" && argc - a > 2) {  // npcs <scene.trscn> [max]: its NPCs, their looks and what they say
         g.names().load_list(names_default());
         g.refresh_names();

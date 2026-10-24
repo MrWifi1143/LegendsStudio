@@ -128,6 +128,17 @@ equal, not_equal, greater_than_equal, less_than_equal and between.
 Everything is one undo step. Checked in the game: an added NPC with Laventon's look saying its new line, an added zone
 showing its line when walked into. (Its name prompt still shows the copied villager's name.)
 
+**Quests (requests).** The **Quests** panel lists the main missions and the requests (bin/event/event_progress/
+quest_list_main / _sub.bin): each one's title, client, description and stages - a progress value each (1 open, then its
+steps 10, 20..., 255 done) with the objective the request list shows, its rewards and its map marker - all editable,
+and the triggers that start, move and complete it. **New request from this one**: a copy under a name and number of its
+own, every text its own line, opening at once. Then select an NPC in the level and **Start it** / **Step 10 -> 20** /
+**Complete it**: each a trigger the editor builds (talking to the NPC at that progress says a new line and moves the
+request), written into trigger_global.bin. Checked in the game: a new NPC, talked to, started a new request ("The
+Editor's First Request" in the request tracker, with its own objective), and talked to again completed it.
+(The game has room for only its own 151 trigger files - a 152nd crashed it at boot - so built triggers go into
+trigger_global.bin, grown. Requests open only once the story allows them: before phase 12000 the request menu is off.)
+
 **New events.** Everything is made from a copy, then changed:
 - **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
   metre over at each of its story stages; move it with the gizmo.

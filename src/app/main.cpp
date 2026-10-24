@@ -37,12 +37,14 @@
 #include "levelview.h"
 #include "npcpanel.h"
 #include "eventpanel.h"
+#include "questpanel.h"
 #include "play.h"
 #include "formats/events.h"
 #include "formats/message.h"
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
+#include "formats/quests.h"
 #include "settings.h"
 #include "ui.h"
 #include "undo.h"
@@ -147,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.13.0-alpha";
+static const char *kVersion = "0.14.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -182,6 +184,7 @@ void open_game(GameKind k) {
     npc_data() = NpcData();
     pokemon_data() = PokemonData();
     event_data() = EventData();  // (the mod's own triggers and scripts read again)
+    quest_data() = QuestData();
     places_reset();
     messages().clear();
     textures().clear();
@@ -1055,7 +1058,7 @@ void play_game(const float *at) {
     else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1078,6 +1081,11 @@ void save_all() {  // (Ctrl+S)
     if (pokemon_data().dirty()) {
         any = true;
         if (pokemon_data().save(*g.game, err)) logf("Saved the Pokemon spawns into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (quest_data().dirty()) {
+        any = true;
+        if (quest_data().save(*g.game, err)) logf("Saved the requests into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     if (event_data().dirty()) {
@@ -1377,7 +1385,7 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout9.ini";  // (9: Home, the editors' windows, Materials, NPCs, NPC, Events)
+    static std::string ini = Settings::dir() + "/layout10.ini";  // (10: Home, the editors' windows, Materials, NPCs, NPC, Events, Quests)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
@@ -1425,6 +1433,7 @@ int main(int argc, char **argv) {
     }
     if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
+    if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
@@ -1564,6 +1573,7 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Home", center);
             ImGui::DockBuilderDockWindow("Level", center);
             ImGui::DockBuilderDockWindow("Events", center);
+            ImGui::DockBuilderDockWindow("Quests", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
@@ -1597,6 +1607,7 @@ int main(int argc, char **argv) {
             {
                 EventsAsk ea;
                 events_window(*g.game, g.lv, ea);
+                quests_window(*g.game, g.lv);
                 if (!ea.open_area.empty()) {
                     if (!g.lv.is_open() || g.lv.level()->scene_path != ea.open_area) open_level(ea.open_area);
                     g.lv.show_events(true);
