@@ -18,6 +18,7 @@ struct EventsAsk {             // (what the panel wants main to do this frame)
 };
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask);
-void events_select(const std::string &script);  // (another panel's link: show that event)
+void events_select(const std::string &script);
+void events_test_edit(Game &g);  // (tests: LS_TEST_EVEDIT)  // (another panel's link: show that event)
 
 }  // namespace ls

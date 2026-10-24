@@ -45,6 +45,11 @@
 
 using namespace ls;
 
+static std::string lower_copy(std::string s) {
+    for (char &c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
 static std::string names_default_pla() {
     const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
     return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/names_pla.txt";
@@ -382,13 +387,14 @@ int main(int argc, char **argv) {
         g.names().load_list(names_default_pla());
         g.refresh_names();
         std::map<std::string, int> calls;
-        size_t files = 0, bad = 0;
+        size_t files = 0, bad = 0, same_back = 0;
         for (const FileRef &f : g.files()) {
             if (f.path.size() < 5 || f.path.compare(f.path.size() - 5, 5, ".blua") != 0) continue;
             Bytes b;
             LuaProto lp;
             if (!g.read(f, b, err) || !lua_read(b, lp, err)) { bad++; continue; }
             files++;
+            same_back += lua_write(lp) == b;  // (the writer: the same bytes back)
             std::string src = lua_decompile(lp);
             if (argc - a > 2) {
                 std::string o = std::string(argv[a + 2]) + "/" + f.path.substr(f.path.rfind('/') + 1) + ".lua";
@@ -412,7 +418,7 @@ int main(int argc, char **argv) {
         std::vector<std::pair<int, std::string>> v;
         for (auto &[k, n] : calls) v.push_back({n, k});
         std::sort(v.rbegin(), v.rend());
-        std::printf("%zu scripts (%zu unreadable), %zu commands\n", files, bad, v.size());
+        std::printf("%zu scripts (%zu unreadable), %zu commands, %zu written back identical\n", files, bad, v.size(), same_back);
         for (auto &[n, k] : v) std::printf("%5d  %s\n", n, k.c_str());
     } else if (cmd == "events" || (cmd == "event" && argc - a > 2) || (cmd == "zones" && argc - a > 2)) {
         // events: Arceus's event scripts with their triggers; event <name>: its code and triggers; zones <area>: its pos zones and paths
@@ -426,7 +432,77 @@ int main(int argc, char **argv) {
             for (const EvAction &a : t.actions) { s += " ->"; for (const std::string &x : a.args) s += " " + x; }
             return s;
         };
-        if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "kinds") {  // (the kind hashes, each with an example)
+        if (cmd == "events" && argc - a > 3 && std::string(argv[a + 2]) == "users") {  // (events users <name>: the scripts naming it)
+            for (const std::string &u : ed.users(argv[a + 3])) {
+                std::printf("%s\n", u.c_str());
+                for (const EvTrigger *t : ed.triggers_of(u)) std::printf("    %s\n", ed.describe(*t).c_str());
+            }
+            for (const EvTrigger *t : ed.triggers_at(argv[a + 3])) std::printf("trigger at it: %s\n", ed.describe(*t).c_str());
+        } else if (cmd == "events" && argc - a > 6 && std::string(argv[a + 2]) == "near") {  // (events near <area> x z r: NPCs there, when they stand, what talking runs)
+            Level lv;
+            if (!lv.load_area(g, argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            float x = (float)std::atof(argv[a + 4]), z = (float)std::atof(argv[a + 5]), r = (float)std::atof(argv[a + 6]);
+            for (const LevelObject &o : lv.objects) {
+                if (o.type != "npc") continue;
+                float dx = o.world[12] - x, dz = o.world[14] - z;
+                if (dx * dx + dz * dz > r * r) continue;
+                std::string runs;
+                for (const EvTrigger *t : ed.triggers_at(o.name)) runs += " | " + ed.describe(*t).substr(0, 140);
+                std::printf("%-28s at %.1f %.1f %.1f  [%s]%s\n", o.name.c_str(), o.world[12], o.world[13], o.world[14], o.note.c_str(), runs.c_str());
+            }
+        } else if (cmd == "events" && argc - a > 6 && std::string(argv[a + 2]) == "setat") {
+            // --mod <dir> events setat <where> <n> <from | to> <value>: the n-th trigger at that zone / NPC
+            auto ts = ed.triggers_at(argv[a + 3]);
+            size_t n = (size_t)std::atol(argv[a + 4]);
+            if (n >= ts.size()) { std::fprintf(stderr, "only %zu triggers there\n", ts.size()); return 1; }
+            EvTrigger &t = *ed.trigger_mut(ts[n]);
+            std::string what = argv[a + 5], val = argv[a + 6];
+            bool ok = false;
+            if (what == "where") ok = ed.set_trigger_string(t, t.at_where, t.where, val);
+            if (what == "kind") {  // (kind zone | talk: what starts it)
+                uint64_t k = val == "zone" ? 0xbd5314ec693575d4ull : 0xab00e1a6f5d27687ull;
+                if ((ok = ed.set_u64(t.path, t.at_where_kind, k))) t.where_kind = k;
+            }
+            if (what == "arg") {  // (arg <k>=<value>: the first action's k-th argument)
+                size_t eq = val.find('=');
+                size_t k = (size_t)std::atol(val.substr(0, eq).c_str());
+                std::string v2 = eq == std::string::npos ? "" : val.substr(eq + 1);
+                if (!t.actions.empty() && k < t.actions[0].args.size()) ok = ed.set_trigger_string(t, t.actions[0].at_args[k], t.actions[0].args[k], v2);
+            }
+            for (EvCond &c : t.conds)
+                if (!ok && !c.work.empty() && what != "arg" && what != "where" && what != "kind") ok = what == "from" ? ed.set_trigger_string(t, c.at_from, c.from, val) : ed.set_trigger_string(t, c.at_to, c.to, val);
+            if (!ok || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
+            std::printf("%s (%s) - saved\n", ed.describe(t).c_str(), t.path.c_str());
+        } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "set") {
+            // --mod <dir> events set <script> <where | from | to | run> <value>: its first trigger changed, saved into the mod
+            auto ts = ed.triggers_of(argv[a + 3]);
+            if (ts.empty()) { std::fprintf(stderr, "no trigger runs %s\n", argv[a + 3]); return 1; }
+            EvTrigger &t = *ed.trigger_mut(ts[0]);
+            std::string what = argv[a + 4], val = argv[a + 5] == std::string("-") ? "" : argv[a + 5];
+            bool ok = false;
+            if (what == "where") ok = ed.set_trigger_string(t, t.at_where, t.where, val);
+            for (EvCond &c : t.conds) {
+                if (ok || c.work.empty()) continue;
+                if (what == "from") ok = ed.set_trigger_string(t, c.at_from, c.from, val);
+                if (what == "to") ok = ed.set_trigger_string(t, c.at_to, c.to, val);
+            }
+            for (EvAction &ac : t.actions)
+                for (size_t k = 0; k < ac.args.size() && !ok && what == "run"; k++)
+                    if (ac.args[k] == ac.script() && k < ac.at_args.size()) ok = ed.set_trigger_string(t, ac.at_args[k], ac.args[k], val);
+            if (!ok) { std::fprintf(stderr, "nothing to set there\n"); return 1; }
+            if (!ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s (%s) - saved\n", ed.describe(t).c_str(), t.path.c_str());
+        } else if (cmd == "events" && argc - a > 6 && std::string(argv[a + 2]) == "zone") {
+            // --mod <dir> events zone <area> <zone> <work | from | to> <value>: its first variant's condition, saved
+            EvZone *z = ed.zone_mut(g, argv[a + 3], argv[a + 4]);
+            if (!z || z->variants.empty()) { std::fprintf(stderr, "no zone %s\n", argv[a + 4]); return 1; }
+            EvCond &c = z->variants[0].when;
+            std::string what = argv[a + 5], val = argv[a + 6] == std::string("-") ? "" : argv[a + 6];
+            bool ok = what == "work" ? ed.set_string(z->path, c.at_work, c.work, val) : what == "from" ? ed.set_string(z->path, c.at_from, c.from, val)
+                                                                                  : ed.set_string(z->path, c.at_to, c.to, val);
+            if (!ok || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
+            std::printf("zone %s now: %s - saved\n", z->name.c_str(), c.text().c_str());
+        } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "kinds") {  // (the kind hashes, each with an example)
             std::map<std::string, std::pair<int, std::string>> k;
             for (const EvTrigger &t : ed.triggers()) {
                 auto note = [&](const char *what, uint64_t h, const std::string &ex) {
@@ -451,7 +527,7 @@ int main(int argc, char **argv) {
         } else {
             for (const EvZone &z : ed.zones(g, argv[a + 2])) {
                 std::printf("zone %s  size %.1f %.1f %.1f\n", z.name.c_str(), z.size[0], z.size[1], z.size[2]);
-                for (const auto &v : z.variants) std::printf("    at %.1f %.1f %.1f  %s\n", v.pos[0], v.pos[1], v.pos[2], v.when.text().c_str());
+                for (const auto &v : z.variants) std::printf("    at %.1f %.1f %.1f  yaw %.1f  %s\n", v.pos[0], v.pos[1], v.pos[2], v.rot[1], v.when.text().c_str());
                 for (const EvTrigger *t : ed.triggers_at(z.name)) std::printf("    trigger %s\n", trig(*t).c_str());
             }
             for (const EvPath &p : ed.paths(g, argv[a + 2])) std::printf("path %s  %zu points from %.1f %.1f %.1f\n", p.name.c_str(), p.points.size(), p.points.empty() ? 0 : p.points[0][0], p.points.empty() ? 0 : p.points[0][1], p.points.empty() ? 0 : p.points[0][2]);
@@ -497,6 +573,89 @@ int main(int argc, char **argv) {
         std::printf("other commands (not shown):");
         for (auto &[k, n] : pr.notes) std::printf(" %s x%d", k.c_str(), n);
         std::printf("\n");
+    } else if (cmd == "evreplace" && argc - a > 4) {  // --mod <dir> evreplace <event> <value> <new value>: every use of that value in its class
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        std::string path = "bin/haxe/release/event/" + std::string(argv[a + 2]) + ".blua";
+        int fi = g.find(fnv1a64(path));
+        Bytes b;
+        LuaProto lp;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, lp, err)) { std::fprintf(stderr, "no script %s\n", path.c_str()); return 1; }
+        LuaListing L = lua_listing(lp);
+        std::string cls = lower_copy(script_class(argv[a + 2])), from = argv[a + 3], to = argv[a + 4];
+        int n = 0;
+        for (const LuaMethod &m : L.methods) {
+            if (lower_copy(m.cls) != cls) continue;
+            for (auto &[pth, st] : L.stmts) {  // (the method and the functions inside it)
+                if (pth.size() < m.path.size() || !std::equal(m.path.begin(), m.path.end(), pth.begin())) continue;
+                for (const LuaStmt &x : st)
+                    for (const LuaKRef &r : x.ks) {
+                        LuaConst c = lua_proto(lp, r.path)->k[r.k];
+                        std::string t = c.kind == LuaConst::Str ? c.s : lua_const_text(c);
+                        if (t != from) continue;
+                        if (c.kind == LuaConst::Str) c.s = to;
+                        else if (c.kind == LuaConst::Int) c.i = std::atoll(to.c_str());
+                        else if (c.kind == LuaConst::Num) c.n = std::atof(to.c_str());
+                        bool shared;
+                        if (lua_set_const(lp, r, c, shared, err)) n++;
+                    }
+            }
+        }
+        if (!n) { std::fprintf(stderr, "no %s in %s\n", from.c_str(), argv[a + 2]); return 1; }
+        g.names().add(path), g.refresh_names();
+        if (!g.write_mod(g.files()[fi], lua_write(lp), err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%d use(s) of %s -> %s in %s (saved)\n", n, from.c_str(), to.c_str(), argv[a + 2]);
+    } else if ((cmd == "evlist" && argc - a > 2) || (cmd == "evset" && argc - a > 6)) {
+        // evlist <event>: its methods' statements and the values in them; --mod <dir> evset <event> <method> <statement> <value #> <new value>
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        std::string path = "bin/haxe/release/event/" + std::string(argv[a + 2]) + ".blua";
+        int fi = g.find(fnv1a64(path));
+        Bytes b;
+        LuaProto lp;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, lp, err)) { std::fprintf(stderr, "no script %s %s\n", path.c_str(), err.c_str()); return 1; }
+        LuaListing L = lua_listing(lp);
+        std::string cls = script_class(argv[a + 2]);
+        if (cmd == "evlist") {
+            if (std::getenv("LS_ALLM")) for (const LuaMethod &m : L.methods) std::printf("class %s method %s\n", m.cls.c_str(), m.name.c_str());
+            for (const LuaMethod &m : L.methods) {
+                if (lower_copy(m.cls) != lower_copy(cls)) continue;
+                const auto &st = L.stmts[m.path];
+                std::printf("== %s.%s: %zu statements\n", m.cls.c_str(), m.name.c_str(), st.size());
+                for (size_t i = 0; i < st.size() && i < 60; i++) {
+                    std::string t = st[i].text.substr(0, st[i].text.find('\n'));
+                    std::printf("  %3zu %s\n", i, t.substr(0, 140).c_str());
+                    for (size_t k = 0; k < st[i].ks.size(); k++) {
+                        const LuaProto *p = lua_proto(lp, st[i].ks[k].path);
+                        std::printf("        [%zu] %s (pc %d %c K%d)\n", k, p ? lua_const_text(p->k[st[i].ks[k].k]).c_str() : "?", st[i].ks[k].pc, st[i].ks[k].field, st[i].ks[k].k);
+                    }
+                }
+            }
+        } else {
+            std::string meth = argv[a + 3];
+            size_t si = (size_t)std::atol(argv[a + 4]), ki = (size_t)std::atol(argv[a + 5]);
+            std::string val = argv[a + 6];
+            for (const LuaMethod &m : L.methods) {
+                if (lower_copy(m.cls) != lower_copy(cls) || m.name != meth) continue;
+                const auto &st = L.stmts[m.path];
+                if (si >= st.size() || ki >= st[si].ks.size()) { std::fprintf(stderr, "no such statement / value\n"); return 1; }
+                const LuaKRef &r = st[si].ks[ki];
+                LuaConst c = lua_proto(lp, r.path)->k[r.k];
+                if (c.kind == LuaConst::Str) c.s = val;
+                else if (c.kind == LuaConst::Int) c.i = std::atoll(val.c_str());
+                else if (c.kind == LuaConst::Num) c.n = std::atof(val.c_str());
+                else if (c.kind == LuaConst::Bool) c.b = val == "true";
+                bool shared;
+                if (!lua_set_const(lp, r, c, shared, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+                Bytes out = lua_write(lp);
+                g.names().add(path), g.refresh_names();
+                if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+                std::printf("set %s.%s #%zu [%zu] = %s%s (saved, %zu bytes)\n", cls.c_str(), meth.c_str(), si, ki, lua_const_text(c).c_str(), shared ? " - every use: the function has too many constants" : "", out.size());
+                return 0;
+            }
+            std::fprintf(stderr, "no method %s\n", meth.c_str());
+            return 1;
+        }
     } else if (cmd == "places") {  // places: the levels with their names and groups
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

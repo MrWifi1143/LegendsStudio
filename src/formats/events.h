@@ -14,10 +14,12 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "../vfs/game.h"
+#include "luadec.h"
 
 namespace ls {
 
@@ -26,17 +28,21 @@ struct EvCond {
     std::string work, from, to;      // (a story range: WPHA_STORY 14900 - 14930)
     std::vector<std::string> args;   // (the other kind: flag names...)
     uint64_t value = 0;              // (field 1 as a u64: a name's FNV hash, see EventData::name)
+    size_t at_work = 0, at_from = 0, at_to = 0;  // (where those strings' offsets are in the file: 0 absent)
     std::string text() const;
 };
 
 struct EvAction {
     uint64_t kind = 0;
     std::vector<std::string> args;
+    std::vector<size_t> at_args;
     std::string script() const;  // (the event script it runs, "" if none)
 };
 
 struct EvTrigger {
     std::string file;               // "trigger_map_area01"
+    std::string path;               // (its file)
+    size_t at_where = 0, at_where_kind = 0;
     uint64_t where_kind = 0;
     std::string where, where2, where3;
     std::vector<EvCond> conds;
@@ -45,7 +51,8 @@ struct EvTrigger {
 
 struct EvZone {
     std::string name;
-    struct Variant { EvCond when; float pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}; };
+    struct Variant { EvCond when; float pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}; size_t at_pos[3] = {0, 0, 0}; };
+    std::string path;  // (its pos.bin)
     std::vector<Variant> variants;
     float size[3] = {1, 1, 1};
 };
@@ -59,6 +66,15 @@ struct EvScript {
     std::string name, path;  // "ev_main_014200", its .blua
     int phase = -1;          // (the story's: its number)
     std::string group;       // "Story", "Requests", "Other"
+};
+
+// an event script being edited: its bytecode (as read, then changed), and its class's statements with the values in them
+struct EvScriptEdit {
+    std::string name, path;
+    LuaProto code;
+    LuaListing listing;
+    std::vector<LuaMethod> methods;  // (the event class's own)
+    bool dirty = false;
 };
 
 class EventData {
@@ -82,6 +98,27 @@ public:
     std::string name(uint64_t fnv) const;  // (a hashed name, from every string of the triggers and scripts; "#hex" unknown)
     std::string describe(const EvTrigger &t) const;  // ("When you enter pos_area00_050 (story 10000): runs Ev_main_010000; ...")
     std::string line_text(Game &g, const std::string &label);
+    // a trigger's string changed (where it applies, a condition's range, an action's argument): the string at that
+    // offset slot of its file, the new one appended and pointed at (the rest of the file as it was); s updated too
+    bool set_trigger_string(EvTrigger &t, size_t slot, std::string &s, const std::string &v) { return set_string(t.path, slot, s, v); }
+    bool set_string(const std::string &file, size_t slot, std::string &s, const std::string &v);  // (any event file read here: a zone's too)
+    bool set_float(const std::string &file, size_t at, float v);  // (a value the file has, in place: a zone's position)
+    bool set_u64(const std::string &file, size_t at, uint64_t v);  // (a kind: what starts a trigger, in place)
+    EvZone *zone_mut(Game &g, const std::string &area, const std::string &name);
+    // a script's values, editable: the copy kept for it (nullptr: no such script)
+    EvScriptEdit *script_edit(Game &g, const std::string &name);
+    EvScriptEdit *script_edit_existing(const std::string &name) { auto it = edits_.find(name); return it == edits_.end() ? nullptr : &it->second; }
+    // a value of it changed (in place, or a constant of its own when others share it); the listing and text follow
+    bool set_value(EvScriptEdit &e, const LuaKRef &r, const LuaConst &v, std::string &err);
+    const LuaConst *value(const EvScriptEdit &e, const LuaKRef &r) const;
+    bool line_ref(Game &g, const std::string &label, std::string &file, size_t &line);  // (a message label's file and line)
+    bool dirty() const {
+        if (!dirty_.empty()) return true;
+        for (const auto &[k, e] : edits_) if (e.dirty) return true;
+        return false;
+    }
+    bool save(Game &g, std::string &err);  // (the changed trigger files into the mod)
+    EvTrigger *trigger_mut(const EvTrigger *t) { return const_cast<EvTrigger *>(t); }
     std::vector<std::string> users(const std::string &name) const;  // (the events whose scripts name it: an NPC, a zone...)
     std::string next_of(const std::string &script) const;         // (what follows it: an event run after it, else the story's next)  // (a message label's English text: msg_ev000040_talk_01; "" unknown)
 
@@ -94,6 +131,9 @@ private:
     std::map<std::string, std::vector<EvPath>> paths_;
     std::map<std::string, std::string> text_;
     std::map<uint64_t, std::string> names_;
+    std::map<std::string, Bytes> trig_bytes_;  // (the trigger files as read, then as edited)
+    std::map<std::string, EvScriptEdit> edits_;
+    std::set<std::string> dirty_;
     std::map<std::string, std::vector<int>> users_;  // (a string -> the scripts holding it, those it's particular to)
     std::map<std::string, std::vector<std::string>> users_names_;
     std::map<uint64_t, std::pair<std::string, size_t>> lines_;  // (label hash -> message file, line)
@@ -103,5 +143,7 @@ private:
 EventData &event_data();
 std::string haxe_pretty(const std::string &decompiled, const std::string &cls);  // (class cls's methods out of a whole decompiled script)
 std::string script_class(const std::string &name);        // "ev_main_014200" -> "Ev_main_014200"
+std::string haxe_pretty_line(const std::string &line);    // (one decompiled line, readable: names for hashes, no module prefixes)
+std::vector<std::pair<uint64_t, std::string>> where_kinds();  // (the kinds of trigger start the editor knows, for a choice)
 
 }  // namespace ls

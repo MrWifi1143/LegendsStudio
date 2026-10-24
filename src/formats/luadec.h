@@ -6,6 +6,7 @@
 // B 9 / Bx 18 / Ax 26), constants, upvalues, inner functions, debug (lines, locals, upvalue names).
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,7 +36,23 @@ struct LuaProto {
     std::vector<std::string> upnames;
 };
 
+// a constant as one instruction uses it: the function (inner-function indices from the chunk's), the instruction, which
+// of its operands ('x' LOADK's Bx, 'b' / 'c' an RK operand, 'a' LOADKX's EXTRAARG) and the constant's index
+struct LuaKRef { std::vector<int> path; int pc = 0; char field = 'x'; int k = 0; };
+struct LuaStmt { std::string text; std::vector<LuaKRef> ks; int depth = 0; };  // (a decompiled statement and its constants)
+struct LuaMethod { std::string cls, name; std::vector<int> path; };  // (a class method: "Body" of Ev_main_000040)
+struct LuaListing {
+    std::vector<LuaMethod> methods;
+    std::map<std::vector<int>, std::vector<LuaStmt>> stmts;  // (each function's statements, by path)
+};
+LuaListing lua_listing(const LuaProto &main);
+const LuaProto *lua_proto(const LuaProto &main, const std::vector<int> &path);
+// the constant that instruction uses changed to v: in place when it's the only use; else a new constant for this use
+// alone (shared = true: it could only change every use - an RK operand past constant 255)
+bool lua_set_const(LuaProto &main, const LuaKRef &r, const LuaConst &v, bool &shared, std::string &err);
+
 bool lua_read(const Bytes &file, LuaProto &main, std::string &err);
+Bytes lua_write(const LuaProto &main);  // (the same format back: a file read and written unchanged comes out identical)
 std::string lua_decompile(const LuaProto &main);  // the whole chunk as Lua source
 std::string lua_disassemble(const LuaProto &f);   // (one function's instructions, for checking the decompiler)
 std::string lua_const_text(const LuaConst &c);    // as a Lua literal

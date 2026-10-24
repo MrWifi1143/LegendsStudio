@@ -38,6 +38,7 @@
 #include "npcpanel.h"
 #include "eventpanel.h"
 #include "play.h"
+#include "formats/events.h"
 #include "formats/message.h"
 #include "formats/npc.h"
 #include "formats/places.h"
@@ -146,7 +147,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.9.0-alpha";
+static const char *kVersion = "0.10.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -180,6 +181,7 @@ void open_game(GameKind k) {
     undo_stack().clear();
     npc_data() = NpcData();
     pokemon_data() = PokemonData();
+    event_data() = EventData();  // (the mod's own triggers and scripts read again)
     places_reset();
     messages().clear();
     textures().clear();
@@ -1032,7 +1034,7 @@ void play_game(const float *at) {
     else logf("Starting the game with %s", with.c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1055,6 +1057,11 @@ void save_all() {  // (Ctrl+S)
     if (pokemon_data().dirty()) {
         any = true;
         if (pokemon_data().save(*g.game, err)) logf("Saved the Pokemon spawns into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (event_data().dirty()) {
+        any = true;
+        if (event_data().save(*g.game, err)) logf("Saved the event edits (triggers, scripts) into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     g.shown_dirty = true;
@@ -1394,6 +1401,8 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--events") && g.lv.is_open()) g.lv.show_events(true);
         if (!std::strcmp(argv[i], "--event")) events_select(argv[i + 1]);
     }
+    if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
+    if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
             int o = g.lv.find_object(argv[i + 1]);

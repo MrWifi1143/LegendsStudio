@@ -30,11 +30,11 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Navmeshes** | the navigation meshes (Havok AI) of Lumiose, its interiors and battle areas, drawn over the level | each area's navmesh (two: people and larger agents) |
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
-| **Events** | (in the game's code: not yet) | the story in order (the prologue on Prelude Beach, then each chapter), the requests and the rest: where and when each event starts (its trigger zone, the story phase), what it leads to (the next events, warps into other areas, doors), and its **script**, decompiled from the game's Lua bytecode, with what everyone says beside each line. The level view's **Events** shows the trigger zones and the paths. **Play in the level**: the event's script runs for real in the editor (Lua 5.3), characters placed, walking and talking, the event camera, fades; then Next for the following event. An NPC's panel lists the events it's in, each with Play |
+| **Events** | (in the game's code: not yet) | the story in order (the prologue on Prelude Beach, then each chapter), the requests and the rest: where and when each event starts (its trigger zone, the story phase), what it leads to (the next events, warps into other areas, doors), and its **script**, decompiled from the game's Lua bytecode, with what everyone says beside each line. The level view's **Events** shows the trigger zones and the paths. **Play in the level**: the event's script runs for real in the editor (Lua 5.3), characters placed, walking and talking, the event camera, fades; then Next for the following event. An NPC's panel lists the events it's in, each with Play. **Editing**: a trigger's start (its kind, zone / NPC), conditions and what it does; a script's values (positions, waits, who appears, which line is said) and its dialogue text, saved into the mod |
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded. Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: editing the events' scripts and triggers, Play here into another level (through its doors), Z-A's events, compressed custom textures (BC7), new bones and
+Planned next: Play here into another level (through its doors), Z-A's events, compressed custom textures (BC7), new bones and
 animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (event scripts).
 
 ### The window
@@ -86,6 +86,19 @@ and hidden; the view follows the event camera; each line said shows in a box (Ne
 view. The bar pauses, stops (everything back as it was - nothing is saved), changes the speed, lists the commands the
 editor doesn't act on, and at the end offers the next event. Select an NPC: its panel lists the events it's in, each
 with Play.
+
+**Editing events.** Under each trigger in **Starts**, *Edit this trigger*: what starts it (you enter a zone, talk to
+someone, another event has run...) and where (the zone pos_area00_012, the NPC area00_npc_g025, the script), its
+conditions (a work such as WPHA_STORY, the story phase, and its range) and what it does (the script it runs, the line
+said, the flag set...). The script's **Edit values** tab lists the event's statements with each value in place as a
+field: a character's position and turn, a camera's eye and target, a wait's frames, a model or NPC id, the message
+label said (hover: its text; *text* changes what's said). Everything is undoable and goes into the mod with Ctrl+S
+(the scripts' bytecode written back; the trigger files with longer strings appended, the rest as it was). Checked in
+the game: a zone trigger made to say another line, a trigger moved onto another zone and kind (the archery
+minigame's offer at the village gate), a script's line changed.
+Known limits: the story's chapter events are also gated by the game's phase table, so changing a story range alone
+doesn't make one start earlier; values the scripts compute (not written as constants) aren't fields; the speaker /
+player placeholders in lines stay as the game's codes.
 
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in

@@ -17,7 +17,12 @@ std::string sv(std::string_view s) { return std::string(s); }
 
 // field i of t as a vector of strings (Arceus's condition field 1 is a u64 in some tables, a [string] in others: the
 // bytes decide - an offset to a vector whose every entry is a readable string)
-bool strings_at(const fb::Table &t, int i, std::vector<std::string> &out) {
+size_t slot_of(const fb::Table &t, int i) {  // (where field i's value is in the file: 0 when absent)
+    uint16_t fo = t.field_off(i);
+    return fo ? t.pos + fo : 0;
+}
+
+bool strings_at(const fb::Table &t, int i, std::vector<std::string> &out, std::vector<size_t> *slots = nullptr) {
     uint16_t fo = t.field_off(i);
     if (!fo) return false;
     size_t slot = t.pos + fo;
@@ -27,8 +32,10 @@ bool strings_at(const fb::Table &t, int i, std::vector<std::string> &out) {
     uint32_t n = t.b.at<uint32_t>(v);
     if (n > 64 || v + 4 + 4ull * n > t.b.n) return false;
     std::vector<std::string> r;
+    std::vector<size_t> sl;
     for (uint32_t k = 0; k < n; k++) {
         size_t s = v + 4 + 4 * k;
+        sl.push_back(s);
         uint32_t so = t.b.at<uint32_t>(s);
         size_t sp = s + so;
         if (!so || sp + 4 > t.b.n) return false;
@@ -39,6 +46,7 @@ bool strings_at(const fb::Table &t, int i, std::vector<std::string> &out) {
         r.push_back(std::move(str));
     }
     out = std::move(r);
+    if (slots) *slots = std::move(sl);
     return true;
 }
 
@@ -47,6 +55,7 @@ EvCond read_cond(const fb::Table &c) {
     e.kind = c.scalar<uint64_t>(0);
     if (!strings_at(c, 1, e.args)) e.value = c.scalar<uint64_t>(1);
     e.work = sv(c.string(2)), e.from = sv(c.string(3)), e.to = sv(c.string(4));
+    e.at_work = slot_of(c, 2), e.at_from = slot_of(c, 3), e.at_to = slot_of(c, 4);
     return e;
 }
 
@@ -180,7 +189,7 @@ bool EventData::load(Game &g, std::string &err) {
             else s.group = "Other";
             scripts_.push_back(s);
         } else if (p.rfind(tp, 0) == 0 && p.size() > 4 && p.compare(p.size() - 4, 4, ".bin") == 0) {
-            Bytes b;
+            Bytes &b = trig_bytes_[p];
             if (!g.read(f, b, err)) continue;
             fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
             fb::Vec v = r.vec(0);
@@ -191,7 +200,8 @@ bool EventData::load(Game &g, std::string &err) {
                 EvTrigger tr;
                 tr.file = file;
                 fb::Table w = t.table(0);
-                if (w.ok) tr.where_kind = w.scalar<uint64_t>(0), tr.where = sv(w.string(2)), tr.where2 = sv(w.string(3)), tr.where3 = sv(w.string(4));
+                if (w.ok) tr.where_kind = w.scalar<uint64_t>(0), tr.where = sv(w.string(2)), tr.where2 = sv(w.string(3)), tr.where3 = sv(w.string(4)), tr.at_where = slot_of(w, 2), tr.at_where_kind = slot_of(w, 0);
+                tr.path = p;
                 fb::Vec cs = t.vec(1), as = t.vec(2);
                 for (uint32_t k = 0; cs && cs.fits(4) && k < cs.count; k++) {
                     fb::Table c = cs.table(k);
@@ -202,7 +212,7 @@ bool EventData::load(Game &g, std::string &err) {
                     if (!a.ok) continue;
                     EvAction ac;
                     ac.kind = a.scalar<uint64_t>(0);
-                    strings_at(a, 1, ac.args);
+                    strings_at(a, 1, ac.args, &ac.at_args);
                     tr.actions.push_back(ac);
                 }
                 triggers_.push_back(std::move(tr));
@@ -272,6 +282,128 @@ std::vector<const EvTrigger *> EventData::triggers_of(const std::string &script)
     return out;
 }
 
+bool EventData::set_u64(const std::string &file, size_t at, uint64_t v) {
+    auto it = trig_bytes_.find(file);
+    if (it == trig_bytes_.end() || !at || at + 8 > it->second.size()) return false;
+    std::memcpy(it->second.data() + at, &v, 8);
+    dirty_.insert(file);
+    return true;
+}
+
+bool EventData::set_float(const std::string &file, size_t at, float v) {
+    auto it = trig_bytes_.find(file);
+    if (it == trig_bytes_.end() || !at || at + 4 > it->second.size()) return false;
+    std::memcpy(it->second.data() + at, &v, 4);
+    dirty_.insert(file);
+    return true;
+}
+
+EvZone *EventData::zone_mut(Game &g, const std::string &area, const std::string &name) {
+    zones(g, area);
+    for (EvZone &z : zones_[area]) if (z.name == name) return &z;
+    return nullptr;
+}
+
+bool EventData::set_string(const std::string &file, size_t slot, std::string &s, const std::string &v) {
+    auto it = trig_bytes_.find(file);
+    if (it == trig_bytes_.end() || !slot || slot + 4 > it->second.size()) return false;
+    Bytes &b = it->second;
+    {   // (no longer than the string there: written in its place - the file otherwise unchanged, as the game reads it)
+        uint32_t o, old;
+        std::memcpy(&o, b.data() + slot, 4);
+        size_t sp = slot + o;
+        if (o && sp + 4 <= b.size()) {
+            std::memcpy(&old, b.data() + sp, 4);
+            if (v.size() <= old && sp + 4 + old < b.size()) {
+                uint32_t len = (uint32_t)v.size();
+                std::memcpy(b.data() + sp, &len, 4);
+                std::memcpy(b.data() + sp + 4, v.data(), len);
+                std::memset(b.data() + sp + 4 + len, 0, old - len + 1);
+                s = v;
+                dirty_.insert(file);
+                names_.emplace(fnv1a64(v), v);
+                return true;
+            }
+        }
+    }
+    while (b.size() % 4) b.push_back(0);  // (longer: the new string at the end, a forward offset from anywhere before it)
+    size_t at = b.size();
+    uint32_t len = (uint32_t)v.size(), rel = (uint32_t)(at - slot);
+    b.resize(at + 4 + len + 1, 0);
+    std::memcpy(b.data() + at, &len, 4);
+    std::memcpy(b.data() + at + 4, v.data(), len);
+    while (b.size() % 4) b.push_back(0);
+    std::memcpy(b.data() + slot, &rel, 4);
+    s = v;
+    dirty_.insert(file);
+    names_.emplace(fnv1a64(v), v);
+    return true;
+}
+
+EvScriptEdit *EventData::script_edit(Game &g, const std::string &name) {
+    auto it = edits_.find(name);
+    if (it != edits_.end()) return &it->second;
+    for (const EvScript &s : scripts_) {
+        if (s.name != name) continue;
+        Bytes b;
+        std::string err;
+        EvScriptEdit e;
+        int fi = g.find(fnv1a64(s.path));
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, e.code, err)) return nullptr;
+        e.name = name, e.path = s.path;
+        e.listing = lua_listing(e.code);
+        std::string want = lower(script_class(name));
+        for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == want) e.methods.push_back(m);
+        return &edits_.emplace(name, std::move(e)).first->second;
+    }
+    return nullptr;
+}
+
+const LuaConst *EventData::value(const EvScriptEdit &e, const LuaKRef &r) const {
+    const LuaProto *p = lua_proto(e.code, r.path);
+    return p && r.k >= 0 && r.k < (int)p->k.size() ? &p->k[(size_t)r.k] : nullptr;
+}
+
+bool EventData::set_value(EvScriptEdit &e, const LuaKRef &r, const LuaConst &v, std::string &err) {
+    bool shared;
+    if (!lua_set_const(e.code, r, v, shared, err)) return false;
+    if (shared) err = "this function has too many values: every use of the old one changed";
+    e.dirty = true;
+    e.listing = lua_listing(e.code);  // (a constant of its own may have been made: the references change)
+    e.methods.clear();
+    std::string want = lower(script_class(e.name));
+    for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == want) e.methods.push_back(m);
+    text_.erase(e.name);  // (the readable view: made again from the edited code)
+    return true;
+}
+
+bool EventData::line_ref(Game &g, const std::string &label, std::string &file, size_t &line) {
+    line_text(g, label);  // (the index of every line, read once)
+    auto it = lines_.find(fnv1a64(label));
+    if (it == lines_.end()) return false;
+    file = it->second.first, line = it->second.second;
+    return true;
+}
+
+bool EventData::save(Game &g, std::string &err) {
+    for (const std::string &p : dirty_) {
+        int fi = g.find(fnv1a64(p));
+        if (fi < 0) { err = "no " + p; return false; }
+        g.names().add(p), g.refresh_names();
+        if (!g.write_mod(g.files()[fi], trig_bytes_[p], err)) return false;
+    }
+    dirty_.clear();
+    for (auto &[k, e] : edits_) {  // (the edited scripts: their bytecode written again)
+        if (!e.dirty) continue;
+        int fi = g.find(fnv1a64(e.path));
+        if (fi < 0) { err = "no " + e.path; return false; }
+        g.names().add(e.path), g.refresh_names();
+        if (!g.write_mod(g.files()[fi], lua_write(e.code), err)) return false;
+        e.dirty = false;
+    }
+    return true;
+}
+
 std::vector<std::string> EventData::users(const std::string &name) const {
     auto it = users_names_.find(name);
     if (it == users_names_.end()) return {};
@@ -325,15 +457,16 @@ const std::vector<EvZone> &EventData::zones(Game &g, const std::string &area) {
     auto it = zones_.find(area);
     if (it != zones_.end()) return it->second;
     std::vector<EvZone> &out = zones_[area];
-    Bytes b;
-    if (!read_path(g, "bin/field/param/placement/" + area + "/pos/pos.bin", b)) return out;
+    std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin";
+    Bytes &b = trig_bytes_[zp];  // (kept: its strings and positions can be changed)
+    if (b.empty() && !read_path(g, zp, b)) return out;
     fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
     fb::Vec v = r.vec(0);
     for (uint32_t i = 0; v && v.fits(4) && i < v.count; i++) {
         fb::Table z = v.table(i);
         if (!z.ok) continue;
         EvZone e;
-        e.name = sv(z.string(0));
+        e.name = sv(z.string(0)), e.path = zp;
         e.size[0] = z.scalar<float>(5, 1), e.size[1] = z.scalar<float>(6, 1), e.size[2] = z.scalar<float>(7, 1);
         fb::Vec vs = z.vec(2);
         for (uint32_t k = 0; vs && vs.fits(4) && k < vs.count; k++) {
@@ -341,7 +474,10 @@ const std::vector<EvZone> &EventData::zones(Game &g, const std::string &area) {
             if (!t.ok) continue;
             EvZone::Variant var;
             var.when.work = sv(t.string(2)), var.when.from = sv(t.string(3)), var.when.to = sv(t.string(4));
+            var.when.at_work = slot_of(t, 2), var.when.at_from = slot_of(t, 3), var.when.at_to = slot_of(t, 4);
             vec3(t.table(7), var.pos), vec3(t.table(8), var.rot);
+            fb::Table pt = t.table(7);
+            for (int c = 0; c < 3 && pt.ok; c++) var.at_pos[c] = slot_of(pt, c);
             e.variants.push_back(var);
         }
         out.push_back(std::move(e));
@@ -402,7 +538,9 @@ const std::string &EventData::script_text(Game &g, const std::string &name) {
         LuaProto lp;
         std::string err;
         int fi = g.find(fnv1a64(s.path));
-        if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, lp, err)) { out = "-- " + (err.empty() ? "not found" : err); break; }
+        auto ed = edits_.find(name);
+        if (ed != edits_.end()) lp = ed->second.code;  // (being edited: as it is now)
+        else if (fi < 0 || !g.read(g.files()[fi], b, err) || !lua_read(b, lp, err)) { out = "-- " + (err.empty() ? "not found" : err); break; }
         out = haxe_pretty(lua_decompile(lp), script_class(name));
         // the lines said: each message label's text beside it
         std::string withtext;
@@ -540,6 +678,16 @@ std::string haxe_pretty(const std::string &src, const std::string &cls) {
         out += "end\n\n";
     }
     return out;
+}
+
+std::string haxe_pretty_line(const std::string &l) { return pretty_line(l); }
+
+std::vector<std::pair<uint64_t, std::string>> where_kinds() {
+    static const uint64_t ks[] = {0xbd5314ec693575d4ull, 0xab00e1a6f5d27687ull, 0x2e632ed350d2bc4dull, 0x7e23ecd43ce201a1ull,
+                                  0xf8026805b0390a1eull, 0x64224581923358e9ull, 0x7dacdfc0f3964597ull, 0x63cfde902fa005e7ull};
+    std::vector<std::pair<uint64_t, std::string>> v;
+    for (uint64_t k : ks) v.push_back({k, EventData::where_kind(k)});
+    return v;
 }
 
 EventData &event_data() {
