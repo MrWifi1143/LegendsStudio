@@ -22,7 +22,10 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Model import / export** | export any model to glTF (`.glb` / `.gltf`: mesh, skeleton, skin weights, UVs, material names) for Blender; import glTF / GLB / OBJ over a model: every LOD rebuilt in the model's own vertex layout, skinned by bone name. Verified in game: a Blender mesh in place of a Lumiose street lamp | the same (the edited `.gfpak`). Verified in game: Galaxy Team's building replaced |
 | **Textures** | the game's textures in the level and animation views (BNTX: BC1-BC7, unswizzled; materials' layer colours for the Pokémon; Arceus's terrain: its 7 layers by the splat map, the cliff triplanar; water by its colour), any texture exported as PNG, and **custom textures**: a PNG put in a texture's place in the mod (mipmaps made). Verified in game: a Lumiose street lamp re-textured | the same. Verified in game: Galaxy Team's building re-textured |
 | **NPCs** | Lumiose's NPCs with every story chapter's NPC layer: each drawn with its look (the character's part models on its body's skeleton, standing in its idle, in its palette colours), listed in the NPCs panel; move them, change their look (any of the game's 2,141 NPC looks), see when they appear. **Show by story**: only the NPCs a story phase and time of day would show, and only those near the camera | the areas' NPCs (every story stage's placement), drawn as their characters (the character table's models, body, idle and colours), movable; shown by story stage too. Verified in game: Jubilife's NPCs moved |
-| Shading | toon shading for characters and Pokémon (their shadow tone), sun and sky light, occlusion maps, a sky and distance haze | the same |
+| Shading | toon shading for characters and Pokémon (their shadow tone), sun and sky light, occlusion maps, a sky and distance haze; glowing effects (fire) added over the scene | the same |
+| **Animation in levels** | NPCs and Pokémon near the camera play their idle animations | the same |
+| **Pokémon** | every wild-zone and gimmick spawner (1,160) with its likeliest Pokémon standing there, from the spawner and encounter tables (species, levels, odds, when it's active); models from the game's resource catalog | every area's wild spawners (1,964) with their Pokémon, from the spawner and encounter tables |
+| **Navmeshes** | the navigation meshes (Havok AI) of Lumiose, its interiors and battle areas, drawn over the level | each area's navmesh (two: people and larger agents) |
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs) | the edited files, or whole `.gfpak` packs with the edited entries |
@@ -73,6 +76,14 @@ chapter, the arrows jump between the phases the game's conditions name; Arceus: 
 night: only the NPCs the game would place then are drawn (conditions the editor can't know, flags and quests, count as
 met; Z-A's chapter layers follow the phase). "NPCs within X m" draws only the NPCs near the camera (0: any distance),
 which keeps a crowded Lumiose quick and readable.
+
+**Pokémon**: the NPCs panel's "Pokemon" switch lists the level's Pokémon spawners; each shows its likeliest Pokémon in
+the level, and selecting one shows everything it spawns (species, levels, odds) and when it's active.
+
+### Navmeshes
+The level toolbar's **Navmesh** draws the game's navigation mesh over the level: where characters and Pokémon can walk
+(green low, blue high; dark red edges where the walkable ground ends). The combo beside it picks the file (the level's
+own first) and, in Arceus, the mesh (people / larger agents). Read with formats/navmesh (Havok 2020 tagfiles).
 
 ### Textures
 The views draw the game's textures (the level toolbar's and the animation editor's "Textures" switch them off). Select

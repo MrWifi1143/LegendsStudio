@@ -141,7 +141,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.5.1-alpha";
+static const char *kVersion = "0.6.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1174,7 +1174,10 @@ void controls_window() {
                                {"Drag the gizmo", "Move, turn or scale the selected object"},
                                {"NPCs by story (toolbar)", "Only the NPCs the story shows at that phase / time of day; arrows jump to the phases the game names"},
                                {"NPCs within X m (toolbar)", "Only the NPCs near the camera (drag to 0 for any distance)"},
-                               {"Haze (toolbar)", "Distance haze on / off"}});
+                               {"Haze (toolbar)", "Distance haze on / off"},
+                               {"Animate (toolbar)", "Characters and Pokemon within 60 m play their idle animations"},
+                               {"Navmesh (toolbar)", "The navigation mesh: where characters and Pokemon can walk (pick the file and mesh beside it)"},
+                               {"NPCs panel: NPCs / Pokemon", "List the NPCs or the Pokemon spawners; click one to go to it"}});
         table("Animation editor", {{"Left- or right-drag", "Orbit around the model"},
                                    {"Middle-drag", "Move the view up / down"},
                                    {"Mouse wheel", "Zoom"},
