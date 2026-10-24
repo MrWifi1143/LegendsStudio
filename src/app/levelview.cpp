@@ -350,7 +350,7 @@ void LevelView::render(int w, int h) {
     float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
                     target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
     shader_.use(vp, nullptr);
-    shader_.set_view(eye, fog_ ? 0.0016f : 0.0f);  // (a haze over the distance: ~half by 430 m)
+    shader_.set_view(eye, fog_ ? 0.0009f : 0.0f);  // (a haze over the distance: ~half by 770 m)
     for (size_t i = 0; i < level_->objects.size(); i++) {
         const LevelObject &o = level_->objects[i];
         if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;

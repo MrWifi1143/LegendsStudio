@@ -148,6 +148,28 @@ int main(int argc, char **argv) {
         for (const LevelObject &o : lv.objects) types[o.type]++, movable += o.kind != PlaceKind::None;
         std::printf("%zu objects (%d movable), %zu models, %zu files\n", lv.objects.size(), movable, lv.models.size(), lv.files.size());
         for (auto &t : types) std::printf("  %s: %d\n", t.first.c_str(), t.second);
+        if (std::getenv("LS_ROT")) {  // objects inside a turned parent (where the rotation order matters), by kind
+            std::map<std::string, int> n, turned2;
+            for (const LevelObject &o : lv.objects) {
+                if (o.parent < 0) continue;
+                const LevelObject &p = lv.objects[o.parent];
+                float s[3], r[3], t[3];
+                mat_to_srt(p.local, s, r, t);
+                int axes = (std::fabs(r[0]) > 0.01f) + (std::fabs(r[1]) > 0.01f) + (std::fabs(r[2]) > 0.01f);
+                if (axes) n[o.type + " in " + p.type]++;
+                if (axes >= 2) turned2[o.type + " in " + p.type]++;
+            }
+            for (auto &[k, v] : n) std::printf("  turned parent: %-36s %d (%d on 2+ axes)\n", k.c_str(), v, turned2[k]);
+        }
+        if (std::getenv("LS_INST")) {  // instancers: the parent's place vs its instances'
+            std::map<int, int> seen;
+            for (const LevelObject &o : lv.objects) {
+                if (o.type != "instance" || seen[o.parent]++) continue;
+                const LevelObject &p = lv.objects[o.parent];
+                std::printf("  %-50s parent world %.1f %.1f %.1f (local %.1f %.1f %.1f, s %.2f)  instance local %.1f %.1f %.1f\n", p.name.c_str(),
+                            p.world[12], p.world[13], p.world[14], p.local[12], p.local[13], p.local[14], p.world[0], o.local[12], o.local[13], o.local[14]);
+            }
+        }
         if (std::getenv("LS_OBJECTS"))
             for (const LevelObject &o : lv.objects)
                 std::printf("    %-40s %-50s %.1f %.1f %.1f\n", o.name.c_str(), o.model.c_str(), o.world[12], o.world[13], o.world[14]);
@@ -170,6 +192,54 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "groundcheck" && argc - a > 2) {  // groundcheck <Arceus area>: placed things' heights vs the terrain under them
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        Level lv;
+        if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        struct Hf { float ox, oz, cx, cy, cz; uint32_t nx, nz; std::vector<float> h; };
+        std::vector<Hf> hfs;
+        for (const LevelObject &o : lv.objects) {
+            if (o.type != "terrain") continue;
+            Bytes b;
+            int fi = g.find(fnv1a64(o.model));
+            if (fi < 0 || !g.read(g.files()[fi], b, err)) continue;
+            fb::Table h = fb::Table::root(fb::Buf{b.data(), b.size()});
+            Hf f;
+            f.ox = o.world[12], f.oz = o.world[14];
+            f.cx = h.table(1).scalar<float>(0, 1), f.cy = h.table(1).scalar<float>(1, 1), f.cz = h.table(1).scalar<float>(2, 1);
+            f.nx = h.scalar<uint32_t>(3), f.nz = h.scalar<uint32_t>(4);
+            fb::Vec hv = h.vec(5);
+            for (uint32_t i = 0; i < hv.count; i++) f.h.push_back(hv.scalar<float>(i) * f.cy);
+            std::printf("terrain %s at %.0f %.0f, %u x %u\n", o.model.c_str(), f.ox, f.oz, f.nx, f.nz);
+            hfs.push_back(std::move(f));
+        }
+        auto height = [&](float x, float z, float &y) {
+            for (const Hf &f : hfs) {
+                float fx = (x - f.ox) / f.cx, fz = (z - f.oz) / f.cz;
+                if (fx < 0 || fz < 0 || fx >= f.nx - 1 || fz >= f.nz - 1) continue;
+                uint32_t ix = (uint32_t)fx, iz = (uint32_t)fz;
+                float tx = fx - ix, tz = fz - iz;
+                auto H = [&](uint32_t a2, uint32_t b2) { return f.h[b2 * f.nx + a2]; };
+                y = (H(ix, iz) * (1 - tx) + H(ix + 1, iz) * tx) * (1 - tz) + (H(ix, iz + 1) * (1 - tx) + H(ix + 1, iz + 1) * tx) * tz;
+                return true;
+            }
+            return false;
+        };
+        for (const char *kind : {"instance", "object"}) {
+            int n = 0, out = 0, bins[6] = {};  // below >10, below 2..10, |d| < 2, above 2..10, above > 10
+            for (const LevelObject &o : lv.objects) {
+                if (o.type != kind || o.model_id < 0) continue;
+                float y;
+                if (!height(o.world[12], o.world[14], y)) { out++; continue; }
+                float d = o.world[13] - y;
+                n++;
+                bins[d < -10 ? 0 : d < -2 ? 1 : d < 2 ? 2 : d < 10 ? 3 : 4]++;
+                if (std::getenv("LS_GROUND") && std::fabs(d) > 2) std::printf("    %-24s %-60s %.1f %.1f %.1f  ground %.1f\n", o.name.c_str(), o.model.c_str(), o.world[12], o.world[13], o.world[14], y);
+            }
+            std::printf("%ss: %d over the terrain (%d outside it): below >10 m %d, below 2-10 m %d, within 2 m %d, above 2-10 m %d, above >10 m %d\n",
+                        kind, n, out, bins[0], bins[1], bins[2], bins[3], bins[4]);
+        }
     } else if (cmd == "move" && argc - a > 6) {  // --mod <dir> move <scene | Arceus area> <name part> dx dy dz
         Level lv;
         if (g.kind() == GameKind::Arceus) { g.names().load_list(names_default_pla()); g.refresh_names(); }

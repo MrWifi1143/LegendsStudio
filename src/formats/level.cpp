@@ -88,6 +88,10 @@ bool mat_invert(const float m[16], float o[16]) {
     return true;
 }
 
+// a model instancer's instances (.trins) are placed in the world, not in the instancing object: every Lumiose
+// instance sits by its instancer's world position, so multiplying by it put them at twice their place
+static bool world_placed(const LevelObject &o) { return o.type == "instance"; }
+
 namespace {
 
 struct Loader {
@@ -125,7 +129,7 @@ struct Loader {
         return (int)lv.models.size() - 1;
     }
     void update_world(LevelObject &o) {
-        if (o.parent >= 0) mat_mul(lv.objects[o.parent].world, o.local, o.world);
+        if (o.parent >= 0 && !world_placed(o)) mat_mul(lv.objects[o.parent].world, o.local, o.world);
         else std::memcpy(o.world, o.local, 64);
     }
     // a nested SceneObject's placement (absolute offsets in the file) -> local matrix
@@ -361,13 +365,16 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
         // {2 width, 3 depth, 4 [{0 [chunk base paths]}]}: chunk "<name>_<x>_<z>"
         fb::Table r = fb::Table::root(fb::Buf{tt.data(), tt.size()});
         std::vector<std::string> bases;
+        std::vector<std::pair<int, int>> cells;  // (each chunk's place in the table's grid: row, column)
         fb::Vec rows = r.vec(4);
         for (uint32_t i = 0; i < rows.count; i++) {
             fb::Vec cs = rows.table(i).vec(0);
-            for (uint32_t k = 0; k < cs.count; k++) bases.emplace_back(cs.string(k));
+            for (uint32_t k = 0; k < cs.count; k++) bases.emplace_back(cs.string(k)), cells.emplace_back((int)i, (int)k);
         }
-        for (const std::string &base : bases) {
-        float ox = 0, oz = 0;  // (the chunk's corner: its _x_z in the grid of chunks)
+        for (size_t bi = 0; bi < bases.size(); bi++) {
+        const std::string &base = bases[bi];
+        float ox = 0, oz = 0;  // (the chunk's corner: its place in the table's grid. Not its name's "_x_z": ha_area06's
+                               // one chunk is "terrain_1_1")
         Bytes hf;
         if (!base.empty() && read_path(g, base + ".trhf", hf)) {
             fb::Table h = fb::Table::root(fb::Buf{hf.data(), hf.size()});
@@ -376,8 +383,8 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
             uint32_t nx = h.scalar<uint32_t>(3), nz = h.scalar<uint32_t>(4);
             fb::Vec hv = h.vec(5);
             if (nx > 1 && nz > 1 && hv.count >= nx * nz && hv.bytes_ok()) {
-                Model m;  // every 4th sample: a 257 x 257 grid
-                const int step = 4;
+                Model m;  // every sample (up to 1025 a side: the trees and props stand on the exact heights)
+                const uint32_t step = std::max(1u, (std::max(nx, nz) - 1) / 1024);
                 uint32_t gx = (nx - 1) / step + 1, gz = (nz - 1) / step + 1;
                 auto H = [&](uint32_t x, uint32_t z) { return hv.scalar<float>(std::min(z, nz - 1) * nx + std::min(x, nx - 1)) * cy; };
                 for (uint32_t z = 0; z < gz; z++)
@@ -385,8 +392,8 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                         uint32_t sx = x * step, sz = z * step;
                         float y = H(sx, sz);
                         m.pos.insert(m.pos.end(), {sx * cx, y, sz * cz});
-                        float dx = (H(sx + step, sz) - H(sx >= (uint32_t)step ? sx - step : 0, sz)) / (2 * step * cx);
-                        float dz = (H(sx, sz + step) - H(sx, sz >= (uint32_t)step ? sz - step : 0)) / (2 * step * cz);
+                        float dx = (H(sx + step, sz) - H(sx >= step ? sx - step : 0, sz)) / (2 * step * cx);
+                        float dz = (H(sx, sz + step) - H(sx, sz >= step ? sz - step : 0)) / (2 * step * cz);
                         float l = std::sqrt(dx * dx + 1 + dz * dz);
                         m.nrm.insert(m.nrm.end(), {-dx / l, 1 / l, -dz / l});
                         m.uv.insert(m.uv.end(), {(float)sx / (float)(nx - 1), (float)sz / (float)(nz - 1)});  // (the splat map over the chunk)
@@ -398,10 +405,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                     }
                 m.parts.push_back(MeshPart{0, (uint32_t)m.idx.size(), "TerrainMaterial"});
                 m.material_file = base + ".trmtr";  // (its layers: textures blended by a splat map)
-                {
-                    size_t u2 = base.rfind('_'), u1 = u2 == std::string::npos ? u2 : base.rfind('_', u2 - 1);
-                    if (u1 != std::string::npos) ox = std::atoi(base.c_str() + u1 + 1) * (nx - 1) * cx, oz = std::atoi(base.c_str() + u2 + 1) * (nz - 1) * cz;
-                }
+                ox = cells[bi].second * (nx - 1) * cx, oz = cells[bi].first * (nz - 1) * cz;
                 for (int c = 0; c < 3; c++) m.lo[c] = 0, m.hi[c] = c == 1 ? cy : (c == 0 ? nx * cx : nz * cz);
                 inline_models.push_back(std::move(m));
                 models.push_back("@" + std::to_string(inline_models.size() - 1));
@@ -543,7 +547,7 @@ void Level::set_world(int k, const float m[16]) {
     LevelObject &o = objects[k];
     if (o.kind == PlaceKind::None || o.file < 0) return;
     float pinv[16], local[16];
-    if (o.parent >= 0) { if (!mat_invert(objects[o.parent].world, pinv)) return; mat_mul(pinv, m, local); }
+    if (o.parent >= 0 && !world_placed(o)) { if (!mat_invert(objects[o.parent].world, pinv)) return; mat_mul(pinv, m, local); }
     else std::memcpy(local, m, 64);
     std::memcpy(o.local, local, 64);
     LevelFile &f = files[o.file];
@@ -612,7 +616,7 @@ void Level::update_world(int k) {
             for (int p = x.parent; p >= 0; p = objects[p].parent) if (p == k) { inside = true; break; }
             if (!inside) continue;
         }
-        if (x.parent >= 0) mat_mul(objects[x.parent].world, x.local, x.world);
+        if (x.parent >= 0 && !world_placed(x)) mat_mul(objects[x.parent].world, x.local, x.world);
         else std::memcpy(x.world, x.local, 64);
     }
 }
