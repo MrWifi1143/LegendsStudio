@@ -33,7 +33,7 @@ else()
   target_link_libraries(imgui PUBLIC SDL3::SDL3 OpenGL::GL)
 endif()
 
-add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp src/app/animview.cpp src/app/texcache.cpp src/app/ui.cpp src/app/npcpanel.cpp
+add_executable(legends-studio src/app/main.cpp src/app/settings.cpp src/app/gl.cpp src/app/levelview.cpp src/app/animview.cpp src/app/texcache.cpp src/app/ui.cpp src/app/npcpanel.cpp src/app/play.cpp
   third_party/imguizmo/src/ImGuizmo.cpp)
 target_include_directories(legends-studio PRIVATE third_party/imguizmo/src)
 target_link_libraries(legends-studio lscore imgui)

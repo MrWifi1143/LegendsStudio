@@ -36,6 +36,7 @@
 #include "formats/importer.h"
 #include "levelview.h"
 #include "npcpanel.h"
+#include "play.h"
 #include "formats/message.h"
 #include "formats/npc.h"
 #include "formats/places.h"
@@ -124,6 +125,8 @@ ImVec4 kind_color(FileKind k) {
 App g;
 void use_mod(const std::string &name);
 void save_all();
+bool anything_unsaved();
+void play_game(const float *at);  // (at: a spot in the level, or nullptr)
 void save_table();
 void do_undo();
 void do_redo();
@@ -142,7 +145,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.7.0-alpha";
+static const char *kVersion = "0.8.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -622,6 +625,9 @@ void menu_bar(SDL_Window *win) {
     if (ImGui::BeginMenu("Level", g.game != nullptr && !g.busy)) {
         if (ImGui::MenuItem(g.game && g.game->kind() == GameKind::Arceus ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         if (ImGui::MenuItem("Save level into the mod", nullptr, false, g.lv.is_open())) save_level();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Play")) play_game(nullptr);
+        if (ImGui::MenuItem("Play here (where the camera looks)", nullptr, false, g.lv.is_open())) play_game(g.lv.camera_target());
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Model", g.game != nullptr && !g.busy)) {
@@ -999,6 +1005,32 @@ void do_redo() {
     logf("Redid: %s", undo_stack().redo().c_str());
 }
 
+// Play / Play here (app/play): the game from its recomp's folder, with the open mod, everything saved into it first
+void play_game(const float *at) {
+    if (!g.game) return;
+    bool za = g.game->kind() == GameKind::ZA;
+    const std::string &root = za ? g.set.recomp_za : g.set.recomp_pla;
+    if (root.empty()) { logf("Set the %s recomp folder in File > Settings: Play starts the game from there", za ? "Z-A" : "Arceus"); g.show_settings = true; return; }
+    std::string mod;
+    if (!g.game->mod().empty()) {
+        fs::path m = fs::path(g.game->mod()).parent_path();  // (<mods folder>/<name>/romfs)
+        std::error_code ec;
+        if (!fs::equivalent(m.parent_path(), fs::path(root) / "mods", ec)) {
+            logf("Not started: the mod is in %s, not in this recomp's mods folder (%s/mods), so the game wouldn't load it. "
+                 "Set the mods folder to that one in File > Settings.", m.parent_path().string().c_str(), root.c_str());
+            return;
+        }
+        mod = m.filename().string();
+        if (anything_unsaved()) save_all();
+    }
+    std::string err;
+    if (!play_recomp(root, mod, at, err)) { logf("Not started: %s", err.c_str()); return; }
+    std::string with = mod.empty() ? "no mod" : "the mod " + mod;
+    if (at) logf("Starting the game with %s. Once the level has loaded you'll be put at %.1f %.1f %.1f (your save has to be in this level: "
+                 "the game starts where you last saved)", with.c_str(), at[0], at[1], at[2]);
+    else logf("Starting the game with %s", with.c_str());
+}
+
 bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty(); }
 
 void save_all() {  // (Ctrl+S)
@@ -1087,6 +1119,10 @@ void toolbar() {
         ImGui::EndDisabled();
         ui_tip(undo_stack().can_redo() ? ("Redo " + undo_stack().redo_label() + " (Ctrl+Y)").c_str() : "Redo (Ctrl+Y)");
         ImGui::SameLine(0, 18);
+        if (ImGui::Button("Play")) play_game(nullptr);
+        ui_tip("Start the game with this mod (everything saved into it first), from the recomp folder in Settings.\n"
+               "Right-click a spot in the level for Play here: the player is put there once the level has loaded.");
+        ImGui::SameLine();
         if (ImGui::Button(pla ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         ui_tip("The level editor: a scene (Z-A) or an area (Arceus)");
         ImGui::SameLine();
@@ -1237,6 +1273,7 @@ void controls_window() {
                                {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
                                {"F", "Frame the selection"},
                                {"Ctrl+D / Del", "Duplicate / delete the selected object (also in its right-click menu)"},
+                               {"Right click > Play here", "Start the game with the mod; the player is put there once the level has loaded"},
                                {"Right click > Add a model here", "Pick a game model: it goes where you clicked"},
                                {"Drag the gizmo", "Move, turn or scale the selected object"},
                                {"NPCs by story (toolbar)", "Only the NPCs the story shows at that phase / time of day; arrows jump to the phases the game names"},
@@ -1358,6 +1395,11 @@ int main(int argc, char **argv) {
             float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
             g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
         }
+    if (const char *tp = std::getenv("LS_TEST_PLAY")) {  // (tests: "x y z" - Play here at that spot, "-" Play)
+        float at[3];
+        if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at);
+        else play_game(nullptr);
+    }
     if (std::getenv("LS_TEST_RESTRUCT") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: duplicate, add, delete, undone, redone)
         auto n = [] { return g.lv.level()->objects.size(); };
         logf("restructure test: %zu objects, selected %s", n(), g.lv.level()->objects[g.lv.selected()].model.c_str());
@@ -1487,6 +1529,7 @@ int main(int argc, char **argv) {
                 const std::string p = g.lv.ask_path;
                 switch (g.lv.ask) {
                 case LevelView::Ask::Materials: open_anim(p), g.av.focus_materials = 10; break;
+                case LevelView::Ask::PlayHere: play_game(g.lv.ask_point); break;
                 case LevelView::Ask::ExportTexture: ask_texture_export(p); break;
                 case LevelView::Ask::ReplaceTexture: ask_texture_replace(p); break;
                 case LevelView::Ask::ExportModel: {

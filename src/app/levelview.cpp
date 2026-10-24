@@ -1064,6 +1064,8 @@ void LevelView::context_menu(Game &g) {
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, can)) duplicate_selected(g), did = true;
     if (ImGui::MenuItem("Delete", "Del", false, can)) delete_selected(g), did = true;
     if (ImGui::MenuItem("Add a model here...", nullptr, false, menu_point_ok_)) picker_open_ = true;
+    if (ImGui::MenuItem("Play here", nullptr, false, menu_point_ok_)) ask = Ask::PlayHere, std::memcpy(ask_point, menu_point_, 12);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start the game with the mod (saved first) and put the player here once the level has loaded.\nYour save has to be in this level: the game starts where you last saved.");
     if (!can) ImGui::TextDisabled(o.owner != sel_ ? "(a part of a template: copy or delete the template)" : "(can't be copied or deleted here)");
     if (did) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }  // (the level was loaded again: o is gone)
     std::vector<std::string> models;  // (its own model and its parts')

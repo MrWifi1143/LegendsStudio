@@ -56,9 +56,11 @@ public:
     bool want_controls = false;  // ("?" pressed)
     std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
     // the right-click menu's requests, carried out by main (file dialogs, the other editors)
-    enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile };
+    enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile, PlayHere };
     Ask ask = Ask::None;
     std::string ask_path;
+    float ask_point[3] = {0, 0, 0};  // (PlayHere: the spot right-clicked)
+    const float *camera_target() const { return target_; }
     bool focus = false;  // (bring the Level window to the front next frame)
 
 private:

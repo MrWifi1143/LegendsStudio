@@ -8,7 +8,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.7, early)
+## Status (v0.8, early)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -30,10 +30,11 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Navmeshes** | the navigation meshes (Havok AI) of Lumiose, its interiors and battle areas, drawn over the level | each area's navmesh (two: people and larger agents) |
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
+| **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded. Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: "play here" (the recomp started at the spot in the level), compressed custom textures (BC7), new bones
-and animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (Lua event scripts).
+Planned next: Play here into another level (through its doors), compressed custom textures (BC7), new bones and
+animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (event scripts).
 
 ### The window
 The toolbar switches game, picks the mod to save into (or makes one), saves everything (Ctrl+S) and opens the
@@ -58,6 +59,15 @@ Replace with PNG), edit the model, export it to glTF or import a model over it. 
 like the rest (Ctrl+Z). "See inside" hides walls facing away (rooms seen from outside), "Helper meshes" shows shadow casters and
 occluders. Objects lists everything (and the scene's layers), Properties edits the numbers. Level > Save into the
 mod writes what changed; pick the mod on the recomp's start screen to play it.
+
+### Playing a mod from the editor
+**Play** (toolbar, or Level > Play) saves everything into the mod and starts the game: the recomp in File > Settings'
+"recomp folder", with the open mod for that run only (its start screen's choice stays as it was). The mod has to be in
+that recomp's `mods/` folder (point File > Settings' mods folder there). **Play here** (right-click a spot in the level,
+or Level > Play here for where the camera looks) also puts the player at that spot once the level has loaded. The game
+starts from your save, so the save has to be in that level: Lumiose's streets for a spot outdoors, the room itself for
+a spot in an interior, the area in Arceus. It needs a recomp from 2026-10-24 on (LegendsZA 8f1cada, LegendsA 4e37ead:
+`LARECOMP_WARP` / `LARECOMP_MOD`); an older one starts with the mod but leaves the player where the save was.
 
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in
