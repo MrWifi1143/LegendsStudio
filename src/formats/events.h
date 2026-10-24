@@ -168,6 +168,11 @@ public:
     // a new event script: a copy of from's under name ("ev_mod_0001": its class Ev_mod_0001), registered with the
     // game's script list (bin/event/script_id_record_release.bin) - then edited like any
     bool new_script(Game &g, const std::string &from, const std::string &name, std::string &err);
+    // a new event script making npc walk through the points (x y z each; run: running), one after another - the game's
+    // navigator finds the way between them over the navmesh (FObjMove, then FObjMoveWait). Its Body is compiled from
+    // Lua source by the editor's Lua 5.3 into a copy of EmptyEvent, using the command package that one's Body uses
+    bool new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
+                        bool run, std::string &err);
     // a whole event file's bytes put back (undoing an addition): its triggers / phases read again
     void restore_file(const std::string &file, const Bytes &b);
     void note_line(const std::string &label, const std::string &file, size_t line) { lines_[fnv1a64(label)] = {file, line}; }  // (a line added)

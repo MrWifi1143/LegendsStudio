@@ -10,6 +10,10 @@
 
 #include "../fb/flatbuf.h"
 #include "luadec.h"
+extern "C" {
+#include "lauxlib.h"
+#include "lua.h"
+}
 #include "message.h"
 
 namespace ls {
@@ -273,13 +277,16 @@ bool EventData::new_script(Game &g, const std::string &from, const std::string &
     for (const EvScript &s : scripts_) if (s.name == nm) { err = nm + " is taken"; return false; }
     EvScriptEdit *src = script_edit(g, from);
     if (!src) { err = "no script " + from; return false; }
-    std::string cls_from = script_class(from), cls = script_class(nm), path = "bin/haxe/release/event/" + nm + ".blua";
+    std::string cls_from = script_class(from), cls = script_class(nm), path = "bin/haxe/release/event/" + nm + ".blua";  // (cls_from: the record's spelling below)
     // the game's list of scripts: a record like from's {class, package, script, messages}
     Bytes &rec = trig_bytes_[kScriptRecords];
     if (rec.empty() && !read_path(g, kScriptRecords, rec)) { err = "no " + std::string(kScriptRecords); return false; }
     fb::Table r = fb::Table::root(fb::Buf{rec.data(), rec.size()});
     fb::Vec v = r.vec(0);
-    int at = -1;
+    int at = -1;  // (its record: by its script's path - its class's own spelling there, "EmptyEvent")
+    std::string from_path = "bin/haxe/release/event/" + lower(from) + ".blua";
+    for (uint32_t i = 0; v && i < v.count && at < 0; i++)
+        if (lower(std::string(v.table(i).string(2))) == from_path) at = (int)i, cls_from = std::string(v.table(i).string(0));
     for (uint32_t i = 0; v && i < v.count && at < 0; i++) if (lower(std::string(v.table(i).string(0))) == lower(cls_from)) at = (int)i;
     if (at < 0) { err = cls_from + " isn't in the game's list of scripts"; return false; }
     fb::GrowShape sh;
@@ -458,6 +465,95 @@ int EventData::add_own_trigger(Game &g, const EvTriggerDef &d, std::string &err)
     for (const auto &a : d.actions) for (const std::string &x : a.args) names_.emplace(fnv1a64(x), x);
     for (const auto &c : d.conds) names_.emplace(fnv1a64(c.work), c.work);
     return (int)triggers_.size() - 1;
+}
+
+namespace {
+int dump_writer(lua_State *, const void *p, size_t n, void *ud) {
+    Bytes &b = *(Bytes *)ud;
+    b.insert(b.end(), (const uint8_t *)p, (const uint8_t *)p + n);
+    return 0;
+}
+
+// Lua source compiled (the editor's Lua 5.3.6, as the game's: the same bytecode format) and read back
+bool lua_compile(const std::string &src, LuaProto &out, std::string &err) {
+    lua_State *L = luaL_newstate();
+    if (!L) { err = "no Lua"; return false; }
+    bool ok = luaL_loadbufferx(L, src.data(), src.size(), "=legends_studio", "t") == LUA_OK;
+    if (!ok) err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "doesn't compile";
+    Bytes b;
+    if (ok) ok = lua_dump(L, dump_writer, &b, 0) == 0;
+    lua_close(L);
+    return ok && lua_read(b, out, err);
+}
+
+LuaProto *proto_at(LuaProto &main, const std::vector<int> &path) {
+    LuaProto *p = &main;
+    for (int i : path) { if (i < 0 || i >= (int)p->protos.size()) return nullptr; p = &p->protos[(size_t)i]; }
+    return p;
+}
+
+// which of a function's upvalues it reads a key of (GETTABUP <upvalue>[<key>]): the command package's, _ENV's
+int upvalue_reading(const LuaProto &f, const std::string &key) {
+    for (uint32_t i : f.code) {
+        if ((i & 0x3f) != 6) continue;  // (GETTABUP)
+        uint32_t b = (i >> 23) & 0x1ff, c = (i >> 14) & 0x1ff;
+        if ((c & 0x100) && (c & 0xff) < f.k.size() && f.k[c & 0xff].kind == LuaConst::Str && f.k[c & 0xff].s == key) return (int)b;
+    }
+    return -1;
+}
+}  // namespace
+
+bool EventData::new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
+                               bool run, std::string &err) {
+    if (pts.empty()) { err = "no points to walk"; return false; }
+    // the template: a story event's script (an event proper: the player held, the characters ready) whose code has
+    // FObjMove and FObjMoveWait - Haxe leaves out what a script doesn't use, so EmptyEvent's has neither
+    const char *const like[] = {"ev_main_012610", "ev_main_012800"};
+    std::string from;
+    for (const char *l : like) for (const EvScript &sc : scripts_) if (sc.name == l && from.empty()) from = l;
+    if (from.empty()) { err = "no event script to make it from"; return false; }
+    if (!new_script(g, from, name, err)) return false;
+    EvScriptEdit &e = edits_[lower(name)];
+    LuaProto *body = nullptr;
+    for (const LuaMethod &m : e.methods) if (m.name == "Body") body = proto_at(e.code, m.path);
+    if (!body) { err = from + " has no Body"; return false; }
+    int up_pkg = upvalue_reading(*body, "FieldObjectCommand"), up_env = upvalue_reading(*body, "FnvHash64");
+    if (up_env < 0) up_env = upvalue_reading(*body, "_G");
+    if (up_pkg < 0 || up_env < 0) { err = from + "'s Body isn't as expected"; return false; }
+    // the new Body: r20 is the command package (an upvalue: the game's own, as EmptyEvent's Body has it)
+    std::string src = "local r20\nreturn function(a0)\n";
+    char line[256];
+    std::snprintf(line, sizeof line, "  local o = r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(\"%s\"))\n", npc.c_str());
+    src += line;
+    for (const auto &p : pts) {
+        std::snprintf(line, sizeof line, "  r20.FieldObjectCommand.FObjMove(o, %.3f, %.3f, %.3f, %s)\n  r20.FieldObjectCommand.FObjMoveWait(o)\n",
+                      p[0], p[2], p[1], run ? "true" : "false");  // (FObjMove's order: x, z, y)
+        src += line;
+    }
+    src += "  return 0\nend\n";
+    LuaProto chunk;
+    if (!lua_compile(src, chunk, err)) return false;
+    if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
+    LuaProto fn = chunk.protos[0];
+    // its upvalues taken from EmptyEvent's Body: r20 -> the command package, _ENV -> the globals
+    std::vector<std::pair<uint8_t, uint8_t>> ups;
+    for (size_t i = 0; i < fn.upvals.size(); i++) {
+        std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
+        if (nm == "r20") ups.push_back(body->upvals[(size_t)up_pkg]);
+        else if (nm == "_ENV") ups.push_back(body->upvals[(size_t)up_env]);
+        else { err = "an upvalue it can't have: " + nm; return false; }
+    }
+    fn.upvals = ups;
+    fn.upnames = std::vector<std::string>(ups.size());  // (stripped like the game's)
+    fn.source.clear(), fn.lines.clear(), fn.locals.clear();
+    *body = std::move(fn);
+    e.listing = lua_listing(e.code);
+    e.methods.clear();
+    for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == lower(script_class(name))) e.methods.push_back(m);
+    e.dirty = true;
+    text_.erase(lower(name));
+    names_.emplace(fnv1a64(npc), npc);
+    return true;
 }
 
 void EventData::restore_file(const std::string &file, const Bytes &b) {

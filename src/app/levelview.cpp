@@ -437,6 +437,9 @@ void LevelView::add_menu_items(Game &g, const float at[3]) {
         std::string lbl = npc ? "Talk event for " + level_->objects[sel_].name : "Talk event (select an NPC)";
         if (ImGui::MenuItem(lbl.c_str(), nullptr, false, npc)) add_talk(g, sel_);
         ImGui::SetItemTooltip("Talking to the NPC has it say a new line (change it in the NPC panel's Talk events, or the Events panel)");
+        std::string wl = npc ? "Walk route for " + level_->objects[sel_].name + "..." : "Walk route (select an NPC)";
+        if (ImGui::MenuItem(wl.c_str(), nullptr, false, npc)) start_route(sel_);
+        ImGui::SetItemTooltip("Click points in the level, then Done: talking to the NPC has it walk through them");
         if (ImGui::MenuItem("Trigger zone (shows a message)")) add_zone(g, at);
         ImGui::SetItemTooltip("A new zone here (3 m), and a trigger: walking in shows a new line. Edit both in the Events panel\n"
                               "(turn on the level view's Events to see it): run an event instead, change when...");
@@ -560,6 +563,92 @@ void LevelView::add_spawner(Game &g, const float at[3]) {
     status = add_status = "A new spawner here: " + from + " (a copy of the nearest). What it spawns: its panel";
 }
 
+// ---- walk routes
+
+bool LevelView::snap_to_nav(float p[3]) const {  // (onto the navmesh's triangle under it - the nearest in height)
+    if (!nav_on_ || nav_cpu_.empty()) return false;
+    float best = 1e30f, by = p[1];
+    for (size_t i = 0; i + 9 <= nav_cpu_.size(); i += 9) {
+        const float *a = &nav_cpu_[i], *b = a + 3, *c = a + 6;
+        float d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+        if (std::fabs(d) < 1e-9f) continue;
+        float u = ((b[2] - c[2]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[2] - c[2])) / d;
+        float v = ((c[2] - a[2]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[2] - c[2])) / d;
+        if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue;
+        float y = u * a[1] + v * b[1] + (1 - u - v) * c[1];
+        if (std::fabs(y - p[1]) < best) best = std::fabs(y - p[1]), by = y;
+    }
+    if (best > 5) return false;  // (none under it within 5 m: kept where it was clicked)
+    p[1] = by;
+    return true;
+}
+
+void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
+    const ImVec2 at(at_x, at_y);
+    if (!level_ || route_npc_ >= (int)level_->objects.size()) { route_npc_ = -1; return; }
+    const LevelObject &o = level_->objects[route_npc_];
+    float view[16], proj[16];
+    view_proj(w, h, view, proj);
+    auto screen = [&](const float p[3], ImVec2 &out) {
+        float v[4] = {p[0], p[1], p[2], 1}, e[4], c[4];
+        for (int r = 0; r < 4; r++) e[r] = view[r] * v[0] + view[4 + r] * v[1] + view[8 + r] * v[2] + view[12 + r] * v[3];
+        for (int r = 0; r < 4; r++) c[r] = proj[r] * e[0] + proj[4 + r] * e[1] + proj[8 + r] * e[2] + proj[12 + r] * e[3];
+        if (c[3] <= 0.01f) return false;
+        out = ImVec2(at.x + (c[0] / c[3] * 0.5f + 0.5f) * w, at.y + (0.5f - c[1] / c[3] * 0.5f) * h);
+        return true;
+    };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float start[3] = {o.world[12], o.world[13], o.world[14]};
+    ImVec2 prev, sp;
+    bool have = screen(start, prev);
+    if (have) dl->AddCircleFilled(prev, 6, IM_COL32(80, 200, 255, 255));
+    for (size_t i = 0; i < route_pts_.size(); i++) {
+        if (!screen(route_pts_[i].data(), sp)) { have = false; continue; }
+        if (have) dl->AddLine(prev, sp, IM_COL32(255, 210, 80, 255), 3);
+        dl->AddCircleFilled(sp, 6, IM_COL32(255, 210, 80, 255));
+        dl->AddText(ImVec2(sp.x + 8, sp.y - 8), IM_COL32_WHITE, std::to_string(i + 1).c_str());
+        prev = sp, have = true;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x + 8, at.y + 8));
+    ImGui::BeginChild("##route", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
+    ImGui::Text("Walk route for %s: %zu point(s)", o.name.c_str(), route_pts_.size());
+    ImGui::TextDisabled(nav_on_ && !nav_cpu_.empty() ? "Click the ground: points snap onto the navmesh." : "Click the ground (turn on Navmesh to snap onto it).");
+    ImGui::Checkbox("Run", &route_run_);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(route_pts_.empty());
+    if (ImGui::Button("Done")) finish_route(g);
+    ImGui::SetItemTooltip("A new event walking it through the points (the game finds the way between them over the navmesh),\nrun when you talk to it");
+    ImGui::SameLine();
+    if (ImGui::Button("Undo point")) route_pts_.pop_back();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) route_npc_ = -1, route_pts_.clear();
+    ImGui::EndChild();
+}
+
+void LevelView::finish_route(Game &g) {
+    if (!level_ || route_npc_ < 0) return;
+    EventData &ed = event_data();
+    std::string err, npc = level_->objects[route_npc_].name, name;
+    ed.load(g, err);
+    for (int n = 1; name.empty() || std::any_of(ed.scripts().begin(), ed.scripts().end(), [&](const EvScript &s) { return s.name == name; }); n++) {
+        char b[32];
+        std::snprintf(b, sizeof b, "ev_walk_%04d", n);
+        name = b;
+    }
+    const std::string file = EventData::own_trigger_path();
+    std::vector<std::pair<std::string, Bytes>> before;
+    if (const Bytes *b = ed.file_bytes(file)) before.push_back({file, *b});
+    if (!ed.new_walk_event(g, name, npc, route_pts_, route_run_, err)) { status = add_status = "Not made: " + err; return; }
+    EvTriggerDef d;
+    d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;                    // (npc_talk)
+    d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});      // (call_event)
+    if (ed.add_own_trigger(g, d, err) < 0) { status = add_status = "Not made: " + err; return; }
+    event_files_step("walk route for " + npc, before);
+    status = add_status = "Talking to " + npc + " has them walk the route (" + name + ": its points in the Events panel's Edit values)";
+    route_npc_ = -1, route_pts_.clear();
+}
+
 // "Add model": a searchable list of the game's models; the one picked goes where the menu was opened
 void LevelView::model_picker(Game &g) {
     if (picker_open_) ImGui::OpenPopup("Add model"), picker_open_ = false;
@@ -615,6 +704,7 @@ void LevelView::load_navmesh(Game &g) {
     if (nav_mesh_ >= nav_meshes_) nav_mesh_ = nav_loaded_mesh_ = 0;
     std::vector<float> tv, lv;
     size_t faces = 0;
+    nav_cpu_.clear();
     for (int mi = 0; mi < nav_meshes_; mi++) {
         if (nav_mesh_ >= 0 && mi != nav_mesh_) continue;  // (-1: all of them)
         const NavMesh &m = ms[mi];
@@ -628,7 +718,10 @@ void LevelView::load_navmesh(Game &g) {
             for (uint32_t k = 0; k < n; k++) y += m.pos[m.poly[a + k] * 3 + 1];
             float t = std::clamp((y / n - m.lo[1]) / span, 0.0f, 1.0f);  // (low: green, high: blue)
             const float c[3] = {0.15f + 0.2f * t, 0.85f - 0.35f * t, 0.35f + 0.6f * t};
-            for (uint32_t k = 1; k + 1 < n; k++) put(tv, m.poly[a], c), put(tv, m.poly[a + k], c), put(tv, m.poly[a + k + 1], c);
+            for (uint32_t k = 1; k + 1 < n; k++) {
+                put(tv, m.poly[a], c), put(tv, m.poly[a + k], c), put(tv, m.poly[a + k + 1], c);
+                for (uint32_t i : {m.poly[a], m.poly[a + k], m.poly[a + k + 1]}) nav_cpu_.insert(nav_cpu_.end(), {m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]});
+            }
             for (uint32_t k = 0; k < n; k++) {
                 static const float edge_out[3] = {0.55f, 0.05f, 0.05f}, edge_in[3] = {0.1f, 0.25f, 0.15f};
                 const float *ec = m.outer[a + k] ? edge_out : edge_in;
@@ -1349,7 +1442,14 @@ bool LevelView::window(Game &g) {
         }
         on_gizmo = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
     }
-    if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (route_npc_ >= 0) route_ui(g, at.x, at.y, w, h);
+    if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && route_npc_ >= 0) {  // (a route's next point)
+        float p[3];
+        if (pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h, p) >= 0) {
+            snap_to_nav(p);
+            route_pts_.push_back({p[0], p[1], p[2]});
+        }
+    } else if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         std::string z = ev_on_ ? pick_zone(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h) : "";
         if (!z.empty()) ev_sel_ = z, ev_built_ = false, zone_clicked = true;  // (a zone: the Events panel shows it)
         else sel_ = pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h);

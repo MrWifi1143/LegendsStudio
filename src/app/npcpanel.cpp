@@ -534,6 +534,10 @@ void npc_window(Game &g, LevelView &lv) {
                 ImGui::PopID();
             }
             if (ImGui::SmallButton("Add a talk event")) { lv.add_talk(g, lv.selected()); ImGui::End(); return; }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Walk route...")) lv.start_route(lv.selected());
+            ImGui::SetItemTooltip("Click points in the level (onto the navmesh when it's shown), then Done: talking to it\n"
+                                  "has it walk through them - the game finds the way between them over the navmesh");
             ImGui::SetItemTooltip("Talking to it says a new line (then change the line here, or run an event instead)");
             if (!lv.add_status.empty()) ImGui::TextDisabled("%s", lv.add_status.c_str());
         }

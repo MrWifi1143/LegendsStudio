@@ -139,6 +139,14 @@ Editor's First Request" in the request tracker, with its own objective), and tal
 (The game has room for only its own 151 trigger files - a 152nd crashed it at boot - so built triggers go into
 trigger_global.bin, grown. Requests open only once the story allows them: before phase 12000 the request menu is off.)
 
+**NPC walk routes.** Select an NPC > NPC panel **Walk route...** (or Add > Walk route): click points in the level
+(with the level view's Navmesh on they snap onto the walkable surface), then **Done**. The editor makes an event that
+walks the NPC through them - written as Lua and compiled by the editor's own Lua 5.3 into the game's bytecode (a copy of
+a story event, its Body replaced: FObjMove + FObjMoveWait per point) - and a trigger: talking to the NPC runs it. The
+game's navigator finds the way between the points over the navmesh. Checked in the game: a new villager walked to the
+gate, across, and back. (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
+routes - no NPC uses one - so NPCs walk in events, as the game's own do.)
+
 **New events.** Everything is made from a copy, then changed:
 - **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
   metre over at each of its story stages; move it with the gizmo.

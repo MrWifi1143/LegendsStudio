@@ -560,6 +560,40 @@ int main(int argc, char **argv) {
             int k = ed.add_message_trigger(g, argv[a + 3], true, argv[a + 4], argv[a + 4], argv[a + 5], label, err);
             if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s (%s) - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
+        } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "movescan") {
+            // (the scripts moving one character the most: FObjMove per object, and their camera / message counts)
+            for (const EvScript &sc : ed.scripts()) {
+                EvScriptEdit *e = ed.script_edit(g, sc.name);
+                if (!e) continue;
+                std::map<std::string, int> moves;
+                int cams = 0, msgs = 0, stmts = 0;
+                for (const LuaMethod &m : e->methods)
+                    for (const LuaStmt &st : e->listing.stmts[m.path]) {
+                        stmts++;
+                        const std::string &t = st.text;
+                        cams += t.find("Camera") != std::string::npos;
+                        msgs += t.find("Msg") != std::string::npos;
+                        size_t k = t.find("FObjMove(");
+                        if (k == std::string::npos) continue;
+                        size_t q1 = t.find('"', k), q2 = q1 == std::string::npos ? q1 : t.find('"', q1 + 1);
+                        if (q2 != std::string::npos) moves[t.substr(q1 + 1, q2 - q1 - 1)]++;
+                    }
+                for (auto &[o, n] : moves)
+                    if (n >= 4) std::printf("%3d moves %-28s %-24s stmts %3d cams %2d msgs %2d\n", n, o.c_str(), sc.name.c_str(), stmts, cams, msgs);
+            }
+        } else if (cmd == "events" && argc - a > 8 && std::string(argv[a + 2]) == "walkroute") {
+            // --mod <dir> events walkroute <npc> <script name> <run 0|1> x y z [x y z...]: talking to the NPC has them walk
+            // through the points (a new event, its Body compiled)
+            std::string npc = argv[a + 3], name = argv[a + 4];
+            std::vector<std::array<float, 3>> pts;
+            for (int i = a + 6; i + 2 < argc; i += 3) pts.push_back({(float)std::atof(argv[i]), (float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2])});
+            if (!ed.new_walk_event(g, name, npc, pts, std::atoi(argv[a + 5]) != 0, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            EvTriggerDef d;
+            d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;
+            d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});  // (call_event)
+            int k = ed.add_own_trigger(g, d, err);
+            if (k < 0 || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s - saved\n%s", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.script_text(g, name).c_str());
         } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "newscript") {
             // --mod <dir> events newscript <from> <name>: a new event script, a copy of from's (its class renamed)
             if (!ed.new_script(g, argv[a + 3], argv[a + 4], err) || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

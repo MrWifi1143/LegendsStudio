@@ -149,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.14.0-alpha";
+static const char *kVersion = "0.15.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1450,6 +1450,27 @@ int main(int argc, char **argv) {
         float at[3];
         if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at);
         else play_game(nullptr);
+    }
+    if (const char *tr = std::getenv("LS_TEST_ROUTE"); tr && g.lv.is_open()) {  // (tests: "x y z x y z...": an NPC at the first, a walk route through the rest)
+        std::vector<float> v;
+        for (const char *p = tr; *p;) { char *e; float f = std::strtof(p, &e); if (e == p) break; v.push_back(f), p = e; }
+        if (v.size() >= 6) {
+            g.lv.show_navmesh(*g.game, true);
+            g.lv.navmesh_now(*g.game);
+            g.lv.add_npc(*g.game, v.data());
+            int npc = g.lv.selected();
+            g.lv.start_route(npc);
+            for (size_t i = 3; i + 2 < v.size(); i += 3) {
+                float p[3] = {v[i], v[i + 1] + 2.0f, v[i + 2]};  // (2 m up: snapping brings it down onto the navmesh)
+                bool on = g.lv.route_add(p);
+                logf("route test: point %.1f %.1f %.1f (onto the navmesh: %d)", p[0], p[1], p[2], on);
+            }
+            if (!std::getenv("LS_TEST_ROUTE_KEEP")) {
+                size_t t0 = event_data().triggers().size();
+                g.lv.route_done(*g.game);
+                logf("  done: %s (%zu -> %zu triggers)", g.lv.add_status.c_str(), t0, event_data().triggers().size());
+            }
+        }
     }
     if (const char *ta = std::getenv("LS_TEST_ADD"); ta && g.lv.is_open()) {  // (tests: "x y z" - the Add menu's things there, then undone)
         float at[3] = {0, 0, 0};

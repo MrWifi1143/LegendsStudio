@@ -3,6 +3,7 @@
 // selection (Level::set_world writes the game's own placement bytes).
 #pragma once
 #include <functional>
+#include <array>
 #include <map>
 #include <cstdlib>
 #include <memory>
@@ -71,6 +72,13 @@ public:
     void add_spawner(Game &g, const float at[3]);                // (a copy of the nearest Pokemon spawner, there)
     bool set_npc_character(Game &g, int npc, uint64_t chara);    // (Arceus: its look)
     std::string add_status;  // (the last addition: what was made)
+    // a walk route for an NPC (Arceus): points clicked in the view (on the navmesh when it's shown), then made an event
+    // that walks it through them, run when you talk to it
+    void start_route(int npc) { route_npc_ = npc, route_pts_.clear(); }
+    bool route_active() const { return route_npc_ >= 0; }
+    bool route_add(float p[3]) { if (route_npc_ < 0) return false; bool on = snap_to_nav(p); route_pts_.push_back({p[0], p[1], p[2]}); return on; }  // (tests)
+    void route_done(Game &g) { finish_route(g); }  // (tests)
+    void navmesh_now(Game &g) { if (nav_on_ && (nav_loaded_ != nav_file_ || nav_loaded_mesh_ != nav_mesh_)) load_navmesh(g); }  // (loaded at once, not next frame)
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();
@@ -156,6 +164,13 @@ private:
     // the navmesh overlay (formats/navmesh.h): where characters can walk, translucent over the level; its outer
     // edges (no walkable face beyond) drawn darker
     bool nav_on_ = false;
+    std::vector<float> nav_cpu_;  // (the navmesh shown: its triangles, 9 floats each, for snapping points onto it)
+    bool snap_to_nav(float p[3]) const;
+    int route_npc_ = -1;
+    std::vector<std::array<float, 3>> route_pts_;
+    bool route_run_ = false;
+    void route_ui(Game &g, float at_x, float at_y, int w, int h);
+    void finish_route(Game &g);
     std::vector<std::string> nav_files_;  // (this level's first)
     int nav_file_ = 0, nav_mesh_ = 0, nav_meshes_ = 0, nav_loaded_ = -1, nav_loaded_mesh_ = -1;
     unsigned nav_vao_ = 0, nav_vbo_ = 0, nav_lvao_ = 0, nav_lvbo_ = 0;
