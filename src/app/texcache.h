@@ -47,6 +47,14 @@ struct DrawMaterial {
     float discard = -1;  // alpha test threshold (-1 none)
     bool helper = false; // shadow casters, occluders, decals and the like (drawn only on request)
     float flat[3] = {0.7f, 0.7f, 0.72f};  // the colour without textures
+    // characters (IkCharacter): toon shading (a shadowed tone instead of falling light), and their colour layers
+    // from a palette texture (ColorTableMap): columns BaseColorIndex1..4 of ColorTableDivideNumber, lit row / shadow row
+    bool toon = false;
+    std::array<float, 4> shadow = {0.6f, 0.5f, 0.5f, 0};
+    std::string color_table;
+    int ct_div = 32;
+    std::array<int, 4> ct_index = {1, 1, 1, 1};
+    std::string ao;  // (an occlusion map over the first uvs)
     // terrain (shader "Terrain"): up to 8 layers' colour maps, each tiled by its SplatST, blended by the splat map's
     // two array layers (RGBA, RGBA)
     bool terrain = false;
@@ -65,6 +73,8 @@ public:
     void set_flat(const float c[3], float lift = 0);
     void set_vertex_colors(bool lit = true);
     void set_material(const DrawMaterial &m, bool textured, const float tint[4] = nullptr);
+    void set_view(const float eye[3], float fog);  // (lighting: where the camera is, how thick the distance haze)
+    void sky();                                    // a sky gradient over the whole target (before the scene)
     unsigned program() const { return prog_; }
     std::string log;
 
@@ -72,6 +82,8 @@ private:
     unsigned prog_ = 0;
     int u_mvp = -1, u_model = -1, u_mode = -1, u_color = -1, u_base = -1, u_layer = -1, u_uvso = -1, u_has_alb = -1, u_has_lym = -1,
         u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
+    int u_eye = -1, u_fog = -1, u_toon = -1, u_shadow = -1, u_has_ct = -1, u_ctidx = -1, u_ctdiv = -1, u_has_ao = -1;
+    unsigned sky_vao_ = 0, sky_vbo_ = 0;
 };
 
 }  // namespace ls

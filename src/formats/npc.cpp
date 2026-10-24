@@ -1,10 +1,12 @@
 #include "npc.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 #include "../fb/flatbuf.h"
 #include "model.h"
+#include "material.h"
 #include "message.h"
 #include "scene.h"
 
@@ -20,6 +22,8 @@ static bool read_path(Game &g, const std::string &p, Bytes &out) {
     std::string err;
     return i >= 0 && g.read(g.files()[i], out, err);
 }
+
+static void strings_in(const Bytes &b, std::vector<std::string> &out);
 
 // "dir/name.ext", or as Z-A stores it, "dir/name_/name_0.ext" / "dir/name_0.ext"
 static bool read_any(Game &g, const std::string &path, Bytes &out, std::string *found = nullptr) {
@@ -87,6 +91,66 @@ bool NpcData::load(Game &g, std::string &err) {
     *this = NpcData();
     loaded_ = true;
     if (g.kind() == GameKind::Arceus) {
+        // the characters: each one's models, its body and its idle (the body's motion folder: the wait loop its
+        // resource list (.tracr) names)
+        Bytes cb;
+        int ci = g.find(0xa9dd65d3b72d71e3ull);
+        std::string ce;
+        if (ci >= 0 && g.read(g.files()[ci], cb, ce)) {
+            fb::Table r = fb::Table::root(fb::Buf{cb.data(), cb.size()});
+            fb::Vec v = r.vec(0);
+            auto strs = [](fb::Table t, int f) {
+                std::vector<std::string> out;
+                fb::Vec sv = t.vec(f);
+                for (uint32_t k = 0; k < sv.count && sv.fits(4); k++) out.emplace_back(sv.string(k));
+                return out;
+            };
+            for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+                fb::Table t = v.table(i);
+                std::vector<std::string> models = strs(t.table(4), 1), motions = strs(t.table(3), 1);
+                std::string body, idle;
+                for (const std::string &m : models)
+                    if (m.find("/model/base/") != std::string::npos && m.size() > 6) body = m.substr(0, m.size() - 6) + ".trskl";
+                if (!motions.empty() && motions[0].size() > 6) {
+                    Bytes rb;
+                    std::string tracr = motions[0].substr(0, motions[0].size() - 6) + ".tracr";
+                    std::vector<std::string> ss;
+                    if (read_path(g, tracr, rb)) strings_in(rb, ss);
+                    for (const std::string &x : ss)
+                        if (x.size() > 22 && x.compare(x.size() - 22, 22, "_02001_wait01_loop.tranm") == 0) idle = path_dir(tracr) + x;
+                    for (const std::string &x : ss)  // (else a plain "_NNNNN_wait01_loop", not a chair's or the like)
+                        if (idle.empty() && x.size() > 24 && x.compare(x.size() - 18, 18, "_wait01_loop.tranm") == 0 &&
+                            std::isdigit((unsigned char)x[x.size() - 19]))
+                            idle = path_dir(tracr) + x;
+                    if (idle.empty())
+                        for (const std::string &x : ss)
+                            if (x.find("wait01_loop.tranm") != std::string::npos) { idle = path_dir(tracr) + x; break; }
+                }
+                // its colours (9 {1..9 [per model: a byte]}): each model's three layer colours (RGB, RGB, RGB); the
+                // body's first, the skin
+                fb::Table ct = t.table(9);
+                auto col = [&](int k, size_t j) {  // (0xRRGGBB, or -1 when unset)
+                    int c[3];
+                    for (int q = 0; q < 3; q++) {
+                        fb::Vec cv = ct.vec(1 + k * 3 + q);
+                        c[q] = j < cv.count && cv.fits(4) ? (int)cv.scalar<int32_t>(j) & 255 : 0;
+                    }
+                    return c[0] | c[1] | c[2] ? c[0] << 16 | c[1] << 8 | c[2] : -1;
+                };
+                int skin = -1;
+                for (size_t j = 0; j < models.size(); j++)
+                    if (models[j].find("/model/base/") != std::string::npos) skin = col(0, j);
+                std::vector<NpcPart> &parts = arceus_chars_[t.scalar<uint64_t>(0)];
+                for (size_t j = 0; j < models.size(); j++) {
+                    const std::string &m = models[j];
+                    if (m.empty() || m.find("/model/base/") != std::string::npos) continue;
+                    NpcPart p;
+                    p.model = m, p.idle = idle, p.body = body;
+                    if (ct.ok) p.colors["#layers"] = {col(0, j), col(1, j), col(2, j), skin};
+                    parts.push_back(p);
+                }
+            }
+        }
         // the talk tables: lines by NPC name (its area and story prefix left out: "area00_s01_npc_senior" -> "npc_senior")
         for (const FileRef &f : g.files()) {
             if (f.path.rfind("bin/event/event_progress/npc_talk_table/", 0) != 0 || f.path.size() < 5) continue;
@@ -145,10 +209,27 @@ bool NpcData::load(Game &g, std::string &err) {
                                     if (!cn.empty() && cn != "force") w += (w.empty() ? "" : ", ") + cn;
                                 }
                     if (!w.empty()) n.when += (n.when.empty() ? "" : " | ") + w;
+                    SpawnWhen sw;  // (the same, for the story filter)
+                    if (const fb::DVal *el = fld(d, ac, "element"))
+                        for (const fb::DVal &x : el->items) {
+                            std::vector<NpcCond> any;
+                            if (const fb::DVal *ps = fld(d, x, "param"))
+                                for (const fb::DVal &p : ps->items) {
+                                    NpcCond c;
+                                    c.name = str(d, p, "condition");
+                                    if (const fb::DVal *o = fld(d, p, "op"); o && o->raw.size() == 4) std::memcpy(&c.op, o->raw.data(), 4);
+                                    if (const fb::DVal *pa = fld(d, p, "param"))
+                                        for (const fb::DVal &v : pa->items) c.params.push_back(v.kind == fb::DVal::String ? v.str : fb::scalar_text(v.base, v.raw.data()));
+                                    if (c.name == "phase_condition")
+                                        for (const std::string &v : c.params) phase_marks_.push_back(std::atoi(v.c_str()));
+                                    any.push_back(std::move(c));
+                                }
+                            if (!any.empty()) sw.elements.push_back(std::move(any));
+                        }
                     if (const fb::DVal *so = fld(d, ac, "spawnerObjectInfoList"))
                         for (const fb::DVal &o : so->items) {
                             std::string on = str(d, o, "objectName");
-                            if (!on.empty()) object_npc_[on] = n.id;
+                            if (!on.empty()) object_npc_[on] = n.id, object_when_[on] = sw;
                         }
                 }
                 if (n.when.empty()) n.when = "always";
@@ -157,6 +238,8 @@ bool NpcData::load(Game &g, std::string &err) {
         }
     }
     tables.push_back(std::move(sp));
+    std::sort(phase_marks_.begin(), phase_marks_.end());
+    phase_marks_.erase(std::unique(phase_marks_.begin(), phase_marks_.end()), phase_marks_.end());
     // looks
     Table assets, tmpl;
     std::string e2;
@@ -295,6 +378,41 @@ bool NpcData::add_line(Game &g, NpcInfo &n, int variant, const std::string &text
     return true;
 }
 
+bool cond_holds(const NpcCond &c, const StoryState &s) {
+    const std::string &n = c.name;
+    if (n == "time_noon_condition") return s.day;
+    if (n == "time_night_condition") return !s.day;
+    if (n == "phase_condition" && !c.params.empty()) {
+        int a = std::atoi(c.params[0].c_str()), b = c.params.size() > 1 ? std::atoi(c.params[1].c_str()) : a, v = s.phase;
+        switch (c.op) {  // (the operators as the game's data reads: 1 =, 2 !=, 3 <, 4 <=, 5 >, 6 >=, 7 / 8 / 100 ranges)
+        case 1: return v == a;
+        case 2: return v != a;
+        case 3: return v < a;
+        case 4: return v <= a;
+        case 5: return v > a;
+        case 6: return v >= a;
+        case 7: return v > a && v < b;
+        case 8: case 100: return v >= a && v <= b;
+        default: return true;
+        }
+    }
+    return true;  // (force, flags, quests, zones: what the editor can't know)
+}
+
+bool spawn_visible(const SpawnWhen &w, const StoryState &s) {
+    for (const std::vector<NpcCond> &any : w.elements) {
+        bool ok = false;
+        for (const NpcCond &c : any) ok |= cond_holds(c, s);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+const SpawnWhen *NpcData::when_of(const std::string &name) const {
+    auto it = object_when_.find(name);
+    return it == object_when_.end() ? nullptr : &it->second;
+}
+
 NpcInfo *NpcData::by_object(const std::string &name) {
     auto it = object_npc_.find(name);
     if (it == object_npc_.end()) return nullptr;
@@ -323,10 +441,49 @@ static void strings_in(const Bytes &b, std::vector<std::string> &out) {  // (pri
     if (cur.size() >= 4) out.push_back(cur);
 }
 
-std::vector<std::string> NpcData::parts(Game &g, const std::string &asset) {
+std::vector<NpcPart> NpcData::arceus_look(uint64_t chara) const {
+    auto it = arceus_chars_.find(chara);
+    return it == arceus_chars_.end() ? std::vector<NpcPart>() : it->second;
+}
+
+std::string NpcPart::key() const {
+    std::string k = "npc:" + model + "|" + idle + "|" + body + "|";
+    for (auto &[m, c] : colors) k += m + "=" + std::to_string(c[0]) + "," + std::to_string(c[1]) + "," + std::to_string(c[2]) + "," + std::to_string(c[3]) + ";";
+    return k;
+}
+
+bool NpcPart::parse(const std::string &key, NpcPart &o) {
+    if (key.rfind("npc:", 0) != 0) return false;
+    size_t a = key.find('|', 4), m = a == std::string::npos ? a : key.find('|', a + 1);
+    size_t b = m == std::string::npos ? m : key.find('|', m + 1);
+    if (b == std::string::npos) return false;
+    o.model = key.substr(4, a - 4), o.idle = key.substr(a + 1, m - a - 1), o.body = key.substr(m + 1, b - m - 1), o.colors.clear();
+    for (size_t p = b + 1; p < key.size();) {
+        size_t e = key.find(';', p), q = key.find('=', p);
+        if (e == std::string::npos || q == std::string::npos || q > e) break;
+        std::array<int, 4> c{};
+        std::sscanf(key.c_str() + q + 1, "%d,%d,%d,%d", &c[0], &c[1], &c[2], &c[3]);
+        o.colors[key.substr(p, q - p)] = c;
+        p = e + 1;
+    }
+    return true;
+}
+
+std::string NpcData::idle_in(Game &g, const std::string &dir) {  // a motion folder's idle loop
+    if (idles_.empty())
+        for (const FileRef &f : g.files())
+            if (f.path.size() > 24 && f.path.compare(f.path.size() - 24, 24, "defaultwait01_loop.tranm") == 0) idles_[path_dir(f.path)].push_back(f.path);
+    auto it = idles_.find(dir);
+    if (it == idles_.end() || it->second.empty()) return "";
+    std::string best = it->second[0];  // (the plain one: "<id>_00001_defaultwait01_loop")
+    for (const std::string &p : it->second) if (p.find("_00001_") != std::string::npos) best = p;
+    return best;
+}
+
+std::vector<NpcPart> NpcData::look(Game &g, const std::string &asset) {
     auto c = parts_cache_.find(asset);
     if (c != parts_cache_.end()) return c->second;
-    std::vector<std::string> &out = parts_cache_[asset];
+    std::vector<NpcPart> &out = parts_cache_[asset];
     auto at = asset_templates_.find(asset);
     if (at == asset_templates_.end()) return out;
     for (int tid : at->second) {
@@ -339,6 +496,7 @@ std::vector<std::string> NpcData::parts(Game &g, const std::string &asset) {
         std::string err;
         if (!sc.parse(tb, err)) continue;
         std::string ccdatam, variant;
+        std::vector<std::string> models;
         std::vector<const SceneEntry *> stack;
         for (const SceneEntry &e : sc.entries) stack.push_back(&e);
         while (!stack.empty()) {
@@ -349,13 +507,20 @@ std::vector<std::string> NpcData::parts(Game &g, const std::string &asset) {
             fb::Table t = fb::Table::root(fb::Buf{tb.data() + e->data, e->size});
             if (e->type == "trinity_ModelComponent") {
                 std::string m(t.string(0));
-                if (!m.empty()) out.push_back(path_normalize(path_dir(tpath) + m));
+                if (!m.empty()) models.push_back(path_normalize(path_dir(tpath) + m));
             } else if (e->type == "trinity_CharacterCreationMasterComponent") {
                 fb::Vec v = t.vec(15);
                 if (v.count && v.fits(4)) ccdatam = v.table(0).string(1), variant = v.table(0).string(2);
             }
         }
-        if (!ccdatam.empty()) {  // a human: its character's parts
+        for (const std::string &m : models) {  // (a model of its own: Pokemon, unique characters)
+            NpcPart p;
+            p.model = m;
+            std::string d = path_dir(m);
+            if (size_t k = d.find("/model_"); k != std::string::npos) p.idle = idle_in(g, d.substr(0, k) + "/motion_" + d.substr(k + 7));
+            out.push_back(p);
+        }
+        if (!ccdatam.empty()) {  // a human made of parts: .ccdatam -> the variant's .ccdata -> its parts and colours
             Bytes cm, cd;
             if (!read_path(g, ccdatam, cm)) continue;
             std::vector<std::string> ss;
@@ -365,13 +530,90 @@ std::vector<std::string> NpcData::parts(Game &g, const std::string &asset) {
                 if (ss[i].size() > 7 && ss[i].compare(ss[i].size() - 7, 7, ".ccdata") == 0 && (ccdata.empty() || (i + 1 < ss.size() && ss[i + 1] == variant)))
                     ccdata = path_normalize(path_dir(ccdatam) + ss[i]);
             if (ccdata.empty() || !read_path(g, ccdata, cd)) continue;
+            std::string cdir = path_dir(ccdata), idle;
             ss.clear();
             strings_in(cd, ss);
-            for (const std::string &s : ss)
-                if (s.size() > 6 && s.compare(s.size() - 6, 6, ".trmdl") == 0) {
-                    std::string m = path_normalize(path_dir(ccdata) + s);
-                    if (std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
+            for (const std::string &x : ss)  // (the base body's motion folder: its idle)
+                if (x.size() > 11 && x.compare(x.size() - 11, 11, "_base.tracn") == 0 && idle.empty()) idle = idle_in(g, path_dir(path_normalize(cdir + x)));
+            std::string vname = variant.substr(variant.rfind('_') + 1);  // ("tr0048_00_fa01_ra02" -> "ra02")
+            fb::Table root = fb::Table::root(fb::Buf{cd.data(), cd.size()});
+            // the variant's colour options: part -> (option set name -> value)
+            std::map<std::string, std::map<std::string, int>> options;
+            fb::Vec vars = root.vec(3);
+            for (uint32_t i = 0; i < vars.count && vars.fits(4); i++) {
+                fb::Table v = vars.table(i);
+                if (std::string(v.string(0)) != vname && vars.count > 1) continue;
+                fb::Vec ps = v.vec(1);
+                for (uint32_t k = 0; k < ps.count && ps.fits(4); k++) {
+                    fb::Table pt = ps.table(k);
+                    fb::Vec os = pt.vec(2);
+                    for (uint32_t q = 0; q < os.count && os.fits(4); q++) options[std::string(pt.string(0))][std::string(os.table(q).string(0))] = os.table(q).scalar<int32_t>(1);
                 }
+                break;
+            }
+            fb::Vec parts = root.vec(0);
+            std::string body;  // (the "default" part: the body, a skeleton without meshes)
+            for (uint32_t i = 0; i < parts.count && parts.fits(4); i++) {
+                std::string model(parts.table(i).string(2));
+                if (model.find("/model_cc_base/") != std::string::npos && model.size() > 6)
+                    body = path_normalize(cdir + model.substr(0, model.size() - 6) + ".trskl");
+            }
+            for (uint32_t i = 0; i < parts.count && parts.fits(4); i++) {
+                fb::Table pt = parts.table(i);
+                std::string pname(pt.string(0)), model(pt.string(2)), mmt(pt.string(3)), variation(pt.string(5));
+                if (model.empty() || model.find("/model_cc_base/") != std::string::npos) continue;
+                NpcPart p;
+                p.model = path_normalize(cdir + model);
+                bool dup = false;  // (the template's own model named again)
+                for (const NpcPart &q : out) dup |= q.model == p.model;
+                if (dup) continue;
+                p.idle = idle;
+                p.body = body;
+                // its colours: each material's indices from its .trmtr, moved by the options its .trmmt ties to them
+                auto oit = options.find(pname);
+                if (!mmt.empty() && oit != options.end()) {
+                    std::map<std::string, Material> mats;
+                    std::string e4;
+                    load_materials(g, p.model, mats, e4);
+                    Bytes mb;
+                    if (read_path(g, path_normalize(cdir + mmt), mb)) {
+                        fb::Table mr = fb::Table::root(fb::Buf{mb.data(), mb.size()});
+                        fb::Vec mvars = mr.vec(2);
+                        for (uint32_t a = 0; a < mvars.count && mvars.fits(4); a++) {
+                            fb::Table mv = mvars.table(a);
+                            if (!variation.empty() && std::string(mv.string(0)) != variation) continue;
+                            fb::Vec sets = mv.vec(3);
+                            for (uint32_t b = 0; b < sets.count && sets.fits(4); b++) {
+                                fb::Table st = sets.table(b);
+                                auto ov = oit->second.find(std::string(st.string(0)));
+                                if (ov == oit->second.end()) continue;
+                                fb::Vec ms = st.table(10).vec(1);
+                                for (uint32_t q = 0; q < ms.count && ms.fits(4); q++) {
+                                    fb::Table mt = ms.table(q);
+                                    std::string mname(mt.string(0));
+                                    auto mi = mats.find(mname);
+                                    std::array<int, 4> idx{};
+                                    for (int k = 0; k < 4; k++) idx[k] = mi == mats.end() ? 1 : mi->second.integer("BaseColorIndex" + std::to_string(k + 1), 1);
+                                    if (p.colors.count(mname)) idx = p.colors[mname];
+                                    fb::Vec prm = mt.vec(4);  // ({0 parameter, 1 group}: the palette's columns come in groups
+                                                              // (4: the skin tones...); the option moves it on in its group)
+                                    for (uint32_t w = 0; w < prm.count && prm.fits(4); w++) {
+                                        fb::Table pr = prm.table(w);
+                                        std::string pn(pr.string(0));
+                                        if (pn.rfind("BaseColorIndex", 0) != 0) continue;
+                                        int k = std::atoi(pn.c_str() + 14) - 1, grp = std::max(1, pr.has(1) ? pr.scalar<int32_t>(1) : 4);
+                                        if (k < 0 || k >= 4 || mi == mats.end()) continue;
+                                        int base = mi->second.integer(pn, 1), g0 = (base - 1) / grp * grp + 1;
+                                        idx[k] = g0 + ((base - g0 + ov->second) % grp + grp) % grp;
+                                    }
+                                    p.colors[mname] = idx;
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push_back(p);
+            }
         }
         if (!out.empty()) break;
     }

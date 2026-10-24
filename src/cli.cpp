@@ -22,6 +22,7 @@
 #include "fb/flatbuf.h"
 #include "fb/inspect.h"
 #include "fb/reflection.h"
+#include "formats/material.h"
 #include "formats/level.h"
 #include "formats/gltf.h"
 #include "formats/importer.h"
@@ -425,7 +426,13 @@ int main(int argc, char **argv) {
             if (!n) continue;
             found++;
             if (shown++ >= max) continue;
-            std::vector<std::string> parts = nd.parts(g, n->asset);
+            std::vector<NpcPart> lk = nd.look(g, n->asset);
+            std::vector<std::string> parts;
+            for (const NpcPart &p : lk) {
+                std::string c;
+                for (auto &[m, x] : p.colors) c += " " + m + "=" + std::to_string(x[0]) + "," + std::to_string(x[1]) + "," + std::to_string(x[2]) + "," + std::to_string(x[3]);
+                parts.push_back(p.model + "  idle " + (p.idle.empty() ? "-" : p.idle.substr(p.idle.rfind('/') + 1)) + c);
+            }
             std::printf("%s  ->  %s  look %s (%zu parts)  when: %s  at %.1f %.1f %.1f\n", o.name.c_str(), n->id.c_str(), n->asset.c_str(), parts.size(),
                         n->when.c_str(), o.world[12], o.world[13], o.world[14]);
             for (size_t i = 0; i < parts.size() && i < 4; i++) std::printf("     part %s\n", parts[i].c_str());
@@ -520,6 +527,18 @@ int main(int argc, char **argv) {
             if (!g.write_mod(g.files()[fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s (%zu bytes) into the mod\n", p.c_str(), b.size());
         }
+    } else if (cmd == "mats" && argc - a > 2) {  // mats <model.trmdl>: its materials (shader, options, textures, values)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        std::map<std::string, Material> ms;
+        if (!load_materials(g, argv[a + 2], ms, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (auto &[n, m] : ms) {
+            std::printf("%s: %s\n", n.c_str(), m.shader.c_str());
+            for (auto &[k, v] : m.options) std::printf("  opt %s = %s\n", k.c_str(), v.c_str());
+            for (auto &[k, v] : m.textures) std::printf("  tex %s = %s\n", k.c_str(), v.c_str());
+            for (auto &[k, v] : m.ints) std::printf("  int %s = %d\n", k.c_str(), v);
+            for (auto &[k, v] : m.floats) std::printf("  float %s = %g\n", k.c_str(), v);
+            for (auto &[k, v] : m.vec4s) std::printf("  vec4 %s = %g %g %g %g\n", k.c_str(), v[0], v[1], v[2], v[3]);
+        }
     } else if (cmd == "model" && argc - a > 2) {  // model <path.trmdl>: what the level view reads of it
         g.names().load_list(names_default());
         Model md;
@@ -544,6 +563,12 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 16; k++) worst = std::max(worst, std::fabs(skin[j * 16 + k] - (k % 5 == 0 ? 1.0f : 0.0f)));
         std::printf("%zu bones, %zu joints, %zu vertices (%s), rest pose vs bind matrices: max error %g\n", sk.bones.size(),
                     sk.inverse_bind.size(), md.pos.size() / 3, md.joints.empty() ? "not skinned" : "skinned", worst);
+        {
+            int jlo = 1 << 30, jhi = -1;
+            for (size_t v = 0; v < md.joints.size(); v++)
+                if (md.weights[v] > 0) jlo = std::min(jlo, (int)md.joints[v]), jhi = std::max(jhi, (int)md.joints[v]);
+            if (jhi >= 0) std::printf("blend indices %d..%d\n", jlo, jhi);
+        }
         if (argc - a > 3) {
             Bytes ab;
             int ai = g.find(fnv1a64(argv[a + 3]));

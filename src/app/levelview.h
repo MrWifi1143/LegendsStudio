@@ -10,6 +10,7 @@
 #include "../formats/level.h"
 #include "../formats/model.h"
 #include "texcache.h"
+#include "../formats/npc.h"
 
 namespace ls {
 
@@ -33,6 +34,9 @@ public:
     int find_object(const std::string &part) const;
     void note_change(const char *what);  // (before the selection's placement changes: for undo)
     void sync_models();
+    bool hidden(int obj) const { return obj >= 0 && obj < (int)hidden_.size() && hidden_[obj]; }  // (the story / distance filter)
+    bool has_npcs() const { return has_npcs_; }
+    void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     void add_npcs(Game &g, Level &lv);
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
@@ -75,10 +79,18 @@ private:
     unsigned fbo_ = 0, tex_ = 0, depth_ = 0;
     int tw_ = 0, th_ = 0;
     bool textured_ = true;  // the game's textures (else a colour per material)
+    // which NPCs show: by the story (a phase, day / night) and near the camera
+    void update_hidden(Game &g);
+    bool story_on_ = false, has_npcs_ = false;
+    StoryState story_;
+    float npc_radius_ = 0;  // (metres; 0: all)
+    std::vector<char> hidden_;
+    std::vector<int> layer_chapter_;
     float target_[3] = {0, 0, 0}, yaw_ = 0.7f, pitch_ = 0.5f, dist_ = 60;
     int op_ = 0;            // 0 move, 1 rotate, 2 scale
     bool local_ = false;    // gizmo in the object's own axes
     bool helpers_ = false;  // also draw shadow / occluder / dither meshes
+    bool fog_ = true;       // distance haze
     bool see_in_ = true;    // back faces culled: walls facing away vanish, rooms are seen into
     char filter_[128] = "";
 };

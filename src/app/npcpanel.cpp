@@ -287,7 +287,7 @@ void npc_window(Game &g, LevelView &lv) {
     std::vector<int> list;
     for (size_t i = 0; i < lvl->objects.size(); i++) {
         const LevelObject &o = lvl->objects[i];
-        if (o.type != "npc" || !lvl->layers[o.layer].visible) continue;
+        if (o.type != "npc" || !lvl->layers[o.layer].visible || lv.hidden((int)i)) continue;
         if (!has_ci(o.name, filter) && !has_ci(o.note, filter)) continue;
         list.push_back((int)i);
     }
@@ -357,9 +357,9 @@ void npc_window(Game &g, LevelView &lv) {
                         for (size_t k = 0; k < L->objects.size(); k++) {  // (every spawner of this NPC gets the new parts)
                             if (L->objects[k].type != "npc" || npc_data().by_object(L->objects[k].name) != n) continue;
                             L->clear_parts((int)k);
-                            std::vector<std::string> parts = npc_data().parts(g, look);
+                            std::vector<NpcPart> parts = npc_data().look(g, look);
                             if (parts.empty()) L->add_part((int)k, L->models[L->marker_model()]);
-                            for (const std::string &m : parts) L->add_part((int)k, m);
+                            for (const NpcPart &p : parts) L->add_part((int)k, p.key());
                         }
                         lv.sync_models();
                     };

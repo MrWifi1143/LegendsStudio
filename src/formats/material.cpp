@@ -31,6 +31,8 @@ bool parse_materials(const Bytes &data, const std::string &path, std::vector<Mat
         }
         fb::Vec fl = m.vec(4);
         for (uint32_t k = 0; k < fl.count && fl.fits(4); k++) mt.floats[std::string(fl.table(k).string(0))] = fl.table(k).scalar<float>(1);
+        fb::Vec in = m.vec(9);
+        for (uint32_t k = 0; k < in.count && in.fits(4); k++) mt.ints[std::string(in.table(k).string(0))] = in.table(k).scalar<int32_t>(1);
         fb::Vec v4 = m.vec(7);
         for (uint32_t k = 0; k < v4.count && v4.fits(4); k++) {
             fb::Table t = v4.table(k);

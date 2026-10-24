@@ -20,6 +20,7 @@ namespace ls {
 struct Bone {
     std::string name;
     int parent = -1, joint = -1;
+    std::string parent_name;  // (a part's skeleton: the bone of the body it hangs from, when its parent isn't its own)
     float s[3] = {1, 1, 1}, r[3] = {0, 0, 0}, t[3] = {0, 0, 0};
     int64_t at[3] = {-1, -1, -1};  // byte offsets of the scale / rotation / translation in the .trskl (-1: absent)
 };
@@ -29,9 +30,13 @@ struct Skeleton {
     std::vector<std::vector<float>> inverse_bind;  // per joint, column-major 4x4
     std::vector<int> joint_bone;                    // joint -> bone
     Bytes file;                                     // (edits of the rest pose go here)
+    int palette_offset = 0;  // a part's skeleton (Z-A's customisable clothes, hair, faces): where its joints start in
+                             // the body's palette (its mesh's blend indices count the body's joints first)
     bool parse(const Bytes &data, std::string &err);
     int find(const std::string &name) const;
     void set_rest(int bone, const float s[3], const float r[3], const float t[3]);  // (into file too)
+    // a part's skeleton added to this one (the body): its bones under theirs, its joints from its palette offset
+    void attach(const Skeleton &part);
 };
 
 struct VecTrack {

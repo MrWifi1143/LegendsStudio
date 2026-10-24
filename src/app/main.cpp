@@ -140,7 +140,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.4.0-alpha";
+static const char *kVersion = "0.5.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1168,7 +1168,10 @@ void controls_window() {
                                {"Right click (no drag)", "The object's menu: textures, edit, export, import"},
                                {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
                                {"F", "Frame the selection"},
-                               {"Drag the gizmo", "Move, turn or scale the selected object"}});
+                               {"Drag the gizmo", "Move, turn or scale the selected object"},
+                               {"NPCs by story (toolbar)", "Only the NPCs the story shows at that phase / time of day; arrows jump to the phases the game names"},
+                               {"NPCs within X m (toolbar)", "Only the NPCs near the camera (drag to 0 for any distance)"},
+                               {"Haze (toolbar)", "Distance haze on / off"}});
         table("Animation editor", {{"Left- or right-drag", "Orbit around the model"},
                                    {"Middle-drag", "Move the view up / down"},
                                    {"Mouse wheel", "Zoom"},
@@ -1302,6 +1305,8 @@ int main(int argc, char **argv) {
         do_undo();
         logf("undo test: undone again %s; can redo %d, can undo %d", same(p0, lv->placement(o)) ? "ok" : "WRONG", undo_stack().can_redo(), undo_stack().can_undo());
     }
+    for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on
+        if (!std::strcmp(argv[i], "--story")) g.lv.set_story(true, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]) != 0, (float)std::atof(argv[i + 3]));
     for (int i = 1; i + 1 < argc; i++)  // --focus <panel>: that panel to the front
         if (!std::strcmp(argv[i], "--focus")) g.focus_window = argv[i + 1], g.focus_frames = 12;
     for (int i = 1; i < argc; i++)  // --controls: the Controls panel open

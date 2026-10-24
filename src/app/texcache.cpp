@@ -211,6 +211,22 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
         else d.layers[i] = {1, 1, 1, 0};
     }
     if (d.layer_mask.empty()) d.layered = false;
+    if (sh == "ikcharactertransparent") d.helper = true;  // (overlays: lenses, blush, holograms - drawn as helpers)
+    if (sh == "ikcharacter") {  // (characters, Pokemon: toon shading)
+        d.toon = true;
+        d.shadow = m->vec4("ShadowingColor", {0.6f, 0.5f, 0.5f, 0});
+    }
+    if (m->option("EnableColorTableMap") && !tex("ColorTableMap").empty()) {
+        d.color_table = tex("ColorTableMap");
+        d.ct_div = std::max(1, m->integer("ColorTableDivideNumber", 32));
+        for (int i = 0; i < 4; i++) d.ct_index[i] = m->integer("BaseColorIndex" + std::to_string(i + 1), 1);
+        if (!d.layer_mask.empty()) d.layered = true;
+    }
+    {
+        std::string ao = tex("OcclusionMap");
+        if (ao.empty()) ao = tex("AOMap");
+        if (!ao.empty() && m->integer("UVIndexAO", -1) <= 0) d.ao = ao;
+    }
     if (m->option("EnableAlphaTest")) d.discard = m->num("DiscardValue", 0.5f);
     // a material that's helper-ish by name but has a real colour map stays visible (e.g. "street_light")
     if (d.helper && !d.albedo.empty() && sh != "decal" && mn.find("shadow") == std::string::npos && mn.find("occlu") == std::string::npos &&
@@ -243,21 +259,44 @@ in vec2 v_uv;
 in vec3 v_c;
 in vec3 v_w;
 uniform int u_mode;
-uniform sampler2D u_s0, u_s1, u_t0, u_t1, u_t2, u_t3, u_t4, u_t5, u_t6, u_t7;
+uniform sampler2D u_s0, u_s1, u_t0, u_t1, u_t2, u_t3, u_t4, u_t5, u_t6, u_t7, u_ct, u_ao;
 uniform vec4 u_st[8];
 uniform int u_nlayers;
-vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
-uniform vec4 u_color, u_base, u_uvso, u_tint;
+uniform vec4 u_color, u_base, u_uvso, u_tint, u_shadow, u_ctidx;
 uniform vec4 u_layer[4];
-uniform float u_has_alb, u_has_lym, u_discard, u_alb_srgb;
+uniform float u_has_alb, u_has_lym, u_discard, u_alb_srgb, u_toon, u_has_ct, u_ctdiv, u_has_ao, u_fog;
+uniform vec3 u_eye;
 uniform sampler2D u_alb, u_lym;
 out vec4 o;
+vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+const vec3 SUN = vec3(0.3487, 0.8460, 0.4031);
+const vec3 SKY = vec3(0.52, 0.64, 0.82), GROUND = vec3(0.30, 0.28, 0.25), HAZE = vec3(0.62, 0.70, 0.80);
+// light and haze: a sun, a sky / ground ambient, optional toon (the lit side and a shadowed tone), distance haze
+vec3 shade(vec3 lit, vec3 dark, vec3 n, float ao) {
+    float ndl = dot(n, SUN);
+    vec3 amb = mix(GROUND, SKY, n.y * 0.5 + 0.5);
+    vec3 c;
+    if (u_toon > 0.5) {
+        float k = smoothstep(-0.02, 0.18, ndl);
+        c = mix(dark * (0.55 + 0.25 * amb), lit * (0.78 + 0.32 * ndl), k) * mix(1.0, ao, 0.6);
+    } else
+        c = lit * (amb * 0.62 * ao + vec3(1.0, 0.95, 0.86) * 0.82 * max(ndl, 0.0) * mix(1.0, ao, 0.5));
+    float f = u_fog > 0.0 ? 1.0 - exp(-u_fog * length(v_w - u_eye)) : 0.0;
+    c = mix(c, lin(HAZE), clamp(f, 0.0, 0.85));
+    return c;
+}
 void main() {
     vec3 n = length(v_n) > 0.0 ? normalize(v_n) : vec3(0.0, 1.0, 0.0);
-    float d = abs(dot(n, normalize(vec3(0.35, 1.0, 0.25))));  // (both sides: some meshes face inwards)
+    if (dot(n, u_eye - v_w) < 0.0) n = -n;  // (the side facing the camera: some meshes face inwards or are mirrored)
+    float d = max(dot(n, SUN), 0.0) * 0.7 + 0.3;
     if (u_mode == 0) { o = vec4(u_color.rgb * (0.35 + 0.65 * d) + u_color.a, 1.0); return; }
     if (u_mode == 2) { o = vec4(v_c * (0.35 + 0.65 * d), 1.0); return; }
     if (u_mode == 3) { o = vec4(v_c, 1.0); return; }
+    if (u_mode == 6) {  // the sky: v_uv.y up the target
+        vec3 c = mix(lin(HAZE), lin(vec3(0.33, 0.47, 0.72)), clamp((1.0 - v_uv.y) * 1.6 - 0.75, 0.0, 1.0));
+        o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
+        return;
+    }
     if (u_mode == 4) {  // terrain: the layers by the splat map (its v as the height grid's z), each tiled in metres
         vec2 su = vec2(v_uv.x, 1.0 - v_uv.y);
         vec4 a = texture(u_s0, su), b = texture(u_s1, su);
@@ -282,7 +321,7 @@ void main() {
         if (u_nlayers > 6) { c += w[6] * lin(texture(u_t6, p / u_st[6].xy).rgb); sum += w[6]; }
         if (u_nlayers > 7) { c += w[7] * lin(texture(u_t7, p / u_st[7].xy).rgb); sum += w[7]; }
         c = sum > 0.001 ? c / sum : lin(texture(u_t0, p / u_st[0].xy).rgb);
-        c *= 0.4 + 0.75 * d;
+        c = shade(c, c * 0.5, n, 1.0);
         c = mix(c, u_tint.rgb, u_tint.a);
         o = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
         return;
@@ -291,12 +330,23 @@ void main() {
     vec4 t = u_has_alb > 0.5 ? texture(u_alb, uv) : vec4(1.0);
     if (u_discard >= 0.0 && t.a < u_discard) discard;
     if (u_alb_srgb > 0.5) t.rgb = pow(t.rgb, vec3(2.2));
-    vec3 c = t.rgb * u_base.rgb;
+    vec3 lit = t.rgb * u_base.rgb, dark = lit * (u_shadow.rgb * 1.4 + 0.2);
     if (u_has_lym > 0.5) {
         vec4 m = texture(u_lym, v_uv);  // (the layer mask covers the uvs unscaled)
-        for (int i = 0; i < 4; i++) c = mix(c, u_layer[i].rgb * t.rgb, clamp(m[i], 0.0, 1.0));
+        for (int i = 0; i < 4; i++) {
+            vec3 lc = u_layer[i].rgb, dc = u_layer[i].rgb * (u_shadow.rgb * 1.4 + 0.2);
+            if (u_has_ct > 0.5) {  // (a character: the layer's colour from the palette, lit row and shadow row)
+                float x = (u_ctidx[i] - 0.5) / u_ctdiv;
+                lc = lin(texture(u_ct, vec2(x, 0.25)).rgb);
+                dc = lin(texture(u_ct, vec2(x, 0.75)).rgb);
+            }
+            float k = clamp(m[i], 0.0, 1.0);
+            lit = mix(lit, lc * t.rgb, k);
+            dark = mix(dark, dc * t.rgb, k);
+        }
     }
-    c *= 0.4 + 0.75 * d;
+    float ao = u_has_ao > 0.5 ? texture(u_ao, v_uv).r : 1.0;
+    vec3 c = shade(lit, dark, n, ao);
     c = mix(c, u_tint.rgb, u_tint.a);
     o = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);  // (linear light to the 8-bit target)
 }
@@ -330,12 +380,16 @@ void MatShader::ensure() {
     u_discard = u("u_discard"), u_alb = u("u_alb"), u_lym = u("u_lym"), u_tint = u("u_tint");
     u_alb_srgb = u("u_alb_srgb");
     u_st = u("u_st"), u_nlayers = u("u_nlayers");
+    u_eye = u("u_eye"), u_fog = u("u_fog"), u_toon = u("u_toon"), u_shadow = u("u_shadow"), u_has_ct = u("u_has_ct");
+    u_ctidx = u("u_ctidx"), u_ctdiv = u("u_ctdiv"), u_has_ao = u("u_has_ao");
     ls_glUseProgram(prog_);
     ls_glUniform1i(u_alb, 0);
     ls_glUniform1i(u_lym, 1);
     ls_glUniform1i(u("u_s0"), 2);
     ls_glUniform1i(u("u_s1"), 3);
     for (int i = 0; i < 8; i++) ls_glUniform1i(u(("u_t" + std::to_string(i)).c_str()), 4 + i);
+    ls_glUniform1i(u("u_ct"), 12);
+    ls_glUniform1i(u("u_ao"), 13);
     ls_glUseProgram(0);
 }
 
@@ -344,6 +398,37 @@ void MatShader::use(const float mvp[16], const float model[16]) {
     ls_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
     float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     ls_glUniformMatrix4fv(u_model, 1, GL_FALSE, model ? model : id);
+}
+
+void MatShader::set_view(const float eye[3], float fog) {
+    ls_glUniform3f(u_eye, eye[0], eye[1], eye[2]);
+    ls_glUniform1f(u_fog, fog);
+}
+
+void MatShader::sky() {
+    if (!sky_vao_) {
+        // two triangles over clip space; uv.y 0 at the bottom, 1 at the top
+        const float v[] = {-1, -1, 0, 0, 0, 0, 0, 0, 1, -1, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 1,
+                           -1, -1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, -1, 1, 0, 0, 0, 0, 0, 1};
+        ls_glGenVertexArrays(1, &sky_vao_);
+        ls_glGenBuffers(1, &sky_vbo_);
+        ls_glBindVertexArray(sky_vao_);
+        ls_glBindBuffer(GL_ARRAY_BUFFER, sky_vbo_);
+        ls_glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+        ls_glEnableVertexAttribArray(0);
+        ls_glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void *)0);
+        ls_glEnableVertexAttribArray(1);
+        ls_glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (void *)12);
+        ls_glEnableVertexAttribArray(2);
+        ls_glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 32, (void *)24);
+        ls_glBindVertexArray(0);
+    }
+    const float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    use(id, id);
+    ls_glUniform1i(u_mode, 6);
+    ls_glBindVertexArray(sky_vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    ls_glBindVertexArray(0);
 }
 
 void MatShader::set_flat(const float c[3], float lift) {
@@ -401,6 +486,19 @@ void MatShader::set_material(const DrawMaterial &m, bool textured, const float t
     for (int i = 0; i < 4; i++) std::memcpy(&l[i * 4], m.layers[i].data(), 16);
     ls_glUniform4fv(u_layer, 4, l);
     ls_glUniform1f(u_discard, m.discard);
+    ls_glUniform1f(u_toon, m.toon ? 1.0f : 0.0f);
+    ls_glUniform4fv(u_shadow, 1, m.shadow.data());
+    unsigned ct = m.color_table.empty() ? 0 : textures().get(m.color_table), ao = m.ao.empty() ? 0 : textures().get(m.ao);
+    ls_glActiveTexture(GL_TEXTURE0 + 12);
+    glBindTexture(GL_TEXTURE_2D, ct);
+    ls_glActiveTexture(GL_TEXTURE0 + 13);
+    glBindTexture(GL_TEXTURE_2D, ao);
+    ls_glActiveTexture(GL_TEXTURE0);
+    ls_glUniform1f(u_has_ct, ct ? 1.0f : 0.0f);
+    ls_glUniform1f(u_has_ao, ao ? 1.0f : 0.0f);
+    float ci[4] = {(float)m.ct_index[0], (float)m.ct_index[1], (float)m.ct_index[2], (float)m.ct_index[3]};
+    ls_glUniform4fv(u_ctidx, 1, ci);
+    ls_glUniform1f(u_ctdiv, (float)m.ct_div);
     float none[4] = {0, 0, 0, 0};
     ls_glUniform4fv(u_tint, 1, tint ? tint : none);
 }

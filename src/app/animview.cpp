@@ -262,6 +262,9 @@ void AnimView::draw(int w, int h) {
     float mvp[16];
     view_proj(yaw_, pitch_, dist_, target_, w, h, mvp);
     shader_.use(mvp, nullptr);
+    float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
+                    target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
+    shader_.set_view(eye, 0);
     ls_glBindVertexArray(vao_);
     if (uv_dirty_) {  // (the uvs don't move: once per model)
         std::vector<float> uv = model_.uv;

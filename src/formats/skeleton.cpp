@@ -32,6 +32,7 @@ bool Skeleton::parse(const Bytes &data, std::string &err) {
         vec3_at(tr, 2, bo.t, &bo.at[2]);
         bo.parent = n.has(4) ? n.scalar<int32_t>(4) : -1;
         bo.joint = n.has(5) ? n.scalar<int32_t>(5) : -1;
+        if (n.has(6)) bo.parent_name = n.string(6);
         if (bo.parent >= (int)i) bo.parent = -1;  // (parents come first)
         bones.push_back(bo);
     }
@@ -48,7 +49,31 @@ bool Skeleton::parse(const Bytes &data, std::string &err) {
     }
     for (size_t i = 0; i < bones.size(); i++)
         if (bones[i].joint >= 0 && bones[i].joint < (int)joint_bone.size()) joint_bone[bones[i].joint] = (int)i;
+    palette_offset = root.has(4) ? root.scalar<int32_t>(4) : 0;
     return true;
+}
+
+void Skeleton::attach(const Skeleton &part) {
+    int base = (int)bones.size();
+    std::vector<int> map(part.bones.size(), -1);  // part bone -> bone here
+    for (size_t i = 0; i < part.bones.size(); i++) {
+        const Bone &pb = part.bones[i];
+        if (int k = find(pb.name); k >= 0 && k < base) { map[i] = k; continue; }  // (the body's own bone)
+        Bone b = pb;
+        b.joint = -1;
+        b.at[0] = b.at[1] = b.at[2] = -1;
+        b.parent = pb.parent >= 0 && pb.parent < (int)i && pb.parent_name.empty() ? map[pb.parent] : find(pb.parent_name);
+        map[i] = (int)bones.size();
+        bones.push_back(std::move(b));
+    }
+    for (size_t i = 0; i < part.bones.size(); i++) {
+        int j = part.bones[i].joint;
+        if (j < 0 || j >= (int)part.inverse_bind.size() || map[i] < 0) continue;
+        size_t slot = (size_t)(part.palette_offset + j);
+        if (slot >= inverse_bind.size()) inverse_bind.resize(slot + 1, std::vector<float>(16, 0.0f)), joint_bone.resize(slot + 1, -1);
+        inverse_bind[slot] = part.inverse_bind[j];
+        joint_bone[slot] = map[i];
+    }
 }
 
 int Skeleton::find(const std::string &name) const {

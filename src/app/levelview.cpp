@@ -16,6 +16,7 @@
 #include "gl.h"
 #include "undo.h"
 #include "../formats/npc.h"
+#include "../formats/skeleton.h"
 
 namespace ls {
 
@@ -33,6 +34,17 @@ void LevelView::ensure_gl() {
 void LevelView::add_npcs(Game &g, Level &lv) {
     std::string err;
     if (!npc_data().loaded()) npc_data().load(g, err);
+    if (g.kind() == GameKind::Arceus) {  // (each NPC variant: its character's parts in place of the marker)
+        size_t n = lv.objects.size();
+        for (size_t i = 0; i < n; i++) {
+            if (lv.objects[i].type != "npc" || !lv.objects[i].chara) continue;
+            std::vector<NpcPart> parts = npc_data().arceus_look(lv.objects[i].chara);
+            if (parts.empty()) continue;
+            lv.objects[i].model_id = -1;
+            for (const NpcPart &p : parts) lv.add_part((int)i, p.key());
+        }
+        return;
+    }
     if (g.kind() != GameKind::ZA) return;
     const std::string &sp = lv.scene_path;
     size_t a = sp.find("/area/"), e = a == std::string::npos ? a : sp.find('/', a + 6);
@@ -57,9 +69,45 @@ void LevelView::add_npcs(Game &g, Level &lv) {
         if (!ni) continue;
         lv.objects[i].type = "npc";
         lv.objects[i].note = ni->id;
-        std::vector<std::string> parts = npc_data().parts(g, ni->asset);
+        std::vector<NpcPart> parts = npc_data().look(g, ni->asset);
         if (parts.empty()) lv.add_part((int)i, lv.models[lv.marker_model()]);
-        for (const std::string &m : parts) lv.add_part((int)i, m);
+        for (const NpcPart &p : parts) lv.add_part((int)i, p.key());
+    }
+}
+
+void LevelView::update_hidden(Game &g) {
+    Level &L = *level_;
+    hidden_.assign(L.objects.size(), 0);
+    float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
+                    target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
+    float r2 = npc_radius_ * npc_radius_;
+    std::map<std::string, int> best;  // (Arceus: per NPC, the variant with the latest start the story has reached)
+    for (size_t i = 0; i < L.objects.size(); i++) {
+        const LevelObject &o = L.objects[i];
+        if (o.type != "npc") continue;
+        bool hide = false;
+        if (npc_radius_ > 0) {
+            float d = 0;
+            for (int c = 0; c < 3; c++) d += (o.world[12 + c] - eye[c]) * (o.world[12 + c] - eye[c]);
+            hide = d > r2;
+        }
+        if (story_on_ && !hide) {
+            if (g.kind() == GameKind::ZA) {
+                const SpawnWhen *w = npc_data().when_of(o.name);
+                hide = w && !spawn_visible(*w, story_);
+            } else if (o.story_from >= 0) {
+                bool in = story_.phase >= o.story_from && (o.story_to < 0 || story_.phase <= o.story_to);
+                if (!in) hide = true;
+                else {
+                    auto it = best.find(o.name);
+                    if (it == best.end() || L.objects[it->second].story_from < o.story_from) {
+                        if (it != best.end()) hidden_[it->second] = 1;
+                        best[o.name] = (int)i;
+                    } else hide = true;
+                }
+            }
+        }
+        hidden_[i] = hide;
     }
 }
 
@@ -93,6 +141,18 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     add_npcs(g, *lv);
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
+    has_npcs_ = false;
+    for (const LevelObject &o : lv->objects) has_npcs_ |= o.type == "npc";
+    layer_chapter_.clear();  // (Z-A's NPC spawner layers: their chapter, -1 for the ones always loaded; -2 not one)
+    for (const LevelLayer &L : lv->layers) {
+        int c = -2;
+        if (L.path.find("_placement_npc_spawner") != std::string::npos) {
+            size_t k = L.path.find("chapter_");
+            c = k == std::string::npos ? -1 : std::atoi(L.path.c_str() + k + 8);
+        }
+        layer_chapter_.push_back(c);
+    }
+    hidden_.assign(lv->objects.size(), 0);
     undo_stack().drop(UndoOwner::Level);
     level_ = std::move(lv);
     sel_ = -1;
@@ -108,6 +168,55 @@ bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     return true;
 }
 
+// an NPC's part (an "npc:" model key): its model standing in the first frame of its idle (skinned here, once), and
+// its colour layers' palette columns
+static bool load_npc_part(Game &g, const NpcPart &p, Model &m, std::string &err) {
+    if (!load_model(g, p.model, m, err)) return false;
+    if (p.idle.empty() || m.joints.empty() || (m.skeleton.empty() && p.body.empty())) return true;
+    auto read = [&](const std::string &path, Bytes &b) {
+        int i = g.find(fnv1a64(path));
+        std::string e;
+        return i >= 0 && g.read(g.files()[i], b, e);
+    };
+    Bytes sb, ab;
+    Skeleton sk;
+    Animation an;
+    std::string e;
+    if (!p.body.empty()) {  // (a customisable part: the body's skeleton with the part's own bones hung on it)
+        Skeleton own;
+        Bytes ob;
+        if (!read(p.body, sb) || !sk.parse(sb, e)) return true;
+        if (!m.skeleton.empty() && read(m.skeleton, ob) && own.parse(ob, e)) sk.attach(own);
+    } else if (!read(m.skeleton, sb) || !sk.parse(sb, e)) return true;
+    if (!read(p.idle, ab) || !an.parse(ab, e)) return true;  // (as modelled)
+    std::vector<float> world, skin;
+    evaluate_pose(sk, &an, 0, world);
+    skin_matrices(sk, world, skin);
+    size_t nv = m.pos.size() / 3;
+    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (size_t i = 0; i < nv; i++) {
+        const float *v = &m.pos[i * 3], *n = &m.nrm[i * 3];
+        float P[3] = {0, 0, 0}, N[3] = {0, 0, 0}, ws = 0;
+        for (int k = 0; k < 4; k++) {
+            float w = m.weights[i * 4 + k];
+            int j = m.joints[i * 4 + k];
+            if (w <= 0 || (size_t)j * 16 + 15 >= skin.size()) continue;
+            const float *M = &skin[j * 16];
+            for (int c = 0; c < 3; c++) {
+                P[c] += w * (M[c] * v[0] + M[4 + c] * v[1] + M[8 + c] * v[2] + M[12 + c]);
+                N[c] += w * (M[c] * n[0] + M[4 + c] * n[1] + M[8 + c] * n[2]);
+            }
+            ws += w;
+        }
+        if (ws > 0) {
+            for (int c = 0; c < 3; c++) m.pos[i * 3 + c] = P[c] / ws, m.nrm[i * 3 + c] = N[c];
+        }
+        for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], m.pos[i * 3 + c]), hi[c] = std::max(hi[c], m.pos[i * 3 + c]);
+    }
+    if (nv) std::memcpy(m.lo, lo, 12), std::memcpy(m.hi, hi, 12);
+    return true;
+}
+
 void LevelView::upload_some(Game &g, int budget) {
     for (size_t i = 0; i < gpu_.size() && budget > 0; i++) {
         GpuModel &gm = gpu_[i];
@@ -116,8 +225,13 @@ void LevelView::upload_some(Game &g, int budget) {
         budget--;
         Model m;
         std::string err;
-        const std::string &mp = level_->models[i];
-        if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
+        std::string mp = level_->models[i];
+        NpcPart npc;
+        bool is_npc = NpcPart::parse(mp, npc);
+        if (is_npc) {
+            if (!load_npc_part(g, npc, m, err)) { level_->warnings.push_back(err); continue; }
+            mp = npc.model;
+        } else if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
         else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
         std::map<std::string, Material> mats;
         if (mp[0] != '@') load_materials(g, mp, mats, err);
@@ -155,7 +269,25 @@ void LevelView::upload_some(Game &g, int budget) {
         gm.idx = std::move(m.idx);
         for (const MeshPart &p : m.parts) {  // each part's material (shadow casters, occluders and the like flagged)
             auto it = mats.find(p.material);
-            gm.parts.push_back(GpuPart{(int)p.first, (int)p.count, draw_material(it == mats.end() ? nullptr : &it->second, p.material)});
+            DrawMaterial dm = draw_material(it == mats.end() ? nullptr : &it->second, p.material);
+            if (is_npc) {  // (this character's colours)
+                auto c = npc.colors.find(p.material);
+                if (c != npc.colors.end() && !dm.color_table.empty())
+                    for (int k = 0; k < 4; k++) dm.ct_index[k] = std::clamp(c->second[k], 1, dm.ct_div);
+                auto L = npc.colors.find("#layers");  // (Arceus: colours in place of the layers' own)
+                if (L != npc.colors.end()) {
+                    auto lin = [](int rgb, int sh) { return std::pow(((rgb >> sh) & 255) / 255.0f, 2.2f); };
+                    auto set = [&](int k, int rgb) {
+                        if (rgb < 0) return;
+                        dm.layers[k] = {lin(rgb, 16), lin(rgb, 8), lin(rgb, 0), 1};
+                    };
+                    bool skin = p.material.find("skin") != std::string::npos;
+                    for (int k = 0; k < 3; k++) set(k, skin ? L->second[3] : L->second[k]);
+                    if (skin && L->second[3] >= 0 && !dm.layered)
+                        for (int q = 0; q < 3; q++) dm.base[q] *= lin(L->second[3], 16 - 8 * q);
+                }
+            }
+            gm.parts.push_back(GpuPart{(int)p.first, (int)p.count, std::move(dm)});
         }
         if (gm.parts.empty()) gm.parts.push_back(GpuPart{0, gm.count, draw_material(nullptr, "")});
         std::memcpy(gm.lo, m.lo, 12);
@@ -205,6 +337,7 @@ void LevelView::render(int w, int h) {
     glViewport(0, 0, w, h);
     glClearColor(0.16f, 0.18f, 0.22f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    shader_.sky();
     glEnable(GL_DEPTH_TEST);
     if (see_in_) {
         glEnable(GL_CULL_FACE);
@@ -214,9 +347,13 @@ void LevelView::render(int w, int h) {
     float view[16], proj[16], vp[16];
     view_proj(w, h, view, proj);
     mat_mul(proj, view, vp);
+    float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
+                    target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
+    shader_.use(vp, nullptr);
+    shader_.set_view(eye, fog_ ? 0.0016f : 0.0f);  // (a haze over the distance: ~half by 430 m)
     for (size_t i = 0; i < level_->objects.size(); i++) {
         const LevelObject &o = level_->objects[i];
-        if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer)) continue;
+        if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
         const GpuModel &gm = gpu_[o.model_id];
         float mvp[16];
         mat_mul(vp, o.world, mvp);
@@ -281,7 +418,7 @@ int LevelView::pick(float mx, float my, int w, int h) {
     int hit = -1;
     for (size_t i = 0; i < level_->objects.size(); i++) {
         const LevelObject &o = level_->objects[i];
-        if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer)) continue;
+        if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
         float wi[16];
         if (!mat_invert(o.world, wi)) continue;
         float a[3], b[3];
@@ -330,7 +467,11 @@ int LevelView::find_object(const std::string &part) const {
 }
 
 bool LevelView::shown(int layer) const {
-    for (int l = layer; l >= 0; l = level_->layers[l].parent) if (!level_->layers[l].visible) return false;
+    for (int l = layer; l >= 0; l = level_->layers[l].parent) {
+        if (story_on_ && l < (int)layer_chapter_.size() && layer_chapter_[l] != -2)  // (an NPC chapter layer: the story decides)
+            return layer_chapter_[l] == -1 || layer_chapter_[l] == story_.phase / 10000;
+        if (!level_->layers[l].visible) return false;
+    }
     return true;
 }
 
@@ -371,6 +512,9 @@ bool LevelView::window(Game &g) {
     ImGui::SameLine();
     ImGui::Checkbox("Textures", &textured_);
     ImGui::SameLine();
+    ImGui::Checkbox("Haze", &fog_);
+    ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");
+    ImGui::SameLine();
     if (ImGui::Button("Frame (F)")) frame_selection();
     ImGui::SameLine();
     if (ImGui::Button(" ? ")) want_controls = true;
@@ -380,6 +524,43 @@ bool LevelView::window(Game &g) {
     for (const GpuModel &m : gpu_) loaded += m.tried;
     if (textures().pending()) ImGui::TextDisabled("textures %zu loading  |", textures().pending()), ImGui::SameLine();
     ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, hold right + WASD: fly, right-click: menu", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
+    if (has_npcs_) {  // which NPCs show
+        ImGui::Checkbox("NPCs by story", &story_on_);
+        ImGui::SetItemTooltip("Only the NPCs the story would show: at this phase, at this time of day (flags and quests count as met)");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!story_on_);
+        ImGui::SetNextItemWidth(260);
+        if (g.kind() == GameKind::ZA) {
+            ImGui::SliderInt("##phase", &story_.phase, 0, 200000, "phase %d");
+            ImGui::SetItemTooltip("Z-A's story phase: about 10000 per chapter (100000: the end). Arrows step to the next phase the game uses.");
+            ImGui::SameLine();
+            const std::vector<int> &mk = npc_data().phase_marks();
+            if (ImGui::ArrowButton("##pp", ImGuiDir_Left)) {
+                auto it = std::lower_bound(mk.begin(), mk.end(), story_.phase);
+                if (it != mk.begin()) story_.phase = *--it;
+            }
+            ImGui::SameLine(0, 2);
+            if (ImGui::ArrowButton("##pn", ImGuiDir_Right)) {
+                auto it = std::upper_bound(mk.begin(), mk.end(), story_.phase);
+                if (it != mk.end()) story_.phase = *it;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("chapter %d", story_.phase / 10000);
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Day", story_.day)) story_.day = true;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Night", !story_.day)) story_.day = false;
+        } else {
+            ImGui::SliderInt("##phase", &story_.phase, 0, 100000, "story %d");
+            ImGui::SetItemTooltip("Arceus's WPHA_STORY value: each NPC stands where its variant for this value puts it");
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(150);
+        ImGui::SliderFloat("##near", &npc_radius_, 0, 300, npc_radius_ <= 0 ? "NPCs: any distance" : "NPCs within %.0f m");
+        ImGui::SetItemTooltip("Only the NPCs this close to the camera (0: all)");
+        update_hidden(g);
+    }
     ImVec2 avail = ImGui::GetContentRegionAvail();
     int w = std::max(16, (int)avail.x), h = std::max(16, (int)avail.y);
     render(w, h);

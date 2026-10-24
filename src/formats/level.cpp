@@ -499,6 +499,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
         for (uint32_t i = 0; i < npcs.count && npcs.fits(4); i++) {
             fb::Table nt = npcs.table(i);
             std::string name(nt.string(0));
+            uint64_t chara = nt.scalar<uint64_t>(2);
             fb::Vec vars = nt.vec(4);
             for (uint32_t k = 0; k < vars.count && vars.fits(4); k++) {
                 fb::Table it = vars.table(k);
@@ -507,7 +508,10 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                 std::string work(it.string(2)), from(it.string(3)), to(it.string(4));
                 o.name = name;
                 o.type = "npc";
+                o.chara = chara;
                 o.note = work.empty() ? "always" : work + " " + from + (to.empty() ? "" : " - " + to);  // (when it stands there)
+                o.story_from = from.empty() ? 0 : std::atoi(from.c_str());
+                o.story_to = to.empty() ? -1 : std::atoi(to.c_str());
                 if (marker < 0) marker = marker_model();
                 o.model_id = marker;
                 float v[9] = {0, 0, 0, 0, 0, 0, 1, 1, 1};
