@@ -63,6 +63,14 @@ public:
     void duplicate_selected(Game &g);
     void delete_selected(Game &g);
     void add_model(Game &g, const std::string &model, const float pos[3]);
+    // the Add menu's items (a submenu or the menu bar's): new things at at (the spot clicked, or where the camera looks)
+    void add_menu_items(Game &g, const float at[3]);
+    void add_npc(Game &g, const float at[3]);                    // (Arceus: a villager standing there, always; Z-A: a copy of the nearest NPC)
+    void add_zone(Game &g, const float at[3]);                   // (Arceus: a trigger zone there saying a new line)
+    void add_talk(Game &g, int npc);                             // (Arceus: talking to that NPC says a new line)
+    void add_spawner(Game &g, const float at[3]);                // (a copy of the nearest Pokemon spawner, there)
+    bool set_npc_character(Game &g, int npc, uint64_t chara);    // (Arceus: its look)
+    std::string add_status;  // (the last addition: what was made)
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();

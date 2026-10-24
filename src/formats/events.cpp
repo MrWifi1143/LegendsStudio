@@ -58,6 +58,8 @@ EvCond read_cond(const fb::Table &c) {
     if (!strings_at(c, 1, e.args)) e.value = c.scalar<uint64_t>(1);
     e.work = sv(c.string(2)), e.from = sv(c.string(3)), e.to = sv(c.string(4));
     e.at_work = slot_of(c, 2), e.at_from = slot_of(c, 3), e.at_to = slot_of(c, 4);
+    e.at_kind = slot_of(c, 0);
+    if (e.args.empty()) e.at_value = slot_of(c, 1);
     return e;
 }
 
@@ -320,6 +322,101 @@ bool EventData::new_script(Game &g, const std::string &from, const std::string &
     names_.emplace(fnv1a64(cls), cls);
     text_.erase(nm);
     return true;
+}
+
+std::string EventData::add_zone(Game &g, const std::string &area, const float pos[3], std::string &err) {
+    const std::vector<EvZone> &zs = zones(g, area);
+    std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin";
+    Bytes &b = trig_bytes_[zp];
+    if (b.empty() || zs.empty()) { err = "this area has no trigger zones to make one from"; return ""; }
+    fb::GrowShape var, sh;
+    var.list = true, var.strs = {2, 3, 4, 5, 6};
+    for (int t = 7; t <= 9; t++) var.deep[t] = fb::GrowShape{};
+    sh.strs = {0}, sh.deep[2] = var;
+    fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
+    uint32_t like = 0;  // (a zone with one variant if there is one)
+    for (uint32_t i = 0; i < v.count; i++) if (v.table(i).vec(2).count == 1) { like = i; break; }
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 0, {like}, sh, out, made, err)) return "";
+    std::set<std::string> names;
+    for (const EvZone &z : zs) names.insert(z.name);
+    std::string base = "pos_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + "_new_", name;
+    for (int n = 1; name.empty() || names.count(name); n++) name = base + std::to_string(n);
+    fb::Vec ov = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
+    fb::Table c = ov.table(ov.count - 1);
+    auto put64 = [&out](const fb::Table &t, int f, uint64_t x) { if (uint16_t fo = t.field_off(f)) std::memcpy(out.data() + t.pos + fo, &x, 8); };
+    put64(c, 1, fnv1a64(name));
+    fb::Vec vs = c.vec(2);
+    if (!vs.count) { err = "the zone copied has no place"; return ""; }
+    uint32_t one = 1;
+    std::memcpy(out.data() + vs.pos - 4, &one, 4);  // (one variant: always there)
+    fb::Table t = vs.table(0);
+    put64(t, 0, 0x344570c1301a7584ull), put64(t, 1, 0xcbf29ce484222645ull);
+    fb::Table pt = t.table(7), rt = t.table(8);
+    for (int a = 0; a < 3 && pt.ok; a++) if (uint16_t fo = pt.field_off(a)) std::memcpy(out.data() + pt.pos + fo, &pos[a], 4);
+    for (int a = 0; a < 3 && rt.ok; a++) if (uint16_t fo = rt.field_off(a)) { float z = 0; std::memcpy(out.data() + rt.pos + fo, &z, 4); }
+    for (int f = 5; f <= 7; f++) if (uint16_t fo = c.field_off(f)) { float z = 3; std::memcpy(out.data() + c.pos + fo, &z, 4); }  // (3 m each way)
+    std::vector<size_t> slots;
+    for (int f = 2; f <= 6; f++) if (uint16_t fo = t.field_off(f)) slots.push_back(t.pos + fo);
+    for (size_t sl : slots) fb::set_string(out, sl, "");
+    if (!c.field_off(0) || !fb::set_string(out, c.pos + c.field_off(0), name)) { err = "its name can't be set"; return ""; }
+    b = std::move(out);
+    dirty_.insert(zp);
+    zones_.erase(area);
+    names_.emplace(fnv1a64(name), name);
+    return name;
+}
+
+int EventData::add_message_trigger(Game &g, const std::string &area, bool talk, const std::string &where, const std::string &npc,
+                                   const std::string &text, std::string &label, std::string &err) {
+    const uint64_t want = talk ? 0xab00e1a6f5d27687ull : 0xbd5314ec693575d4ull;     // (npc_talk / pos_enter)
+    const uint64_t says = talk ? 0xea08f03627ca535full : 0x388689e19b68d6f9ull;    // (simple_message_chara / _system)
+    std::string mine = "bin/event/event_progress/trigger/trigger_map_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + ".bin";
+    const EvTrigger *like = nullptr;
+    size_t nargs = talk ? 3 : 2;
+    for (int pass = 0; pass < 3 && !like; pass++)  // (one of the area's own file first: saying it, then doing anything)
+        for (const EvTrigger &t : triggers_)
+            if ((pass == 2 || t.path == mine) && t.where_kind == want && !t.actions.empty() && (pass == 1 || t.actions[0].kind == says) &&
+                t.actions[0].at_kind && t.actions[0].args.size() == nargs && t.actions[0].at_args.size() == nargs) { like = &t; break; }
+    if (!like) { err = "no trigger of that kind to make one from"; return -1; }
+    // its line: a new label in the message file the copied trigger's line is in
+    std::string dat = "bin/message/English/" + (like->actions[0].kind == says ? like->actions[0].args[1]
+                                                 : "script/z_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + ".dat");
+    MsgFile *mf = messages().get(g, dat);
+    if (!mf) { err = "no message file " + dat; return -1; }
+    std::string base = "msg_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + "_new_";
+    line_text(g, "");  // (every label known: a new one unlike any)
+    for (int n = 1; label.empty() || mf->find(label) >= 0 || lines_.count(fnv1a64(label)); n++) label = base + std::to_string(n);
+    if (!messages().add_line(g, dat, label, (talk ? "[VAR BD06 0000]" : "") + text)) { err = "the line can't be added"; return -1; }
+    note_line(label, dat, mf->lines.size() - 1);
+    int k = add_trigger(*like, err);
+    if (k < 0) return -1;
+    EvTrigger &t = triggers_[(size_t)k];
+    set_string(t.path, t.at_where, t.where, where);
+    for (EvCond &c : t.conds) {  // (no condition: each made the empty one)
+        if (c.at_kind) set_u64(t.path, c.at_kind, 0xcbf29ce484222645ull), c.kind = 0xcbf29ce484222645ull;
+        if (c.at_value) set_u64(t.path, c.at_value, 0xcbf29ce484222645ull), c.value = 0xcbf29ce484222645ull;
+        for (auto [slot, str] : {std::make_pair(c.at_work, &c.work), std::make_pair(c.at_from, &c.from), std::make_pair(c.at_to, &c.to)})
+            if (slot) set_string(t.path, slot, *str, "");
+    }
+    EvAction &a = t.actions[0];
+    if (a.kind != says) set_u64(t.path, a.at_kind, says), a.kind = says;
+    set_string(t.path, a.at_args[0], a.args[0], label);
+    set_string(t.path, a.at_args[1], a.args[1], dat.substr(std::string("bin/message/English/").size()));
+    if (talk) set_string(t.path, a.at_args[2], a.args[2], npc);
+    {   // (its other actions cut: its list is the copy's own - the file's last trigger)
+        Bytes &b = trig_bytes_[t.path];
+        fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
+        fb::Vec acts = v.table(v.count - 1).vec(2);
+        uint32_t one = 1;
+        if (acts.count > 1) std::memcpy(b.data() + acts.pos - 4, &one, 4);
+        std::string path = t.path;
+        triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == path; }), triggers_.end());
+        parse_triggers(path);
+        k = (int)triggers_.size() - 1;
+    }
+    return k;
 }
 
 void EventData::restore_file(const std::string &file, const Bytes &b) {

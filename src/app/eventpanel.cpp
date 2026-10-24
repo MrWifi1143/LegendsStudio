@@ -488,6 +488,7 @@ void events_test_add(Game &g) {
     std::fprintf(stderr, "  new script: %d %s, its methods %zu, dirty %d\n", ok, err.c_str(), e ? e->methods.size() : 0, ed.dirty());
 }
 
+void events_trigger_editor(Game &g, EvTrigger &t) { trigger_editor(g, t); }
 void events_select(const std::string &script) { g_ev.sel = script; }
 void events_show_phases(int i) { g_ev.group = 4, g_ev.phase_sel = i; }
 
@@ -520,6 +521,12 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             }
             ImGui::NewLine();
             ImGui::TextWrapped("%s", ed.describe(*t).c_str());
+            for (const EvAction &a : t->actions)  // (a line it shows: its text)
+                if (a.args.size() >= 2 && a.args[0].rfind("msg_", 0) == 0) ImGui::TextDisabled("\"%s\"", ed.line_text(g, a.args[0]).c_str());
+            if (ImGui::TreeNode("Edit this trigger")) {
+                trigger_editor(g, *ed.trigger_mut(t));
+                ImGui::TreePop();
+            }
             ImGui::PopID();
         }
         if (ImGui::SmallButton("Clear the zone")) lv.select_zone("");

@@ -147,7 +147,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.12.0-alpha";
+static const char *kVersion = "0.13.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -631,6 +631,14 @@ void menu_bar(SDL_Window *win) {
         ImGui::Separator();
         if (ImGui::MenuItem("Play")) play_game(nullptr);
         if (ImGui::MenuItem("Play here (where the camera looks)", nullptr, false, g.lv.is_open())) play_game(g.lv.camera_target());
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Add", g.game != nullptr && !g.busy)) {  // (new things where the level view's camera looks)
+        float at[3] = {0, 0, 0};
+        if (g.lv.is_open()) std::memcpy(at, g.lv.camera_target(), 12);
+        g.lv.add_menu_items(*g.game, at);
+        ImGui::Separator();
+        ImGui::TextDisabled("Right-click a spot in the level: Add here");
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Model", g.game != nullptr && !g.busy)) {
@@ -1433,6 +1441,33 @@ int main(int argc, char **argv) {
         float at[3];
         if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at);
         else play_game(nullptr);
+    }
+    if (const char *ta = std::getenv("LS_TEST_ADD"); ta && g.lv.is_open()) {  // (tests: "x y z" - the Add menu's things there, then undone)
+        float at[3] = {0, 0, 0};
+        std::sscanf(ta, "%f %f %f", &at[0], &at[1], &at[2]);
+        size_t n0 = g.lv.level()->objects.size(), t0 = event_data().triggers().size();
+        g.lv.add_npc(*g.game, at);
+        logf("add test: npc: %zu -> %zu objects, selected %d: %s", n0, g.lv.level()->objects.size(), g.lv.selected(), g.lv.add_status.c_str());
+        int npc = g.lv.selected();
+        if (npc >= 0) g.lv.add_talk(*g.game, npc);
+        logf("  talk: %zu -> %zu triggers: %s", t0, event_data().triggers().size(), g.lv.add_status.c_str());
+        float z[3] = {at[0] - 2, at[1], at[2] - 3};
+        g.lv.add_zone(*g.game, z);
+        logf("  zone: %zu triggers: %s", event_data().triggers().size(), g.lv.add_status.c_str());
+        g.lv.add_spawner(*g.game, at);
+        logf("  spawner: %zu objects: %s", g.lv.level()->objects.size(), g.lv.add_status.c_str());
+        if (npc >= 0) {
+            uint64_t other = 0;
+            for (const LevelObject &o : g.lv.level()->objects) if (o.type == "npc" && o.chara && o.chara != g.lv.level()->objects[npc].chara) { other = o.chara; break; }
+            g.lv.set_npc_character(*g.game, npc, other);
+            logf("  character -> %016llx: now %016llx", (unsigned long long)other, (unsigned long long)g.lv.level()->objects[g.lv.selected() >= 0 ? g.lv.selected() : npc].chara);
+        }
+        if (std::getenv("LS_TEST_ADD_SAVE")) save_all();
+        if (!std::getenv("LS_TEST_ADD_KEEP"))
+            for (int k = 0; k < 5; k++) {
+                std::string what = undo_stack().undo();
+                logf("  undo %s: %zu objects, %zu triggers", what.c_str(), g.lv.level()->objects.size(), event_data().triggers().size());
+            }
     }
     if (std::getenv("LS_TEST_RESTRUCT") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: duplicate, add, delete, undone, redone)
         auto n = [] { return g.lv.level()->objects.size(); };

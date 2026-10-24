@@ -497,6 +497,46 @@ void npc_window(Game &g, LevelView &lv) {
         talk_rules(g, *ni, lang);
     } else {
         ImGui::TextDisabled("stands here: %s", o.note.c_str());
+        // its look: another character (the characters this area's NPCs have, by who has them)
+        {
+            std::map<uint64_t, std::string> chars;
+            for (const LevelObject &x : lv.level()->objects)
+                if (x.type == "npc" && x.chara && !chars.count(x.chara)) chars[x.chara] = x.name;
+            auto it = chars.find(o.chara);
+            std::string cur = it != chars.end() ? "like " + it->second : "#" + hex64(o.chara);
+            ImGui::SetNextItemWidth(260);
+            if (ImGui::BeginCombo("Character", cur.c_str())) {
+                std::vector<std::pair<std::string, uint64_t>> byname;
+                for (auto &[c, n] : chars) byname.push_back({n, c});
+                std::sort(byname.begin(), byname.end());
+                for (auto &[n, c] : byname)
+                    if (ImGui::Selectable(("like " + n).c_str(), c == o.chara)) { lv.set_npc_character(g, lv.selected(), c); ImGui::EndCombo(); ImGui::End(); return; }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Its look (model, clothes, colours): the character of another of this area's NPCs");
+        }
+        {   // what talking to it does: the triggers naming it
+            std::string e0;
+            EventData &ed0 = event_data();
+            ed0.load(g, e0);
+            auto ts = ed0.triggers_at(o.name);
+            ImGui::SeparatorText(("Talk events (" + std::to_string(ts.size()) + ")").c_str());
+            for (size_t k = 0; k < ts.size() && k < 20; k++) {
+                ImGui::PushID((int)k + 5000);
+                EvTrigger &t = *ed0.trigger_mut(ts[k]);
+                ImGui::TextWrapped("%s", ed0.describe(t).c_str());
+                for (const EvAction &a : t.actions)  // (a line it says: its text, editable)
+                    if (a.args.size() >= 2 && a.args[0].rfind("msg_", 0) == 0) line_editor(g, "bin/message/English/" + a.args[1], a.args[0], 0, lang, (int)k);
+                if (ImGui::TreeNode("Edit this trigger")) {
+                    events_trigger_editor(g, t);
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton("Add a talk event")) { lv.add_talk(g, lv.selected()); ImGui::End(); return; }
+            ImGui::SetItemTooltip("Talking to it says a new line (then change the line here, or run an event instead)");
+            if (!lv.add_status.empty()) ImGui::TextDisabled("%s", lv.add_status.c_str());
+        }
         // the events it is in: played here, step by step, until the next one
         std::string err;
         EventData &ed = event_data();

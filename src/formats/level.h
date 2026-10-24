@@ -100,6 +100,10 @@ struct Level {
     bool add_model(int like, const std::string &model, const float pos[3], std::string &err, int *file = nullptr, std::vector<uint32_t> *entry = nullptr);
     bool reload(Game &g, std::string &err);
     int find_entry(int file, const std::vector<uint32_t> &entry) const;
+    // Arceus: a new NPC standing at pos, always (a copy of one of the area's, its story stages cut to one with no
+    // condition), named <area>_npc_new_<n>; chara its character (its look), 0 the copied one's
+    bool add_npc(const float pos[3], uint64_t chara, std::string &err, int *file = nullptr, std::vector<uint32_t> *entry = nullptr);
+    bool set_npc_chara(int obj, uint64_t chara, std::string &err);  // (Arceus: an NPC's character - its model - changed)
     std::map<std::string, Bytes> overlay;  // (files read from here instead of the game: the unsaved ones, at a reload)
 };
 

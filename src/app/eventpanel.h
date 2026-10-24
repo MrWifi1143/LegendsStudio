@@ -19,6 +19,8 @@ struct EventsAsk {             // (what the panel wants main to do this frame)
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask);
 void events_select(const std::string &script);
+struct EvTrigger;
+void events_trigger_editor(Game &g, EvTrigger &t);  // (a trigger's fields, editable: the NPC panel uses it)
 void events_show_phases(int i);  // (the Story phases list, its i-th shown)
 void events_test_edit(Game &g);
 void events_test_add(Game &g);  // (tests: LS_TEST_EVADD)  // (tests: LS_TEST_EVEDIT)  // (another panel's link: show that event)

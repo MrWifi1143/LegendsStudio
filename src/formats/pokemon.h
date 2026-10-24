@@ -48,7 +48,12 @@ class PokemonData {
 public:
     bool load(Game &g, std::string &err);  // Z-A's tables (once per game)
     const PokemonSpawn *by_object(const std::string &object_name) const;  // Z-A: a spawner object's spawn
-    std::vector<PokemonSpawn> &arceus_area(Game &g, const std::string &area);  // Arceus: an area's spawners (kept)
+    std::vector<PokemonSpawn> &arceus_area(Game &g, const std::string &area);
+    // Arceus: a new spawner at pos, a copy of the area's spawner like (its PokemonSpawn id: the index in its file) - the
+    // same Pokemon (its encounter tables shared) with an id of its own; the area's spawns read again. Its spawns index
+    int add_arceus_spawner(Game &g, const std::string &area, int like, const float pos[3], std::string &err);
+    Bytes *arceus_spawner_file(const std::string &area) { auto it = areas_.find(area); return it == areas_.end() ? nullptr : &it->second.spn; }
+    void arceus_reread(const std::string &area) { auto it = areas_.find(area); if (it != areas_.end()) it->second.spawns.clear(), parse_arceus(it->second, area), it->second.spn_dirty = true; }  // Arceus: an area's spawners (kept)
     PokemonSpawn *spawn_of(const std::string &object_name, const std::string &area, int index);  // (Z-A by name, Arceus by index)
     // an encounter of a spawn changed to e (species, form, levels, weight): Z-A changes the encount entry every spawner
     // listing it shares (users() of them); Arceus the slot's species and the spawner's levels. false for a species the
@@ -70,6 +75,7 @@ private:
     NpcTable enc_, spn_;                          // (Z-A: the encount and spawner tables, editable)
     struct ArceusArea { std::string enc_path, spn_path; Bytes enc, spn; bool enc_dirty = false, spn_dirty = false; std::vector<PokemonSpawn> spawns; };
     std::map<std::string, ArceusArea> areas_;
+    void parse_arceus(ArceusArea &A, const std::string &area);  // (its spawns, from its bytes)
     std::map<uint64_t, bool> have_;               // (model paths checked)
     std::map<uint32_t, std::string> catalog_;     // (species << 16 | form) -> model path
     bool catalog_read_ = false;

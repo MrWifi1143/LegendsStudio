@@ -532,6 +532,20 @@ int main(int argc, char **argv) {
             std::printf("zone %s now: %s - saved\n", z->name.c_str(), c.text().c_str());
         } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "phases") {  // (the story's phases, in order)
             for (const EvPhase &p : ed.phases(g)) std::printf("%6d  %s\n", p.phase, ed.describe(p).c_str());
+        } else if (cmd == "events" && argc - a > 7 && std::string(argv[a + 2]) == "addzone") {
+            // --mod <dir> events addzone <area> x y z <text>: a new trigger zone there saying text when you walk in
+            float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+            std::string zone = ed.add_zone(g, argv[a + 3], p, err), label;
+            if (zone.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            int k = ed.add_message_trigger(g, argv[a + 3], false, zone, "", argv[a + 7], label, err);
+            if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("zone %s: %s (%s) - saved\n", zone.c_str(), ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
+        } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "addtalk") {
+            // --mod <dir> events addtalk <area> <npc> <text>: talking to the NPC has them say text
+            std::string label;
+            int k = ed.add_message_trigger(g, argv[a + 3], true, argv[a + 4], argv[a + 4], argv[a + 5], label, err);
+            if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s (%s) - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
         } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "newscript") {
             // --mod <dir> events newscript <from> <name>: a new event script, a copy of from's (its class renamed)
             if (!ed.new_script(g, argv[a + 3], argv[a + 4], err) || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
@@ -773,7 +787,12 @@ int main(int argc, char **argv) {
             for (const std::string &ar : areas) {
                 if (argc - a > 2 && ar != argv[a + 2]) continue;
                 std::vector<PokemonSpawn> v = pd.arceus_area(g, ar);
-                for (const PokemonSpawn &s : v) count(s);
+                for (const PokemonSpawn &s : v) {
+                    count(s);
+                    if (std::getenv("LS_LIST"))  // (each spawner: its file index, place, what it spawns)
+                        std::printf("  #%s at %.0f %.0f %.0f  %s Lv %d-%d (%zu kinds)\n", s.id.c_str(), s.pos[0], s.pos[1], s.pos[2],
+                                    pd.name(g, s.encounters[0].species).c_str(), s.encounters[0].min_level, s.encounters[0].max_level, s.encounters.size());
+                }
                 std::printf("%s: %zu spawners%s%s\n", ar.c_str(), v.size(), v.empty() ? "" : ", e.g. ", v.empty() ? "" : v[0].summary(g).c_str());
             }
         } else {
@@ -884,6 +903,31 @@ int main(int argc, char **argv) {
             saved++;
         }
         std::printf("%d objects moved, %d files saved into %s\n", moved, saved, g.mod().c_str());
+    } else if (cmd == "spawnadd" && argc - a > 6) {  // --mod <dir> spawnadd <Arceus area> <spawner #> x y z: a copy of that spawner there
+        PokemonData &pd = pokemon_data();
+        float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+        int k = pd.add_arceus_spawner(g, argv[a + 2], std::atoi(argv[a + 3]), p, err);
+        if (k < 0 || !pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        const PokemonSpawn &s = pd.arceus_area(g, argv[a + 2])[(size_t)k];
+        std::printf("spawner %s at %.1f %.1f %.1f: %s - saved\n", s.id.c_str(), s.pos[0], s.pos[1], s.pos[2], pd.name(g, s.encounters[0].species).c_str());
+    } else if (cmd == "npcadd" && argc - a > 5) {  // --mod <dir> npcadd <Arceus area> x y z [chara hex]: a new NPC standing there, always
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        Level lv;
+        if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        float p[3] = {(float)std::atof(argv[a + 3]), (float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5])};
+        uint64_t chara = argc - a > 6 ? std::strtoull(argv[a + 6], nullptr, 16) : 0;
+        int nf = -1;
+        std::vector<uint32_t> ne;
+        if (!lv.add_npc(p, chara, err, &nf, &ne)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Level again;
+        LevelFile &f = lv.files[nf];
+        int fi = g.find(fnv1a64(f.path));
+        if (fi < 0 || !g.write_mod(g.files()[fi], f.data, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        if (!again.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const LevelObject &o : again.objects)
+            if (o.type == "npc" && o.name.find("_npc_new_") != std::string::npos)
+                std::printf("%s at %.2f %.2f %.2f [%s] chara %016llx\n", o.name.c_str(), o.world[12], o.world[13], o.world[14], o.note.c_str(), (unsigned long long)o.chara);
     } else if ((cmd == "objdup" && argc - a > 6) || (cmd == "objdel" && argc - a > 3) || (cmd == "objadd" && argc - a > 7)) {
         // --mod <dir> objdup <scene | Arceus area> <name part> dx dy dz | objdel <scene> <name part> | objadd <scene> <like: name part> <model.trmdl> x y z (its bottom's middle)
         bool arceus = g.kind() == GameKind::Arceus;

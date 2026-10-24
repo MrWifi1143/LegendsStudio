@@ -1,5 +1,7 @@
 #include "levelview.h"
 
+#include "../formats/events.h"
+
 #include "evplay.h"
 
 #include <algorithm>
@@ -407,6 +409,155 @@ void LevelView::add_model(Game &g, const std::string &model, const float pos[3])
     std::string m = model;
     restructure(g, "add " + model.substr(model.rfind('/') + 1), level_->objects[like].scene_file,
                 [like, m, t](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.add_model(like, m, t, err, &nf, &ne); });
+}
+
+// ---- the Add menu
+
+static int nearest_of(const Level &lv, const char *type, const float at[3]) {
+    int best = -1;
+    float bd = 1e30f;
+    for (size_t i = 0; i < lv.objects.size(); i++) {
+        const LevelObject &o = lv.objects[i];
+        if (o.type != type || !lv.can_restructure((int)i)) continue;
+        float dx = o.world[12] - at[0], dy = o.world[13] - at[1], dz = o.world[14] - at[2], d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) bd = d, best = (int)i;
+    }
+    return best;
+}
+
+void LevelView::add_menu_items(Game &g, const float at[3]) {
+    if (!level_) { ImGui::TextDisabled("Open a level first."); return; }
+    bool pla = g.kind() == GameKind::Arceus;
+    ImGui::TextDisabled("at %.1f %.1f %.1f", at[0], at[1], at[2]);
+    if (ImGui::MenuItem(pla ? "NPC (a villager, always standing here)" : "NPC (a copy of the nearest one)")) add_npc(g, at);
+    ImGui::SetItemTooltip(pla ? "A new NPC with a name of its own, here at every story stage. Change its look (Character) in the NPC panel,\n"
+                                "move it with the gizmo, and give it something to say (Add > Talk event)." : "A copy of the nearest NPC spawner, moved here.");
+    if (pla) {
+        bool npc = sel_ >= 0 && level_->objects[sel_].type == "npc";
+        std::string lbl = npc ? "Talk event for " + level_->objects[sel_].name : "Talk event (select an NPC)";
+        if (ImGui::MenuItem(lbl.c_str(), nullptr, false, npc)) add_talk(g, sel_);
+        ImGui::SetItemTooltip("Talking to the NPC has it say a new line (change it in the NPC panel's Talk events, or the Events panel)");
+        if (ImGui::MenuItem("Trigger zone (shows a message)")) add_zone(g, at);
+        ImGui::SetItemTooltip("A new zone here (3 m), and a trigger: walking in shows a new line. Edit both in the Events panel\n"
+                              "(turn on the level view's Events to see it): run an event instead, change when...");
+    }
+    if (ImGui::MenuItem("Pokemon spawner (a copy of the nearest)")) add_spawner(g, at);
+    ImGui::SetItemTooltip("A copy of the nearest wild spawner, moved here: the same Pokemon (change them in its panel)");
+    if (ImGui::MenuItem("Model...")) std::memcpy(menu_point_, at, 12), menu_point_ok_ = true, picker_open_ = true;
+    ImGui::SetItemTooltip(pla ? "A prop or building (a copy of one this area places, with another model)" : "A model, placed as a scene object");
+    if (pla) ImGui::TextDisabled("New events, phases: the Events panel (Duplicate, New event from this one)");
+}
+
+void LevelView::add_npc(Game &g, const float at[3]) {
+    if (!level_) return;
+    float p[3] = {at[0], at[1], at[2]};
+    if (g.kind() == GameKind::Arceus) {
+        int nf = -1;
+        for (size_t i = 0; i < level_->files.size(); i++) if (level_->files[i].path.find("/npc/npc.bin") != std::string::npos) nf = (int)i;
+        if (nf < 0) { status = add_status = "this area has no NPC file to add to"; return; }
+        restructure(g, "add an NPC", nf, [p](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) { return lv.add_npc(p, 0, err, &f, &e); });
+    } else {
+        int k = nearest_of(*level_, "npc", at);
+        if (k < 0) { status = add_status = "this level has no NPC to copy"; return; }
+        float off[3] = {at[0] - level_->objects[k].world[12], at[1] - level_->objects[k].world[13], at[2] - level_->objects[k].world[14]};
+        restructure(g, "add an NPC", level_->objects[k].scene_file,
+                    [k, off](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) { return lv.duplicate(k, off, err, &f, &e); });
+    }
+    if (sel_ >= 0) add_status = "New NPC " + level_->objects[sel_].name + ": its look in the NPC panel (Character), what it says: Add > Talk event";
+    status = add_status;
+}
+
+bool LevelView::set_npc_character(Game &g, int k, uint64_t chara) {
+    if (!level_ || k < 0 || k >= (int)level_->objects.size() || level_->objects[k].type != "npc") return false;
+    std::vector<uint32_t> entry = level_->objects[k].entry;
+    int file = level_->objects[k].scene_file;
+    restructure(g, "NPC look", file, [k, chara, entry, file](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) {
+        f = file, e = entry;
+        return lv.set_npc_chara(k, chara, err);
+    });
+    return true;
+}
+
+// (an addition to the event files: undone by putting their bytes back)
+static void event_files_step(const std::string &label, const std::vector<std::pair<std::string, Bytes>> &before) {
+    std::vector<std::pair<std::string, Bytes>> after;
+    for (auto &[f, b] : before) if (const Bytes *now = event_data().file_bytes(f)) after.push_back({f, *now});
+    auto put = [](const std::vector<std::pair<std::string, Bytes>> &v) {
+        for (auto &[f, b] : v) event_data().restore_file(f, b);
+        undo_stack().drop(UndoOwner::Events);
+    };
+    undo_stack().drop(UndoOwner::Events);
+    undo_stack().push({label, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+}
+
+void LevelView::add_zone(Game &g, const float at[3]) {
+    if (!level_) return;
+    EventData &ed = event_data();
+    std::string err, area = level_->scene_path, label;
+    ed.load(g, err);
+    ed.zones(g, area);
+    std::vector<std::pair<std::string, Bytes>> before;
+    std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin";
+    for (const EvTrigger &t : ed.triggers()) if (std::none_of(before.begin(), before.end(), [&](auto &x) { return x.first == t.path; })) before.push_back({t.path, *ed.file_bytes(t.path)});
+    if (const Bytes *b = ed.file_bytes(zp)) before.push_back({zp, *b});
+    std::string zone = ed.add_zone(g, area, at, err);
+    int k = zone.empty() ? -1 : ed.add_message_trigger(g, area, false, zone, "", "Here's a new zone. (Change this line in the Events panel.)", label, err);
+    if (k < 0) { status = add_status = "Not added: " + err; return; }
+    std::vector<std::pair<std::string, Bytes>> touched;  // (only the files changed)
+    for (auto &x : before) if (*ed.file_bytes(x.first) != x.second) touched.push_back(x);
+    event_files_step("add a zone", touched);
+    show_events(true);
+    select_zone(zone);
+    zone_clicked = true;
+    status = add_status = "New zone " + zone + ": walking in shows " + label + ". Its trigger is in the Events panel (the zone's events)";
+}
+
+void LevelView::add_talk(Game &g, int npc) {
+    if (!level_ || npc < 0 || level_->objects[npc].type != "npc") return;
+    EventData &ed = event_data();
+    std::string err, area = level_->scene_path, label, name = level_->objects[npc].name;
+    ed.load(g, err);
+    std::vector<std::pair<std::string, Bytes>> before;
+    for (const EvTrigger &t : ed.triggers()) if (std::none_of(before.begin(), before.end(), [&](auto &x) { return x.first == t.path; })) before.push_back({t.path, *ed.file_bytes(t.path)});
+    int k = ed.add_message_trigger(g, area, true, name, name, "Hello! I'm new around here. (Change this line in the NPC panel.)", label, err);
+    if (k < 0) { status = add_status = "Not added: " + err; return; }
+    std::vector<std::pair<std::string, Bytes>> touched;
+    for (auto &x : before) if (*ed.file_bytes(x.first) != x.second) touched.push_back(x);
+    event_files_step("add a talk event", touched);
+    status = add_status = "Talking to " + name + " says " + label + ": change it in the NPC panel";
+}
+
+void LevelView::add_spawner(Game &g, const float at[3]) {
+    if (!level_) return;
+    if (g.kind() != GameKind::Arceus) {
+        int k = nearest_of(*level_, "pokemon", at);
+        if (k < 0) { status = add_status = "this level has no Pokemon spawner to copy"; return; }
+        float off[3] = {at[0] - level_->objects[k].world[12], at[1] - level_->objects[k].world[13], at[2] - level_->objects[k].world[14]};
+        restructure(g, "add a spawner", level_->objects[k].scene_file,
+                    [k, off](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) { return lv.duplicate(k, off, err, &f, &e); });
+        status = add_status = "A copy of the nearest spawner, here";
+        return;
+    }
+    PokemonData &pd = pokemon_data();
+    std::string area = level_->scene_path, err;
+    std::vector<PokemonSpawn> &sp = pd.arceus_area(g, area);
+    int best = -1;
+    float bd = 1e30f;
+    for (size_t i = 0; i < sp.size(); i++) {
+        float dx = sp[i].pos[0] - at[0], dz = sp[i].pos[2] - at[2], d = dx * dx + dz * dz;
+        if (d < bd) bd = d, best = (int)i;
+    }
+    if (best < 0) { status = add_status = "this area has no Pokemon spawner to copy"; return; }
+    Bytes before = *pd.arceus_spawner_file(area);
+    std::string from = pd.name(g, sp[(size_t)best].encounters[0].species);
+    int k = pd.add_arceus_spawner(g, area, std::atoi(sp[(size_t)best].id.c_str()), at, err);
+    if (k < 0) { status = add_status = "Not added: " + err; return; }
+    Bytes after = *pd.arceus_spawner_file(area);
+    Game *gp = &g;
+    auto put = [this, gp, area](const Bytes &b) { if (Bytes *f = pokemon_data().arceus_spawner_file(area)) *f = b, pokemon_data().arceus_reread(area); reload(*gp); };
+    reload(g);
+    undo_stack().push({"add a spawner", UndoOwner::Level, [put, before] { put(before); }, [put, after] { put(after); }});
+    status = add_status = "A new spawner here: " + from + " (a copy of the nearest). What it spawns: its panel";
 }
 
 // "Add model": a searchable list of the game's models; the one picked goes where the menu was opened
@@ -1249,7 +1400,14 @@ void LevelView::context_menu(Game &g) {
     bool can = level_->can_restructure(sel_), did = false;
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, can)) duplicate_selected(g), did = true;
     if (ImGui::MenuItem("Delete", "Del", false, can)) delete_selected(g), did = true;
-    if (ImGui::MenuItem("Add a model here...", nullptr, false, menu_point_ok_)) picker_open_ = true;
+    if (ImGui::BeginMenu("Add here", menu_point_ok_)) {
+        float at[3];
+        std::memcpy(at, menu_point_, 12);
+        int before = (int)level_->objects.size();
+        add_menu_items(g, at);
+        did = (int)level_->objects.size() != before;
+        ImGui::EndMenu();
+    }
     if (ImGui::MenuItem("Play here", nullptr, false, menu_point_ok_)) ask = Ask::PlayHere, std::memcpy(ask_point, menu_point_, 12);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start the game with the mod (saved first) and put the player here once the level has loaded.\nYour save has to be in this level: the game starts where you last saved.");
     if (!can) ImGui::TextDisabled(o.owner != sel_ ? "(a part of a template: copy or delete the template)" : "(can't be copied or deleted here)");

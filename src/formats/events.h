@@ -29,6 +29,7 @@ struct EvCond {
     std::vector<std::string> args;   // (the other kind: flag names...)
     uint64_t value = 0;              // (field 1 as a u64: a name's FNV hash, see EventData::name)
     size_t at_work = 0, at_from = 0, at_to = 0;  // (where those strings' offsets are in the file: 0 absent)
+    size_t at_kind = 0, at_value = 0;            // (its kind's slot, its comparison's: 0 absent / a list)
     std::string text() const;
 };
 
@@ -144,6 +145,12 @@ public:
     // a trigger like t, in t's file: the copy's index in triggers() (-1: not added). Pointers into triggers() go stale
     int add_trigger(const EvTrigger &t, std::string &err);
     int add_phase(Game &g, int like, std::string &err);  // (a phase like phases()[like], numbered just after it)
+    // a new trigger zone in area at pos (a copy of one of the area's, always there): its name ("" not added)
+    std::string add_zone(Game &g, const std::string &area, const float pos[3], std::string &err);
+    // a new trigger in area's trigger file: when you enter the zone / talk to the NPC where, someone (npc, "" none)
+    // says a new line (label new in the area's message file, text) - no condition. Its index in triggers() (-1 none)
+    int add_message_trigger(Game &g, const std::string &area, bool talk, const std::string &where, const std::string &npc,
+                            const std::string &text, std::string &label, std::string &err);
     // a new event script: a copy of from's under name ("ev_mod_0001": its class Ev_mod_0001), registered with the
     // game's script list (bin/event/script_id_record_release.bin) - then edited like any
     bool new_script(Game &g, const std::string &from, const std::string &name, std::string &err);

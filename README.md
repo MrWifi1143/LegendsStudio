@@ -115,6 +115,19 @@ words of the game's own strings (pos_enter, npc_talk, flag_set, quest_progress_s
 sound_event_post...), shown as tooltips; the rest are labelled from what they do. The conditions' comparisons are
 equal, not_equal, greater_than_equal, less_than_equal and between.
 
+**The Add menu** (the menu bar's Add: where the camera looks; or right-click a spot > Add here):
+- **NPC** - Arceus: a villager standing there at every story stage, with a name of its own (area00_npc_new_1). Its look:
+  the NPC panel's **Character** (any character this area's NPCs have). What it says: **Talk event**. Z-A: a copy of the
+  nearest NPC, moved there.
+- **Talk event** (an NPC selected) - talking to it says a new line; the NPC panel lists its talk events, each line
+  editable there, each trigger editable (run an event instead, a condition...).
+- **Trigger zone** - a 3 m zone there and a trigger: walking in shows a new line (the Events panel shows the zone, its
+  trigger and its line, all editable).
+- **Pokemon spawner** - a copy of the nearest wild spawner, moved there (what it spawns: its panel).
+- **Model** - a prop / building there (the model picker).
+Everything is one undo step. Checked in the game: an added NPC with Laventon's look saying its new line, an added zone
+showing its line when walked into. (Its name prompt still shows the copied villager's name.)
+
 **New events.** Everything is made from a copy, then changed:
 - **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
   metre over at each of its story stages; move it with the gizmo.

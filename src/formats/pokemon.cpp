@@ -1,5 +1,7 @@
 #include "pokemon.h"
 
+#include "../fb/grow.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -135,12 +137,46 @@ std::vector<PokemonSpawn> &PokemonData::arceus_area(Game &g, const std::string &
     auto found = areas_.find(area);
     if (found != areas_.end()) return found->second.spawns;
     ArceusArea &A = areas_[area];
-    std::vector<PokemonSpawn> &out = A.spawns;
     std::string base = area;
     if (size_t s = base.find("_s"); s != std::string::npos) base.resize(s);  // (ha_area00_s01: ha_area00's table)
     A.enc_path = "bin/encount/" + base + "/encount_data.bin";
     A.spn_path = "bin/field/param/placement/" + area + "/spawner/spawner_data.bin";
-    if (!read_path(g, A.enc_path, A.enc) || !read_path(g, A.spn_path, A.spn)) return out;
+    if (!read_path(g, A.enc_path, A.enc) || !read_path(g, A.spn_path, A.spn)) return A.spawns;
+    parse_arceus(A, area);
+    return A.spawns;
+}
+
+int PokemonData::add_arceus_spawner(Game &g, const std::string &area, int like, const float pos[3], std::string &err) {
+    arceus_area(g, area);
+    ArceusArea &A = areas_[area];
+    if (A.spn.empty()) { err = "this area has no spawners to make one from"; return -1; }
+    fb::GrowShape var, sh;  // (its places its own; its encounter lists and the rest shared with the one copied)
+    var.list = true, var.strs = {2, 3, 4, 5, 6};
+    for (int t = 7; t <= 9; t++) var.deep[t] = fb::GrowShape{};
+    sh.deep[2] = var, sh.share = {20, 21, 22};
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(A.spn, 0, {(uint32_t)like}, sh, out, made, err)) return -1;
+    fb::Vec v = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
+    fb::Table c = v.table(v.count - 1);
+    uint64_t id = 0xcbf29ce484222645ull;  // (an id of its own: field 0, a hash)
+    for (char ch : area + "_spawner_new_" + std::to_string(v.count)) id = (id ^ (uint8_t)ch) * 0x100000001b3ull;
+    if (uint16_t fo = c.field_off(0)) std::memcpy(out.data() + c.pos + fo, &id, 8);
+    fb::Vec pl = c.vec(2);
+    for (uint32_t k = 0; k < pl.count; k++) {  // (every variant at pos)
+        fb::Table pt = pl.table(k).table(7);
+        for (int a = 0; a < 3 && pt.ok; a++) if (uint16_t fo = pt.field_off(a)) std::memcpy(out.data() + pt.pos + fo, &pos[a], 4);
+    }
+    A.spn = std::move(out), A.spn_dirty = true;
+    A.spawns.clear();
+    parse_arceus(A, area);
+    for (size_t i = 0; i < A.spawns.size(); i++) if (A.spawns[i].id == std::to_string(v.count - 1)) return (int)i;
+    err = "added, but it has nothing to spawn";
+    return -1;
+}
+
+void PokemonData::parse_arceus(ArceusArea &A, const std::string &area) {
+    std::vector<PokemonSpawn> &out = A.spawns;
     const Bytes &eb = A.enc, &sb = A.spn;
     struct Slot { int species; int64_t at; };
     std::map<uint64_t, std::vector<Slot>> tables;
@@ -187,7 +223,6 @@ std::vector<PokemonSpawn> &PokemonData::arceus_area(Game &g, const std::string &
         }
         if (!s.encounters.empty()) out.push_back(std::move(s));
     }
-    return out;
 }
 
 PokemonSpawn *PokemonData::spawn_of(const std::string &name, const std::string &area, int index) {

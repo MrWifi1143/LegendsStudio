@@ -697,28 +697,61 @@ static void place_in(const LevelObject &o, int64_t rel[3]) {
     for (int c = 0; c < 3; c++) rel[c] = o.kind == PlaceKind::Srt && o.at[c] >= o.entry_data ? o.at[c] - o.entry_data : -1;
 }
 
-// Arceus: an NPC copied (npc.bin grown: the game's entries kept as they were, the copy after them), with a name of
-// its own (talking to it, triggers, events name it) and its places (every story variant) moved by off
-static bool arceus_npc_copy(Level &lv, int k, const float off[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
-    const LevelObject &o = lv.objects[k];
-    LevelFile &f = lv.files[o.scene_file];
-    fb::GrowShape sh;  // (its name and behaviour shared until changed; its variants and their places its own)
+static uint64_t fnv64(const std::string &s) {
+    uint64_t h = 0xcbf29ce484222645ull;
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+    return h;
+}
+
+static bool put_u64(Bytes &b, const fb::Table &t, int field, uint64_t v) {
+    uint16_t fo = t.field_off(field);
+    if (!fo) return false;
+    std::memcpy(b.data() + t.pos + fo, &v, 8);
+    return true;
+}
+
+static fb::GrowShape npc_shape() {  // (an NPC copy: its name, variants, their strings and places its own; behaviour shared)
+    fb::GrowShape sh;
     sh.strs = {0}, sh.share = {5};
     fb::GrowShape var;
     var.list = true, var.strs = {2, 3, 4, 5, 6};
     for (int t = 7; t <= 9; t++) var.deep[t] = fb::GrowShape{};
     sh.deep[4] = var;
+    return sh;
+}
+
+// the copy (the last entry of out's list): its name (and the name's hash, field 1)
+static bool npc_rename(Bytes &out, const std::string &name) {
+    fb::Vec npcs = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
+    fb::Table c = npcs.table(npcs.count - 1);
+    put_u64(out, c, 1, fnv64(name));
+    return c.field_off(0) && fb::set_string(out, c.pos + c.field_off(0), name);
+}
+
+static std::string free_npc_name(const Bytes &b, const std::string &base) {
+    fb::Vec npcs = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
+    std::set<std::string> names;
+    for (uint32_t i = 0; i < npcs.count; i++) names.insert(std::string(npcs.table(i).string(0)));
+    std::string name = base;
+    for (int n = 2; names.count(name); n++) name = base + std::to_string(n);
+    return name;
+}
+
+// Arceus: an NPC copied (npc.bin grown: the game's entries kept as they were, the copy after them), with a name of
+// its own (talking to it, triggers, events name it) and its places (every story variant) moved by off
+static bool arceus_npc_copy(Level &lv, int k, const float off[3], std::string &err, int *file, std::vector<uint32_t> *entry) {
+    const LevelObject &o = lv.objects[k];
+    LevelFile &f = lv.files[o.scene_file];
+    fb::GrowShape sh = npc_shape();  // (its name and behaviour shared until changed; its variants and their places its own)
+    if (false) {
+    }
     Bytes out;
     std::vector<size_t> made;
     if (!fb::grow(f.data, 0, {o.entry[0]}, sh, out, made, err)) return false;
     fb::Table r = fb::Table::root(fb::Buf{out.data(), out.size()});
     fb::Vec npcs = r.vec(0);
-    std::set<std::string> names;
-    for (uint32_t i = 0; i < npcs.count; i++) names.insert(std::string(npcs.table(i).string(0)));
-    std::string name = o.name + "_copy";
-    for (int n = 2; names.count(name); n++) name = o.name + "_copy" + std::to_string(n);
+    std::string name = free_npc_name(f.data, o.name + "_copy");
     fb::Table c = npcs.table(npcs.count - 1);
-    size_t name_slot = c.pos + c.field_off(0);
     fb::Vec vars = c.vec(4);
     for (uint32_t v = 0; v < vars.count; v++) {  // (every variant: the copy stands beside the original at each stage)
         fb::Table pt = vars.table(v).table(7);
@@ -731,10 +764,60 @@ static bool arceus_npc_copy(Level &lv, int k, const float off[3], std::string &e
             std::memcpy(out.data() + pt.pos + fo, &x, 4);
         }
     }
-    if (!fb::set_string(out, name_slot, name)) { err = "its name can't be set"; return false; }
+    if (!npc_rename(out, name)) { err = "its name can't be set"; return false; }
     f.data = std::move(out), f.dirty = true;
     if (file) *file = o.scene_file;
     if (entry) *entry = {npcs.count - 1, o.entry[1]};
+    return true;
+}
+
+bool Level::add_npc(const float pos[3], uint64_t chara, std::string &err, int *file, std::vector<uint32_t> *entry) {
+    int nf = -1;
+    for (size_t i = 0; i < files.size(); i++) if (files[i].path.find("/npc/npc.bin") != std::string::npos) nf = (int)i;
+    if (nf < 0) { err = "this area has no NPC file to add to"; return false; }
+    LevelFile &f = files[nf];
+    fb::Vec npcs = fb::Table::root(fb::Buf{f.data.data(), f.data.size()}).vec(0);
+    // the NPC copied: one standing always (one variant, no condition) if the area has one, else its first
+    const uint64_t force = 0x344570c1301a7584ull;  // (the condition kind "force": always)
+    uint32_t like = 0;
+    for (uint32_t i = 0; i < npcs.count; i++) {
+        fb::Vec v = npcs.table(i).vec(4);
+        if (v.count == 1 && v.table(0).scalar<uint64_t>(0) == force && v.table(0).table(7).ok) { like = i; break; }
+    }
+    if (!npcs.count) { err = "this area has no NPC to make one from"; return false; }
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow(f.data, 0, {like}, npc_shape(), out, made, err)) return false;
+    std::string area = scene_path.rfind("ha_", 0) == 0 ? scene_path.substr(3) : scene_path;
+    std::string name = free_npc_name(out, area + "_npc_new_1");
+    fb::Vec on = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
+    fb::Table c = on.table(on.count - 1);
+    if (chara) put_u64(out, c, 2, chara);
+    fb::Vec vars = c.vec(4);
+    if (!vars.count) { err = "the NPC copied has no place"; return false; }
+    uint32_t one = 1;
+    std::memcpy(out.data() + vars.pos - 4, &one, 4);  // (its list cut to its first variant: the list is the copy's own)
+    fb::Table v = vars.table(0);
+    put_u64(out, v, 0, force), put_u64(out, v, 1, 0xcbf29ce484222645ull);  // (always: no comparison)
+    fb::Table pt = v.table(7), rt = v.table(8);
+    for (int a = 0; a < 3 && pt.ok; a++) if (uint16_t fo = pt.field_off(a)) std::memcpy(out.data() + pt.pos + fo, &pos[a], 4);
+    for (int a = 0; a < 3 && rt.ok; a++) if (uint16_t fo = rt.field_off(a)) { float z = 0; std::memcpy(out.data() + rt.pos + fo, &z, 4); }
+    std::vector<size_t> slots;  // (its condition's strings emptied: the slots first, the strings set after - appends move nothing)
+    for (int t = 2; t <= 6; t++) if (uint16_t fo = v.field_off(t)) slots.push_back(v.pos + fo);
+    for (size_t sl : slots) fb::set_string(out, sl, "");
+    if (!npc_rename(out, name)) { err = "its name can't be set"; return false; }
+    f.data = std::move(out), f.dirty = true;
+    if (file) *file = nf;
+    if (entry) *entry = {on.count - 1, 0};
+    return true;
+}
+
+bool Level::set_npc_chara(int k, uint64_t chara, std::string &err) {
+    if (k < 0 || k >= (int)objects.size() || objects[k].type != "npc" || objects[k].entry.empty() || objects[k].scene_file < 0) { err = "not an NPC"; return false; }
+    LevelFile &f = files[objects[k].scene_file];
+    fb::Vec npcs = fb::Table::root(fb::Buf{f.data.data(), f.data.size()}).vec(0);
+    if (objects[k].entry[0] >= npcs.count || !put_u64(f.data, npcs.table(objects[k].entry[0]), 2, chara)) { err = "its character can't be set"; return false; }
+    f.dirty = true;
     return true;
 }
 
