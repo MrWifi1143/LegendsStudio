@@ -71,49 +71,47 @@ bool read_path(Game &g, const std::string &path, Bytes &out) {
 
 }  // namespace
 
-// (worked out from what the triggers using them carry; the game names them only by hash)
+// the trigger kinds, by hash: the game's own names (found by hashing the words of its strings: pos_enter, npc_talk,
+// flag_set...), for the few not found a label worked out from what the triggers using them carry
+namespace {
+struct KindInfo { uint64_t hash; const char *id, *when, *cond, *action; };
+const KindInfo kKinds[] = {
+#include "eventkinds.inc"
+};
+const KindInfo *kind_info(uint64_t k) {
+    for (const KindInfo &i : kKinds) if (i.hash == k) return &i;
+    return nullptr;
+}
+}  // namespace
+
+const char *EventData::kind_id(uint64_t k) {
+    const KindInfo *i = kind_info(k);
+    return i && i->id ? i->id : "";
+}
+
 const char *EventData::where_kind(uint64_t k) {
-    switch (k) {
-    case 0xbd5314ec693575d4ull: case 0xdb75191d739e26dfull: case 0x56aabcf8a448a948ull: case 0xc01e67ca2aad4dfaull: return "you enter the zone";
-    case 0xab00e1a6f5d27687ull: return "you talk to";
-    case 0x2e632ed350d2bc4dull: return "this script has run:";
-    case 0x7e23ecd43ce201a1ull: case 0x624711d8cfec1c7full: return "you arrive in";
-    case 0xf8026805b0390a1eull: return "you go through the door";
-    case 0x64224581923358e9ull: return "you examine";
-    case 0x7dacdfc0f3964597ull: case 0xb7942bc60882a228ull: return "the battle with";
-    case 0x63cfde902fa005e7ull: return "you throw at";
-    }
-    return "";
+    const KindInfo *i = kind_info(k);
+    return i && i->when ? i->when : "";
 }
 
 const char *EventData::cond_kind(uint64_t k) {
-    switch (k) {
-    case 0x8e77d62d1e38721eull: return "story";
-    case 0xcbf29ce484222645ull: return "";
-    case 0x43c4820f12b5385cull: return "the script's result";
-    case 0x3ddd5feb4a68a149ull: case 0x2719cb6b0bcc8398ull: return "flag set";
-    case 0x861ac906050fbc07ull: return "flag clear";
-    case 0xb1d54ca3acfd951cull: return "after";
-    }
-    return "";
+    if (k == 0xcbf29ce484222645ull) return "";  // (FNV of "": none)
+    const KindInfo *i = kind_info(k);
+    return i && i->cond ? i->cond : "";
 }
 
 const char *EventData::action_kind(uint64_t k) {
-    switch (k) {
-    case 0x466c5dfffa6047deull: return "runs";
-    case 0x2719cb6b0bcc8398ull: return "sets flag";
-    case 0x861ac906050fbc07ull: return "clears flag";
-    case 0x1223758e1f82495eull: return "warps to";
-    case 0x5b3f92d4849ab3aeull: return "changes area to";
-    case 0xf688862e367cf429ull: return "uses the door";
-    case 0x388689e19b68d6f9ull: return "shows the message";
-    case 0xea08f03627ca535full: return "has them say";
-    case 0x555fcea6d6c83adbull: return "sets";
-    case 0x2baed33b647a894full: case 0x53d11252a6f42576ull: return "sets the state";
-    case 0x1f9c392cefbb1b58ull: case 0x7f22b0cafa5dfd63ull: case 0xacdcfb9b749a3d26ull: case 0x8f4ecba903be3cd2ull: return "updates the request";
-    case 0xb54d19ca9f2b27a8ull: return "places";
-    case 0x8cd4cd78ea36ef55ull: return "runs the preset";
-    case 0x82e032de25ce78e0ull: return "gives the Pokemon";
+    const KindInfo *i = kind_info(k);
+    return i && i->action ? i->action : "";
+}
+
+const char *EventData::compare_op(uint64_t v) {  // (a condition's comparison: field 1)
+    switch (v) {
+    case 0xb763cbe88b6f844full: return "=";   // equal
+    case 0x88c99e99f1fc6c55ull: return "!=";  // not_equal
+    case 0x34f605c97c571896ull: return ">=";  // greater_than_equal
+    case 0x488b1f9fbc949365ull: return "<=";  // less_than_equal
+    case 0xe5e34d77dc75e2efull: return "between";
     }
     return "";
 }
@@ -125,14 +123,19 @@ std::string EventData::name(uint64_t h) const {
 
 std::string EventData::describe(const EvTrigger &t) const {
     const char *w = where_kind(t.where_kind);
-    std::string s = std::string("When ") + (*w ? w : "?") + " " + (t.where.empty() ? "" : t.where);
+    auto unk = [](uint64_t k) { return "#" + hex64(k).substr(0, 4); };
+    std::string s = "When " + (*w ? std::string(w) : unk(t.where_kind)) + " " + (t.where.empty() ? "" : t.where);
     std::string when;
     for (const EvCond &c : t.conds) {
         if (c.work.empty() && c.args.empty() && (!c.value || c.value == 0xcbf29ce484222645ull)) continue;  // (empty: FNV of "")
         std::string ct = c.text();
-        if (ct == "(always)" && c.value) ct = name(c.value);
+        const char *op = compare_op(c.value);
+        if (*op && std::strcmp(op, "=") && std::strcmp(op, "between") && !c.work.empty() && ct.size() > c.work.size())
+            ct = c.work + " " + op + ct.substr(c.work.size());  // (WPHA_STORY <= 110199)
+        else if (!std::strcmp(op, "!=")) ct = "not " + ct;
         const char *k = cond_kind(c.kind);
-        when += (when.empty() ? "" : ", ") + (*k && std::string(k) != "story" ? std::string(k) + " " : "") + ct;
+        std::string kk = *k ? k : unk(c.kind);
+        when += (when.empty() ? "" : ", ") + (kk != "story" && kk != "work" ? kk + " " : "") + ct;
     }
     if (!when.empty()) s += " (" + when + ")";
     s += ":";
@@ -142,7 +145,74 @@ std::string EventData::describe(const EvTrigger &t) const {
         std::string args;
         for (const std::string &x : a.args) args += (args.empty() ? "" : " ") + x;
         if (!*k && args.empty()) continue;
-        s += std::string(first ? " " : "; ") + (*k ? k : "?") + (args.empty() ? "" : " " + args);
+        s += std::string(first ? " " : "; ") + (*k ? std::string(k) : unk(a.kind)) + (args.empty() ? "" : " " + args);
+        first = false;
+    }
+    return s;
+}
+
+std::vector<EvPhase> &EventData::phases(Game &g) {
+    if (phases_read_) return phases_;
+    phases_read_ = true;
+    Bytes &b = trig_bytes_[phase_path()];
+    if (b.empty() && !read_path(g, phase_path(), b)) return phases_;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec v = r.vec(0);
+    for (uint32_t i = 0; v && v.fits(4) && i < v.count; i++) {
+        fb::Table t = v.table(i);
+        if (!t.ok) continue;
+        EvPhase ph;
+        ph.phase = (int)t.scalar<uint32_t>(0), ph.at_phase = slot_of(t, 0);
+        fb::Vec cs = t.vec(1), as = t.vec(2);
+        for (uint32_t k = 0; cs && cs.fits(4) && k < cs.count; k++) {
+            fb::Table c = cs.table(k);
+            if (!c.ok) continue;
+            EvCond e = read_cond(c);
+            if (e.kind != 0xcbf29ce484222645ull || !e.work.empty()) ph.conds.push_back(e);  // (unused slots: FNV of "")
+        }
+        for (uint32_t k = 0; as && as.fits(4) && k < as.count; k++) {
+            fb::Table a = as.table(k);
+            if (!a.ok) continue;
+            EvAction ac;
+            ac.kind = a.scalar<uint64_t>(0), ac.at_kind = slot_of(a, 0);
+            strings_at(a, 2, ac.args, &ac.at_args);
+            ph.actions.push_back(ac);
+        }
+        phases_.push_back(std::move(ph));
+    }
+    return phases_;
+}
+
+int EventData::phase_index(Game &g, const std::string &script) {
+    std::vector<EvPhase> &ps = phases(g);
+    std::string up = script;
+    for (char &c : up) c = (char)std::toupper((unsigned char)c);
+    if (up.rfind("EV_MAIN_", 0) == 0) up = "FEVE_EV" + up.substr(8) + "_END";  // (ev_main_012810 -> FEVE_EV012810_END)
+    for (size_t i = 0; i < ps.size(); i++)
+        for (const EvCond &c : ps[i].conds) if (c.work == up) return (int)i;
+    int n = -1, me = -1;
+    for (const EvScript &s : scripts_) if (s.name == script) me = s.phase;
+    for (size_t i = 0; me >= 0 && i < ps.size(); i++) if (ps[i].phase <= me) n = (int)i;
+    return n;
+}
+
+std::string EventData::describe(const EvPhase &p) const {
+    std::string s = "moves on when";
+    bool first = true;
+    for (const EvCond &c : p.conds) {
+        const char *k = cond_kind(c.kind);
+        const char *op = compare_op(c.value);
+        s += std::string(first ? " " : " and ") + (*k ? k : "?") + " " + c.text() + (!std::strcmp(op, "!=") ? " is off" : "");
+        first = false;
+    }
+    if (first) s += " (always)";
+    s += ":";
+    first = true;
+    for (const EvAction &a : p.actions) {
+        const char *k = action_kind(a.kind);
+        std::string args;
+        for (const std::string &x : a.args) args += (args.empty() ? "" : " ") + x;
+        s += std::string(first ? " " : "; ") + (*k ? std::string(k) : "#" + hex64(a.kind).substr(0, 4)) + (args.empty() ? "" : " " + args);
         first = false;
     }
     return s;
@@ -211,7 +281,7 @@ bool EventData::load(Game &g, std::string &err) {
                     fb::Table a = as.table(k);
                     if (!a.ok) continue;
                     EvAction ac;
-                    ac.kind = a.scalar<uint64_t>(0);
+                    ac.kind = a.scalar<uint64_t>(0), ac.at_kind = slot_of(a, 0);
                     strings_at(a, 1, ac.args, &ac.at_args);
                     tr.actions.push_back(ac);
                 }
@@ -287,6 +357,16 @@ bool EventData::set_u64(const std::string &file, size_t at, uint64_t v) {
     if (it == trig_bytes_.end() || !at || at + 8 > it->second.size()) return false;
     std::memcpy(it->second.data() + at, &v, 8);
     dirty_.insert(file);
+    return true;
+}
+
+bool EventData::set_phase_number(EvPhase &p, int v) {
+    auto it = trig_bytes_.find(phase_path());
+    if (it == trig_bytes_.end() || !p.at_phase || p.at_phase + 4 > it->second.size()) return false;  // (phase 0: no field)
+    uint32_t u = (uint32_t)v;
+    std::memcpy(it->second.data() + p.at_phase, &u, 4);
+    p.phase = v;
+    dirty_.insert(phase_path());
     return true;
 }
 
@@ -683,11 +763,23 @@ std::string haxe_pretty(const std::string &src, const std::string &cls) {
 std::string haxe_pretty_line(const std::string &l) { return pretty_line(l); }
 
 std::vector<std::pair<uint64_t, std::string>> where_kinds() {
-    static const uint64_t ks[] = {0xbd5314ec693575d4ull, 0xab00e1a6f5d27687ull, 0x2e632ed350d2bc4dull, 0x7e23ecd43ce201a1ull,
-                                  0xf8026805b0390a1eull, 0x64224581923358e9ull, 0x7dacdfc0f3964597ull, 0x63cfde902fa005e7ull};
     std::vector<std::pair<uint64_t, std::string>> v;
-    for (uint64_t k : ks) v.push_back({k, EventData::where_kind(k)});
+    for (const KindInfo &i : kKinds)
+        if (i.when) v.push_back({i.hash, std::string(i.when) + (i.id ? std::string("  (") + i.id + ")" : "")});
     return v;
+}
+
+std::vector<std::pair<uint64_t, std::string>> action_kinds() {
+    std::vector<std::pair<uint64_t, std::string>> v;
+    for (const KindInfo &i : kKinds)
+        if (i.action) v.push_back({i.hash, std::string(i.action) + (i.id ? std::string("  (") + i.id + ")" : "")});
+    std::sort(v.begin(), v.end(), [](auto &a, auto &b) { return a.second < b.second; });
+    return v;
+}
+
+uint64_t kind_by_id(const std::string &id) {
+    for (const KindInfo &i : kKinds) if (i.id && id == i.id) return i.hash;
+    return 0;
 }
 
 EventData &event_data() {

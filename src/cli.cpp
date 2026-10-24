@@ -463,14 +463,25 @@ int main(int argc, char **argv) {
                 uint64_t k = val == "zone" ? 0xbd5314ec693575d4ull : 0xab00e1a6f5d27687ull;
                 if ((ok = ed.set_u64(t.path, t.at_where_kind, k))) t.where_kind = k;
             }
-            if (what == "arg") {  // (arg <k>=<value>: the first action's k-th argument)
+            if (what == "akind") {  // (akind <n>=<game id>: the n-th action's kind: akind 0=flag_set)
+                size_t eq = val.find('=');
+                size_t n2 = (size_t)std::atol(val.substr(0, eq).c_str());
+                uint64_t k = kind_by_id(eq == std::string::npos ? "" : val.substr(eq + 1));
+                if (k && n2 < t.actions.size() && (ok = ed.set_u64(t.path, t.actions[n2].at_kind, k))) t.actions[n2].kind = k;
+            }
+            if (what == "arg" && val.find(':') != std::string::npos) {  // (arg <n>:<k>=<value>: the n-th action's)
+                size_t c2 = val.find(':'), eq = val.find('=');
+                size_t n2 = (size_t)std::atol(val.c_str()), k = (size_t)std::atol(val.substr(c2 + 1).c_str());
+                std::string v2 = eq == std::string::npos ? "" : val.substr(eq + 1);
+                if (n2 < t.actions.size() && k < t.actions[n2].args.size()) ok = ed.set_trigger_string(t, t.actions[n2].at_args[k], t.actions[n2].args[k], v2);
+            } else             if (what == "arg") {  // (arg <k>=<value>: the first action's k-th argument)
                 size_t eq = val.find('=');
                 size_t k = (size_t)std::atol(val.substr(0, eq).c_str());
                 std::string v2 = eq == std::string::npos ? "" : val.substr(eq + 1);
                 if (!t.actions.empty() && k < t.actions[0].args.size()) ok = ed.set_trigger_string(t, t.actions[0].at_args[k], t.actions[0].args[k], v2);
             }
             for (EvCond &c : t.conds)
-                if (!ok && !c.work.empty() && what != "arg" && what != "where" && what != "kind") ok = what == "from" ? ed.set_trigger_string(t, c.at_from, c.from, val) : ed.set_trigger_string(t, c.at_to, c.to, val);
+                if (!ok && !c.work.empty() && what != "arg" && what != "where" && what != "kind" && what != "akind") ok = what == "from" ? ed.set_trigger_string(t, c.at_from, c.from, val) : ed.set_trigger_string(t, c.at_to, c.to, val);
             if (!ok || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
             std::printf("%s (%s) - saved\n", ed.describe(t).c_str(), t.path.c_str());
         } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "set") {
@@ -502,6 +513,30 @@ int main(int argc, char **argv) {
                                                                                   : ed.set_string(z->path, c.at_to, c.to, val);
             if (!ok || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
             std::printf("zone %s now: %s - saved\n", z->name.c_str(), c.text().c_str());
+        } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "phases") {  // (the story's phases, in order)
+            for (const EvPhase &p : ed.phases(g)) std::printf("%6d  %s\n", p.phase, ed.describe(p).c_str());
+        } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "phasenum") {
+            // --mod <dir> events phasenum <phase> <new number>: that entry renumbered (the story jumps to it from the one before)
+            int from = std::atoi(argv[a + 3]), to = std::atoi(argv[a + 4]), n = 0;
+            for (EvPhase &p : ed.phases(g))
+                if (p.phase == from && ed.set_phase_number(p, to)) { n++; break; }
+            if (!n || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
+            std::printf("phase %d is now %d - saved\n", from, to);
+        } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "phaseset") {
+            // --mod <dir> events phaseset <from>-<to> <cond> <value>: those phases' first condition (its flag) set to value
+            // (events phaseset 12000-12600 cond FEVE_EV000040_END: the story moves on through them at once)
+            int lo = 0, hi = 0;
+            if (std::sscanf(argv[a + 3], "%d-%d", &lo, &hi) < 2) hi = lo = std::atoi(argv[a + 3]);
+            std::string val = argv[a + 5];
+            int n = 0;
+            for (EvPhase &p : ed.phases(g)) {
+                if (p.phase < lo || p.phase > hi || p.conds.empty()) continue;
+                EvCond &c = p.conds[0];
+                if (ed.set_string(EventData::phase_path(), c.at_work, c.work, val)) n++;
+                std::printf("%6d  %s\n", p.phase, ed.describe(p).c_str());
+            }
+            if (!n || !ed.save(g, err)) { std::fprintf(stderr, "not set %s\n", err.c_str()); return 1; }
+            std::printf("%d phase(s) changed - saved\n", n);
         } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "kinds") {  // (the kind hashes, each with an example)
             std::map<std::string, std::pair<int, std::string>> k;
             for (const EvTrigger &t : ed.triggers()) {
@@ -510,10 +545,19 @@ int main(int argc, char **argv) {
                     if (!e.first++) e.second = ex;
                 };
                 note("where", t.where_kind, t.where);
-                for (const EvCond &c : t.conds) note("cond", c.kind, c.text());
+                for (const EvCond &c : t.conds) note("cond", c.kind, c.text()), note("value", c.value, hex64(c.kind) + " " + c.text());
                 for (const EvAction &a : t.actions) { std::string x; for (auto &s2 : a.args) x += s2 + " "; note("action", a.kind, x); }
             }
             for (auto &[n, e] : k) std::printf("%-24s %5d  %s\n", n.c_str(), e.first, e.second.c_str());
+            if (const char *want = std::getenv("LS_KIND")) {  // (that kind's triggers, described)
+                int shown = 0;
+                for (const EvTrigger &t : ed.triggers()) {
+                    bool has = hex64(t.where_kind) == want;
+                    for (const EvCond &c : t.conds) has |= hex64(c.kind) == want;
+                    for (const EvAction &x : t.actions) has |= hex64(x.kind) == want;
+                    if (has && shown++ < 4) std::printf("  [%s] %s\n", t.file.c_str(), ed.describe(t).c_str());
+                }
+            }
         } else if (cmd == "events") {
             std::printf("%zu scripts, %zu triggers\n", ed.scripts().size(), ed.triggers().size());
             for (const EvScript &s : ed.scripts()) {

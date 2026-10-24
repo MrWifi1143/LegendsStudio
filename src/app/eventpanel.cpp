@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
@@ -17,12 +19,14 @@ namespace ls {
 namespace {
 
 void trigger_editor(Game &g, EvTrigger &t);
+void phase_editor(Game &g, EvPhase &p);
 void value_editor(Game &g, const std::string &script);
 
 struct State {
     std::string sel;          // the event shown
     char filter[96] = "";
-    int group = 0;            // 0 story, 1 requests, 2 other, 3 this level's
+    int group = 0;            // 0 story, 1 requests, 2 other, 3 this level's, 4 the story's phases
+    int phase_sel = -1;       // (Story phases: the one shown)
     std::string script_buf;   // (the script text, for the read-only text box)
     std::string buf_of;
     bool buf_stale = false;   // (an edit: the Read view made again)
@@ -75,21 +79,50 @@ bool text_field(const char *id, const std::string &cur, std::string &out, float 
     return false;
 }
 
-// one of a trigger's strings changed, undoably (its file: in place when it fits, else appended - the game reads both)
-void set_trigger_field(EvTrigger &t, size_t slot, std::string EvTrigger::*field, size_t ci, size_t ai, size_t ak, const std::string &v) {
-    EventData &ed = event_data();
-    auto ref = [&t, field, ci, ai, ak]() -> std::string & {
-        if (field) return t.*field;
-        if (ai != (size_t)-1) return t.actions[ai].args[ak];
-        return ci == 0 ? t.conds[ak].work : ci == 1 ? t.conds[ak].from : t.conds[ak].to;
-    };
-    std::string before = ref();
-    EvTrigger *tp = &t;
-    auto apply = [tp, slot, ref](const std::string &x) { std::string &r = ref(); event_data().set_trigger_string(*tp, slot, r, x); };
-    (void)tp;
+// a string of an event file changed, undoably (in place when it fits, else appended - the game reads both)
+void set_str(const std::string &file, size_t slot, std::string *s, const std::string &v) {
+    std::string before = *s;
+    auto apply = [file, slot, s](const std::string &x) { event_data().set_string(file, slot, *s, x); };
     apply(v);
-    undo_stack().push({"trigger " + before + " -> " + v, UndoOwner::Table, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
-    (void)ed;
+    undo_stack().push({before + " -> " + v, UndoOwner::Table, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
+}
+
+// a kind (what a trigger / phase action does), undoably
+void set_kind(const std::string &file, size_t at, uint64_t *k, uint64_t v) {
+    uint64_t before = *k;
+    auto apply = [file, at, k](uint64_t x) { if (event_data().set_u64(file, at, x)) *k = x; };
+    apply(v);
+    undo_stack().push({"what it does", UndoOwner::Table, [apply, before] { apply(before); }, [apply, v] { apply(v); }});
+}
+
+// a choice of kinds: true with the one picked
+bool kind_combo(const char *id, uint64_t cur, const std::vector<std::pair<uint64_t, std::string>> &kinds, uint64_t &out, float w) {
+    const char *now = EventData::action_kind(cur);
+    std::string shown = *now ? std::string(now) : "#" + hex64(cur).substr(0, 4);
+    ImGui::SetNextItemWidth(w);
+    bool picked = false;
+    if (ImGui::BeginCombo(id, shown.c_str())) {
+        for (auto &[k, nm] : kinds)
+            if (ImGui::Selectable(nm.c_str(), k == cur)) out = k, picked = k != cur;
+        ImGui::EndCombo();
+    }
+    const char *gid = EventData::kind_id(cur);
+    if (*gid) ImGui::SetItemTooltip("The game's name: %s", gid);
+    return picked;
+}
+
+// an action's kind and arguments, editable (a trigger's or a story phase's)
+void action_row(const std::string &file, EvAction &a) {
+    static const std::vector<std::pair<uint64_t, std::string>> kinds = action_kinds();
+    uint64_t k;
+    if (a.at_kind && kind_combo("##ak", a.kind, kinds, k, 170)) set_kind(file, a.at_kind, &a.kind, k);
+    std::string v;
+    for (size_t j = 0; j < a.args.size() && j < a.at_args.size(); j++) {
+        ImGui::SameLine();
+        ImGui::PushID((int)j);
+        if (text_field("##a", a.args[j], v, std::max(60.0f, ImGui::CalcTextSize(a.args[j].c_str()).x + 24))) set_str(file, a.at_args[j], &a.args[j], v);
+        ImGui::PopID();
+    }
 }
 
 void trigger_editor(Game &g, EvTrigger &t) {
@@ -114,7 +147,7 @@ void trigger_editor(Game &g, EvTrigger &t) {
     }
     ImGui::SameLine();
     std::string v;
-    if (text_field("##where", t.where, v, 220)) set_trigger_field(t, t.at_where, &EvTrigger::where, 0, (size_t)-1, 0, v);
+    if (text_field("##where", t.where, v, 220)) set_str(t.path, t.at_where, &t.where, v);
     ImGui::SetItemTooltip("The zone (pos_...), NPC, door or script it applies to");
     // its conditions: a work (WPHA_STORY: the story phase; flags; requests) and a range
     for (size_t i = 0; i < t.conds.size(); i++) {
@@ -123,11 +156,13 @@ void trigger_editor(Game &g, EvTrigger &t) {
         ImGui::PushID((int)i);
         ImGui::TextDisabled("if");
         ImGui::SameLine();
-        if (text_field("##w", c.work, v, 170)) set_trigger_field(t, c.at_work, nullptr, 0, (size_t)-1, i, v);
+        if (text_field("##w", c.work, v, 170)) set_str(t.path, c.at_work, &c.work, v);
         ImGui::SameLine();
-        if (c.at_from && text_field("##f", c.from, v, 70)) set_trigger_field(t, c.at_from, nullptr, 1, (size_t)-1, i, v);
+        const char *op = EventData::compare_op(c.value);
+        if (*op && std::strcmp(op, "=")) ImGui::TextDisabled("%s", op), ImGui::SameLine();
+        if (c.at_from && text_field("##f", c.from, v, 70)) set_str(t.path, c.at_from, &c.from, v);
         ImGui::SameLine(), ImGui::TextDisabled("to"), ImGui::SameLine();
-        if (c.at_to && text_field("##t", c.to, v, 70)) set_trigger_field(t, c.at_to, nullptr, 2, (size_t)-1, i, v);
+        if (c.at_to && text_field("##t", c.to, v, 70)) set_str(t.path, c.at_to, &c.to, v);
         ImGui::SetItemTooltip("WPHA_STORY values are the story's phases (the game's phase table): use ones it has");
         ImGui::PopID();
     }
@@ -136,18 +171,55 @@ void trigger_editor(Game &g, EvTrigger &t) {
         EvAction &a = t.actions[i];
         if (std::all_of(a.args.begin(), a.args.end(), [](const std::string &x) { return x.empty(); })) continue;
         ImGui::PushID(100 + (int)i);
-        const char *k = EventData::action_kind(a.kind);
-        ImGui::TextDisabled("%s", *k ? k : "does");
-        for (size_t j = 0; j < a.args.size() && j < a.at_args.size(); j++) {
-            ImGui::SameLine();
-            ImGui::PushID((int)j);
-            if (text_field("##a", a.args[j], v, std::max(80.0f, ImGui::CalcTextSize(a.args[j].c_str()).x + 24)))
-                set_trigger_field(t, a.at_args[j], nullptr, 0, i, j, v);
-            ImGui::PopID();
-        }
+        ImGui::TextDisabled("then");
+        ImGui::SameLine();
+        action_row(t.path, a);
         ImGui::PopID();
     }
     (void)ed;
+}
+
+// a story phase: its number (the story goes through the phases in number order), when it moves on, what it does then
+void phase_editor(Game &g, EvPhase &p) {
+    (void)g;
+    const std::string file = EventData::phase_path();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Phase");
+    ImGui::SameLine();
+    int n = p.phase;
+    ImGui::SetNextItemWidth(110);
+    ImGui::BeginDisabled(!p.at_phase);
+    ImGui::InputInt("##pn", &n, 0, 0);
+    if (ImGui::IsItemDeactivatedAfterEdit() && n != p.phase) {
+        int before = p.phase;
+        EvPhase *pp = &p;
+        auto apply = [pp](int x) { event_data().set_phase_number(*pp, x); };
+        apply(n);
+        undo_stack().push({"phase " + std::to_string(before) + " -> " + std::to_string(n), UndoOwner::Table, [apply, before] { apply(before); }, [apply, n] { apply(n); }});
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("WPHA_STORY becomes this when the story reaches it. The game takes the phases in number order:\n"
+                          "renumber one to move it (past another phase: the story jumps over those in between).");
+    std::string v;
+    for (size_t i = 0; i < p.conds.size(); i++) {
+        EvCond &c = p.conds[i];
+        if (!c.at_work) continue;
+        ImGui::PushID((int)i);
+        const char *k = EventData::cond_kind(c.kind);
+        ImGui::TextDisabled(i ? "and when %s" : "moves on when %s", *k ? k : "#");
+        ImGui::SameLine();
+        if (text_field("##w", c.work, v, 240)) set_str(file, c.at_work, &c.work, v);
+        ImGui::SetItemTooltip("Usually an event's END flag (FEVE_EV012810_END: set as that event starts). The game checks\n"
+                              "whenever a flag is set, one phase each time.");
+        ImGui::PopID();
+    }
+    for (size_t i = 0; i < p.actions.size(); i++) {
+        ImGui::PushID(100 + (int)i);
+        ImGui::TextDisabled("then");
+        ImGui::SameLine();
+        action_row(file, p.actions[i]);
+        ImGui::PopID();
+    }
 }
 
 // a script's value changed, undoably
@@ -297,16 +369,45 @@ void events_test_edit(Game &g) {
                 std::fprintf(stderr, "evedit test: %s -> %s: text has it %d, dirty %d (%s)\n", before.s.c_str(), nv.s.c_str(), has(nv.s), ed.dirty(), g_ev.status.c_str());
                 std::string u = undo_stack().undo();
                 std::fprintf(stderr, "  undo %s: back %d\n", u.c_str(), !has(nv.s));
+                (void)0;
                 u = undo_stack().redo();
                 std::fprintf(stderr, "  redo %s: again %d\n", u.c_str(), has(nv.s));
                 auto ts = ed.triggers_of(name);
                 if (!ts.empty()) {
                     EvTrigger &t = *ed.trigger_mut(ts[0]);
                     std::string w = t.where;
-                    set_trigger_field(t, t.at_where, &EvTrigger::where, 0, (size_t)-1, 0, w + "_moved");
+                    set_str(t.path, t.at_where, &t.where, w + "_moved");
                     std::fprintf(stderr, "  trigger where %s -> %s\n", w.c_str(), t.where.c_str());
                     u = undo_stack().undo();
                     std::fprintf(stderr, "  undo %s: %s\n", u.c_str(), t.where.c_str());
+                    for (EvAction &ac : t.actions) {
+                        if (!ac.at_kind) continue;
+                        uint64_t was = ac.kind;
+                        set_kind(t.path, ac.at_kind, &ac.kind, kind_by_id("flag_set"));
+                        std::fprintf(stderr, "  action kind -> %s (%s)\n", EventData::kind_id(ac.kind), EventData::action_kind(ac.kind));
+                        u = undo_stack().undo();
+                        std::fprintf(stderr, "  undo: back %d\n", ac.kind == was);
+                        break;
+                    }
+                }
+                int pi = ed.phase_index(g, name);
+                if (pi >= 0) {
+                    EvPhase &p = ed.phases(g)[(size_t)pi];
+                    int was = p.phase;
+                    EvPhase *pp = &p;
+                    auto apply = [pp](int x) { event_data().set_phase_number(*pp, x); };
+                    apply(was + 1);
+                    undo_stack().push({"phase", UndoOwner::Table, [apply, was] { apply(was); }, [apply, was] { apply(was + 1); }});
+                    std::fprintf(stderr, "  phase %d -> %d\n", was, p.phase);
+                    u = undo_stack().undo();
+                    std::fprintf(stderr, "  undo: phase %d\n", p.phase);
+                    if (!p.conds.empty()) {
+                        std::string c0 = p.conds[0].work;
+                        set_str(EventData::phase_path(), p.conds[0].at_work, &p.conds[0].work, "FEVE_EV000040_END");
+                        std::fprintf(stderr, "  phase condition %s -> %s\n", c0.c_str(), p.conds[0].work.c_str());
+                        u = undo_stack().undo();
+                        std::fprintf(stderr, "  undo: %s\n", p.conds[0].work.c_str());
+                    }
                 }
                 return;
             }
@@ -314,6 +415,7 @@ void events_test_edit(Game &g) {
 }
 
 void events_select(const std::string &script) { g_ev.sel = script; }
+void events_show_phases(int i) { g_ev.group = 4, g_ev.phase_sel = i; }
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     ImGui::Begin("Events");
@@ -353,17 +455,36 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     ImGui::SetNextItemWidth(200);
     ImGui::InputTextWithHint("##evf", "filter (name, place, a line)", g_ev.filter, sizeof g_ev.filter);
     ImGui::SameLine();
-    const char *groups[] = {"Story", "Requests", "Other", "This level's"};
+    const char *groups[] = {"Story", "Requests", "Other", "This level's", "Story phases"};
     ImGui::SetNextItemWidth(120);
-    ImGui::Combo("##evg", &g_ev.group, groups, 4);
+    ImGui::Combo("##evg", &g_ev.group, groups, 5);
     ImGui::SetItemTooltip("Story: the main events in order (numbered by the story phase they belong to).\n"
-                          "This level's: the events that start in the open level.");
+                          "This level's: the events that start in the open level.\n"
+                          "Story phases: the story's progress (WPHA_STORY), phase by phase - when each moves on and what it does.");
 
     float list_w = std::max(260.0f, ImGui::GetContentRegionAvail().x * 0.34f);
     ImGui::BeginChild("##evlist", ImVec2(list_w, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     std::string want = lower(g_ev.filter), chapter;
     int shown = 0;
+    if (g_ev.group == 4) {  // (the story's phases)
+        std::vector<EvPhase> &ps = ed.phases(g);
+        std::vector<size_t> order(ps.size());  // (in number order: the game's)
+        for (size_t i = 0; i < ps.size(); i++) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return ps[x].phase < ps[y].phase; });
+        for (size_t i : order) {
+            std::string what = ps[i].conds.empty() ? "" : ps[i].conds[0].work;
+            std::string label = std::to_string(ps[i].phase) + "   " + what;
+            if (!want.empty() && lower(label).find(want) == std::string::npos) continue;
+            std::string ch = chapter_name(ps[i].phase);
+            if (ch != chapter) { chapter = ch; ImGui::SeparatorText(ch.c_str()); }
+            ImGui::PushID((int)i);
+            if (ImGui::Selectable(label.c_str(), g_ev.phase_sel == (int)i)) g_ev.phase_sel = (int)i;
+            ImGui::PopID();
+            shown++;
+        }
+    }
     for (const EvScript &s : ed.scripts()) {
+        if (g_ev.group == 4) break;
         bool mine = g_ev.group == 3 ? (!level.empty() && ed.area_of(s.name) == level) : s.group == groups[g_ev.group];
         if (!mine) continue;
         std::string area = ed.area_of(s.name), label = s.name + (area.empty() ? "" : "   " + area_label(g, area));
@@ -380,6 +501,33 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     ImGui::SameLine();
 
     ImGui::BeginChild("##evinfo", ImVec2(0, 0));
+    if (g_ev.group == 4) {  // (a story phase)
+        std::vector<EvPhase> &ps = ed.phases(g);
+        ImGui::TextWrapped("The story's progress is the work WPHA_STORY. The game takes these phases in number order: while "
+                           "the story is at one, once its condition holds (usually the END flag of the phase's event, set as "
+                           "that event starts) its actions run and the story moves to the next number. It checks whenever a "
+                           "flag is set, one phase each time. The triggers then start what belongs to the new phase.");
+        if (g_ev.phase_sel >= 0 && g_ev.phase_sel < (int)ps.size()) {
+            EvPhase &p = ps[(size_t)g_ev.phase_sel];
+            ImGui::SeparatorText(("Phase " + std::to_string(p.phase)).c_str());
+            phase_editor(g, p);
+            ImGui::SeparatorText("Its events");
+            int next = INT32_MAX;
+            for (const EvPhase &q : ps) if (q.phase > p.phase && q.phase < next) next = q.phase;
+            int k = 0;
+            for (const EvScript &sc : ed.scripts())
+                if (sc.group == "Story" && sc.phase >= p.phase && sc.phase < next) {
+                    ImGui::PushID(sc.name.c_str());
+                    if (ImGui::SmallButton(sc.name.c_str())) g_ev.sel = sc.name, g_ev.group = 0;
+                    ImGui::PopID();
+                    if (++k % 4) ImGui::SameLine();
+                }
+            if (!k) ImGui::TextDisabled("(none numbered for it)");
+        } else ImGui::TextDisabled("Pick a phase.");
+        ImGui::EndChild();
+        ImGui::End();
+        return;
+    }
     if (g_ev.sel.empty()) {
         ImGui::TextWrapped("Pick an event. The story starts with ev_main_000040: waking up on Prelude Beach (Jubilife Village's "
                            "area, ha_area00). Turn on the level view's \"Events\" to see where each event starts.");
@@ -425,6 +573,21 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             ImGui::TreePop();
         }
         ImGui::PopID();
+    }
+    // the story phase it belongs to
+    if (name.rfind("ev_main_", 0) == 0) {
+        int pi = ed.phase_index(g, name);
+        if (pi >= 0) {
+            EvPhase &p = ed.phases(g)[(size_t)pi];
+            ImGui::SeparatorText("Story phase");
+            ImGui::TextWrapped("Phase %d %s", p.phase, ed.describe(p).c_str());
+            if (std::getenv("LS_TEST_EVEDIT")) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+            if (ImGui::TreeNode("Edit this phase")) {
+                phase_editor(g, p);
+                if (ImGui::SmallButton("All the phases")) g_ev.group = 4, g_ev.phase_sel = pi;
+                ImGui::TreePop();
+            }
+        }
     }
     // what follows: events started once this one has run, and the warps / area changes / doors its triggers do
     ImGui::SeparatorText("Leads to");

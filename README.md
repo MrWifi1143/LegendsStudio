@@ -96,9 +96,24 @@ label said (hover: its text; *text* changes what's said). Everything is undoable
 (the scripts' bytecode written back; the trigger files with longer strings appended, the rest as it was). Checked in
 the game: a zone trigger made to say another line, a trigger moved onto another zone and kind (the archery
 minigame's offer at the village gate), a script's line changed.
-Known limits: the story's chapter events are also gated by the game's phase table, so changing a story range alone
-doesn't make one start earlier; values the scripts compute (not written as constants) aren't fields; the speaker /
-player placeholders in lines stay as the game's codes.
+
+**Story phases.** The story's progress is the work WPHA_STORY, driven by the phase table
+(bin/event/event_progress/phase/phase_progress_table_story.bin): the Events panel's **Story phases** lists it, and each
+story event shows its phase. A phase has a number, a condition (usually the END flag of its event, set as that event
+starts) and actions run when it moves on (flags, items, the time of day, requests). How the game uses it (worked out in
+game): the phases are taken in **number order**; whenever a flag is set the game checks the current phase and, if its
+condition holds, runs its actions and moves the story to the next number, one phase per check. So renumbering phases
+reorders the story, and moving the ones in between past a later phase makes the story jump. Checked in the game: with
+phases 11600 - 12600 renumbered past 12800, a save at phase 10000 went straight to 12800 and the gate opened
+(Ev_main_012800: "You're ..., correct? I was informed you'd be passing through.").
+
+**Names.** The trigger and phase kinds are hashed (FNV-1a 64) in the files; about 125 of them were found by hashing the
+words of the game's own strings (pos_enter, npc_talk, flag_set, quest_progress_set, call_trainer_battle, time_change,
+sound_event_post...), shown as tooltips; the rest are labelled from what they do. The conditions' comparisons are
+equal, not_equal, greater_than_equal, less_than_equal and between.
+
+Known limits: values the scripts compute (not written as constants) aren't fields; the speaker / player placeholders in
+lines stay as the game's codes; phases can be renumbered and changed but not added or removed.
 
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in

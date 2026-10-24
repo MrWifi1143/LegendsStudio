@@ -34,6 +34,7 @@ struct EvCond {
 
 struct EvAction {
     uint64_t kind = 0;
+    size_t at_kind = 0;  // (its slot: what it does, editable in place)
     std::vector<std::string> args;
     std::vector<size_t> at_args;
     std::string script() const;  // (the event script it runs, "" if none)
@@ -45,6 +46,16 @@ struct EvTrigger {
     size_t at_where = 0, at_where_kind = 0;
     uint64_t where_kind = 0;
     std::string where, where2, where3;
+    std::vector<EvCond> conds;
+    std::vector<EvAction> actions;
+};
+
+// a story phase (bin/event/event_progress/phase/phase_progress_table_story.bin): while WPHA_STORY is at it, once its
+// conditions hold (the phase's event over: flag FEVE_EV012810_END) its actions run (flags, items, requests, the time)
+// and the story moves on to the next phase
+struct EvPhase {
+    int phase = 0;
+    size_t at_phase = 0;  // (the number's slot: 0 absent, i.e. phase 0)
     std::vector<EvCond> conds;
     std::vector<EvAction> actions;
 };
@@ -85,6 +96,10 @@ public:
     std::vector<const EvTrigger *> triggers_of(const std::string &script) const;  // (the triggers that run it)
     std::vector<const EvTrigger *> triggers_at(const std::string &where) const;   // (a zone's / an NPC's)
     const std::vector<EvZone> &zones(Game &g, const std::string &area);
+    std::vector<EvPhase> &phases(Game &g);  // (the story's, in order)
+    int phase_index(Game &g, const std::string &script);  // (the phase an event belongs to: its END flag's, else by number; -1)
+    std::string describe(const EvPhase &p) const;          // ("moves on when flag FEVE_EV012810_END is set: sets flag ...")
+    static const char *phase_path() { return "bin/event/event_progress/phase/phase_progress_table_story.bin"; }
     const std::vector<EvPath> &paths(Game &g, const std::string &area);
     // the event's own code (its class's methods), readable: the command library left out, name hashes shown as their
     // names, the frame waits as Wait(n)
@@ -92,6 +107,8 @@ public:
     std::string area_of(const std::string &script) const;  // (from its triggers' files: "ha_area01", "" unknown)
     // what a kind hash does, as worked out from the triggers using it ("" unknown): where "you enter the zone",
     // condition "story phase", action "runs the script"...
+    static const char *kind_id(uint64_t k);     // (the game's own name for a kind: "pos_enter"; "" not known)
+    static const char *compare_op(uint64_t v);  // (a condition's comparison: "=", "!=", ">=", "<=", "between")
     static const char *where_kind(uint64_t k);
     static const char *cond_kind(uint64_t k);
     static const char *action_kind(uint64_t k);
@@ -104,6 +121,7 @@ public:
     bool set_string(const std::string &file, size_t slot, std::string &s, const std::string &v);  // (any event file read here: a zone's too)
     bool set_float(const std::string &file, size_t at, float v);  // (a value the file has, in place: a zone's position)
     bool set_u64(const std::string &file, size_t at, uint64_t v);  // (a kind: what starts a trigger, in place)
+    bool set_phase_number(EvPhase &p, int v);  // (a story phase's number: what WPHA_STORY becomes when the story reaches it)
     EvZone *zone_mut(Game &g, const std::string &area, const std::string &name);
     // a script's values, editable: the copy kept for it (nullptr: no such script)
     EvScriptEdit *script_edit(Game &g, const std::string &name);
@@ -129,6 +147,8 @@ private:
     std::string area_of(const std::string &script, int depth) const;
     std::map<std::string, std::vector<EvZone>> zones_;
     std::map<std::string, std::vector<EvPath>> paths_;
+    std::vector<EvPhase> phases_;
+    bool phases_read_ = false;
     std::map<std::string, std::string> text_;
     std::map<uint64_t, std::string> names_;
     std::map<std::string, Bytes> trig_bytes_;  // (the trigger files as read, then as edited)
@@ -144,6 +164,8 @@ EventData &event_data();
 std::string haxe_pretty(const std::string &decompiled, const std::string &cls);  // (class cls's methods out of a whole decompiled script)
 std::string script_class(const std::string &name);        // "ev_main_014200" -> "Ev_main_014200"
 std::string haxe_pretty_line(const std::string &line);    // (one decompiled line, readable: names for hashes, no module prefixes)
-std::vector<std::pair<uint64_t, std::string>> where_kinds();  // (the kinds of trigger start the editor knows, for a choice)
+std::vector<std::pair<uint64_t, std::string>> where_kinds();
+std::vector<std::pair<uint64_t, std::string>> action_kinds();  // (what a trigger or a phase can do, for a choice)
+uint64_t kind_by_id(const std::string &id);  // ("flag_set" -> its hash; 0 unknown)  // (the kinds of trigger start the editor knows, for a choice)
 
 }  // namespace ls
