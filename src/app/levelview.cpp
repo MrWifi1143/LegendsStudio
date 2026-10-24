@@ -51,8 +51,11 @@ void LevelView::add_npcs(Game &g, Level &lv) {
     if (!npc_data().loaded()) npc_data().load(g, err);
     pokemon_data().load(g, err);
     if (g.kind() == GameKind::Arceus) {  // (the area's wild spawners: a Pokemon each, at the spawner)
-        for (const PokemonSpawn &s : pokemon_data().arceus_area(g, lv.scene_path)) {
+        std::vector<PokemonSpawn> &spawns = pokemon_data().arceus_area(g, lv.scene_path);
+        for (size_t si = 0; si < spawns.size(); si++) {
+            const PokemonSpawn &s = spawns[si];
             LevelObject o;
+            o.spawn = (int)si;
             o.name = "spawner " + pokemon_data().name(g, s.encounters[0].species);
             mat_identity(o.local);
             std::memcpy(o.local + 12, s.pos, 12);
@@ -117,6 +120,22 @@ void LevelView::add_npcs(Game &g, Level &lv) {
         if (parts.empty()) lv.add_part((int)i, lv.models[lv.marker_model()]);
         for (const NpcPart &p : parts) lv.add_part((int)i, p.key());
     }
+}
+
+void LevelView::refresh_spawners(Game &g) {
+    if (!level_) return;
+    Level &L = *level_;
+    size_t n = L.objects.size();
+    for (size_t i = 0; i < n; i++) {
+        if (L.objects[i].type != "pokemon") continue;
+        bool pla = g.kind() == GameKind::Arceus;
+        const PokemonSpawn *s = pokemon_data().spawn_of(L.objects[i].name, pla ? L.scene_path : "", L.objects[i].spawn);
+        if (!s) continue;
+        L.clear_parts((int)i);
+        dress_spawner(g, L, (int)i, *s);
+    }
+    sync_models();
+    hidden_.resize(L.objects.size(), 0);
 }
 
 void LevelView::update_hidden(Game &g) {

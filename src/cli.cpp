@@ -200,6 +200,60 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "spawnset" && argc - a > 4) {  // --mod <dir> spawnset <Z-A spawner object | Arceus area:index> <row> <species> [min max]
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        PokemonData &pd = pokemon_data();
+        if (!pd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string who = argv[a + 2], area;
+        int index = -1;
+        if (g.kind() == GameKind::Arceus) {
+            size_t c = who.find(':');
+            area = who.substr(0, c), index = std::atoi(who.c_str() + c + 1);
+            pd.arceus_area(g, area);
+        }
+        PokemonSpawn *s = pd.spawn_of(who, area, index);
+        size_t row = (size_t)std::atoi(argv[a + 3]);
+        if (!s || row >= s->encounters.size()) { std::fprintf(stderr, "no such spawner / row\n"); return 1; }
+        std::printf("before: %s\n", s->summary(g).c_str());
+        Encounter e = s->encounters[row];
+        e.species = std::atoi(argv[a + 4]), e.form = 0;
+        if (argc - a > 6) e.min_level = std::atoi(argv[a + 5]), e.max_level = std::atoi(argv[a + 6]);
+        if (!pd.set_encounter(*s, row, e)) { std::fprintf(stderr, "%s is not in the game (no model)\n", pd.name(g, e.species).c_str()); return 1; }
+        if (!pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("after:  %s  (saved; %d spawners share the entry)\n", s->summary(g).c_str(), pd.users(e));
+    } else if (cmd == "spawnall" && argc - a > 3) {  // --mod <dir> spawnall <scene part> <species>: every row of every spawner of the matching scenes (tests)
+        g.names().load_list(names_default());
+        g.refresh_names();
+        PokemonData &pd = pokemon_data();
+        if (!pd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int sp = std::atoi(argv[a + 3]), rows = 0, spawners = 0;
+        for (const FileRef &f : g.files()) {
+            if (f.path.find(argv[a + 2]) == std::string::npos || f.path.find("_pokemon_spawner") == std::string::npos) continue;
+            Bytes b;
+            Scene sc;
+            if (!g.read(f, b, err) || !sc.parse(b, err)) continue;
+            std::vector<const SceneEntry *> st;
+            for (const SceneEntry &e : sc.entries) st.push_back(&e);
+            while (!st.empty()) {
+                const SceneEntry *e = st.back();
+                st.pop_back();
+                for (const SceneEntry &k : e->kids) st.push_back(&k);
+                if (e->data + e->size > b.size()) continue;
+                fb::Table t = fb::Table::root(fb::Buf{b.data() + e->data, e->size});
+                PokemonSpawn *s = pd.spawn_of(std::string(t.string(0)), "", -1);
+                if (!s) continue;
+                spawners++;
+                if (spawners <= 5) std::printf("  %s: %s\n", std::string(t.string(0)).c_str(), s->summary(g).c_str());
+                for (size_t i = 0; i < s->encounters.size(); i++) {
+                    Encounter x = s->encounters[i];
+                    x.species = sp, x.form = 0;
+                    rows += pd.set_encounter(*s, i, x);
+                }
+            }
+        }
+        if (!pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%d spawners, %d rows -> %s (saved)\n", spawners, rows, pd.name(g, sp).c_str());
     } else if (cmd == "places") {  // places: the levels with their names and groups
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
@@ -777,6 +831,8 @@ int main(int argc, char **argv) {
     } else if (cmd == "dump" && argc - a > 2) {
         std::string path = argv[a + 2];
         size_t maxn = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 3;
+        g.names().add(path), g.names().add(path.substr(0, path.rfind('.')) + ".bfbs");  // (named: a mod's copy is read)
+        g.refresh_names();
         int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
         if (fi < 0 || si < 0) { std::fprintf(stderr, "no such file, or no .bfbs beside it\n"); return 1; }
         Bytes d, sb;

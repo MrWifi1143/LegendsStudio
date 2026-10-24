@@ -987,7 +987,7 @@ void do_redo() {
     logf("Redid: %s", undo_stack().redo().c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1005,6 +1005,11 @@ void save_all() {  // (Ctrl+S)
     if (messages().dirty()) {
         any = true;
         if (messages().save(*g.game, err)) logf("Saved the edited text into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (pokemon_data().dirty()) {
+        any = true;
+        if (pokemon_data().save(*g.game, err)) logf("Saved the Pokemon spawns into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     g.shown_dirty = true;

@@ -42,6 +42,7 @@ public:
     bool has_npcs() const { return has_npcs_; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     void add_npcs(Game &g, Level &lv);
+    void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();

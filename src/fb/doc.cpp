@@ -53,7 +53,7 @@ struct Reader {
                     x.kind = DVal::Struct, x.obj = f.type.index;
                     size_t n = s.objects[f.type.index].bytesize;
                     if (at + n > b.n) { ok = false; break; }
-                    x.raw.assign(b.p + at, b.p + at + n);
+                    x.raw.assign(b.p + at, b.p + at + n), x.src = (int64_t)at;
                 } else x = table(f.type.index, deref(at));
                 break;
             case BaseType::Union: {  // (its type is the field before it)
@@ -90,6 +90,7 @@ struct Reader {
                             DVal e;
                             e.kind = DVal::Struct, e.obj = f.type.index;
                             e.raw.assign(b.p + first + (size_t)eo.bytesize * i, b.p + first + (size_t)eo.bytesize * (i + 1));
+                            e.src = (int64_t)(first + (size_t)eo.bytesize * i);
                             x.items.push_back(std::move(e));
                         }
                     } else {
@@ -103,6 +104,7 @@ struct Reader {
                         DVal e;
                         e.kind = DVal::Scalar, e.base = el;
                         e.raw.assign(b.p + first + (size_t)sz * i, b.p + first + (size_t)sz * (i + 1));
+                        e.src = (int64_t)(first + (size_t)sz * i);
                         x.items.push_back(std::move(e));
                     }
                 }
@@ -112,7 +114,7 @@ struct Reader {
                 int sz = scalar_size(f.type.base);
                 if (!sz || at + sz > b.n) { ok = false; break; }
                 x.kind = DVal::Scalar, x.base = f.type.base;
-                x.raw.assign(b.p + at, b.p + at + sz);
+                x.raw.assign(b.p + at, b.p + at + sz), x.src = (int64_t)at;
             }
             }
             if (!ok) break;
@@ -155,10 +157,22 @@ NodeP write_table(const Schema &s, const DVal &v) {
     return n;
 }
 
+bool patch(const DVal &v, Bytes &out) {  // v's values into out at their places; false: one has none
+    if (v.kind == DVal::Scalar || v.kind == DVal::Struct) {
+        if (v.src < 0 || (size_t)v.src + v.raw.size() > out.size()) return false;
+        std::memcpy(out.data() + v.src, v.raw.data(), v.raw.size());
+        return true;
+    }
+    for (const auto &[id, x] : v.fields) if (!patch(x, out)) return false;
+    for (const DVal &x : v.items) if (!patch(x, out)) return false;
+    return true;
+}
+
 }  // namespace
 
 bool Doc::read(const Schema &s, const uint8_t *p, size_t n, std::string &err) {
     schema = &s;
+    src.assign(p, p + n), reshaped = false;
     Reader r{s, Buf{p, n}};
     if (n < 8) { err = "too short"; return false; }
     root = r.table(s.root, r.deref(0));
@@ -166,7 +180,13 @@ bool Doc::read(const Schema &s, const uint8_t *p, size_t n, std::string &err) {
     return true;
 }
 
-Bytes Doc::write() const { return build(*write_table(*schema, root)); }
+Bytes Doc::write() const {
+    if (!reshaped && !src.empty()) {
+        Bytes out = src;
+        if (patch(root, out)) return out;
+    }
+    return build(*write_table(*schema, root));
+}
 
 const RField *Doc::field_of(const DVal &t, const std::string &name) const {
     if (t.kind != DVal::Table || t.obj < 0) return nullptr;
@@ -208,6 +228,7 @@ DVal *Doc::at(const std::string &path, bool create) {
                 } else return nullptr;
                 auto it = std::lower_bound(v->fields.begin(), v->fields.end(), f->id, [](const auto &p, uint16_t id) { return p.first < id; });
                 it = v->fields.insert(it, {f->id, std::move(nv)});
+                reshaped = true;
                 x = &it->second;
             }
             v = x;
@@ -219,6 +240,7 @@ DVal *Doc::at(const std::string &path, bool create) {
 bool Doc::set_string(const std::string &path, const std::string &val) {
     DVal *v = at(path, true);
     if (!v || v->kind != DVal::String) return false;
+    if (v->str != val) reshaped = true;
     v->str = val;
     return true;
 }
@@ -236,6 +258,7 @@ bool Doc::duplicate(const std::string &vp, size_t i) {
     DVal *v = at(vp);
     if (!v || v->kind != DVal::Vector || i >= v->items.size()) return false;
     DVal copy = v->items[i];
+    reshaped = true;
     v->items.insert(v->items.begin() + (long)i + 1, std::move(copy));
     return true;
 }
@@ -244,6 +267,7 @@ bool Doc::remove(const std::string &vp, size_t i) {
     DVal *v = at(vp);
     if (!v || v->kind != DVal::Vector || i >= v->items.size()) return false;
     v->items.erase(v->items.begin() + (long)i);
+    reshaped = true;
     return true;
 }
 
@@ -260,6 +284,7 @@ int Doc::append(const std::string &vp) {
     } else if (scalar_size(v->base)) e.kind = DVal::Scalar, e.base = v->base, e.raw.assign(scalar_size(v->base), 0);
     else return -1;
     v->items.push_back(std::move(e));
+    reshaped = true;
     return (int)v->items.size() - 1;
 }
 

@@ -33,6 +33,7 @@ struct LevelObject {
     std::string note;               // (shown with it: an Arceus NPC's story stage)
     int story_from = -1, story_to = -1;  // (an Arceus NPC variant: the story values it stands there for)
     uint64_t chara = 0;             // (an Arceus NPC: its character's hash, NpcData::arceus_look)
+    int spawn = -1;                 // (an Arceus Pokemon spawner: its index in PokemonData::arceus_area)
     int model_id = -1;              // Level::models
     float local[16], world[16];     // column-major; world = parent's world (or identity) * local
     int parent = -1;                // the object it sits in

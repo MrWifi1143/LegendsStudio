@@ -1,6 +1,8 @@
 // A FlatBuffer table file as an editable tree, by its reflection schema (Z-A's .bfbs): read whole, changed (strings,
 // values the file left at their defaults, rows added to or removed from vectors), and written again with the
 // builder. Whatever the schema describes is kept; fields it doesn't name are lost (the games' schemas name them all).
+// Changed values that were in the file are written back in place instead, the rest of its bytes as they were (the
+// games' loaders may expect their own layout: Z-A's took a rebuilt encount table only sometimes).
 #pragma once
 #include <string>
 #include <vector>
@@ -15,6 +17,7 @@ struct DVal {
     BaseType base = BaseType::None;  // Scalar: its type; Vector: the element type
     int obj = -1;                    // Struct / Table (and a vector's tables / structs): objects index
     Bytes raw;                       // Scalar / Struct bytes
+    int64_t src = -1;                // (their offset in the file read: written back there when nothing else changed)
     std::string str;
     std::vector<std::pair<uint16_t, DVal>> fields;  // Table: (field id, value), only what's present
     std::vector<DVal> items;                         // Vector
@@ -25,6 +28,8 @@ struct DVal {
 struct Doc {
     const Schema *schema = nullptr;
     DVal root;
+    Bytes src;              // the file read
+    bool reshaped = false;  // (a string, a vector or an absent field changed: written with the builder, else in place)
     bool read(const Schema &s, const uint8_t *p, size_t n, std::string &err);
     Bytes write() const;
     // a value by a path of field names and indices ("values/3/root/12/assetId"); create: absent table fields made

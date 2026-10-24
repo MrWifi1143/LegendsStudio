@@ -6,6 +6,7 @@
 
 #include "../formats/message.h"
 #include "../formats/npc.h"
+#include "../formats/pokemon.h"
 #include "imgui.h"
 #include "undo.h"
 #include <functional>
@@ -263,6 +264,115 @@ void message_editor(Game &g, const std::string &path) {
     ImGui::EndChild();
 }
 
+// a species picker: the game's species with a model, searchable by name or number; true when one was picked
+static bool species_combo(Game &g, const char *id, int &species) {
+    std::string cur = pokemon_data().name(g, species) + " (#" + std::to_string(species) + ")";
+    bool picked = false;
+    ImGui::SetNextItemWidth(190);
+    if (ImGui::BeginCombo(id, cur.c_str(), ImGuiComboFlags_HeightLarge)) {
+        static char f[48] = "";
+        if (ImGui::IsWindowAppearing()) f[0] = 0, ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##sf", "name or number", f, sizeof f);
+        static std::vector<int> all;
+        if (all.empty()) all = pokemon_data().species(g);
+        for (int sp : all) {
+            std::string n = pokemon_data().name(g, sp);
+            if (f[0] && !has_ci(n, f) && std::to_string(sp).find(f) == std::string::npos) continue;
+            if (ImGui::Selectable((n + "  #" + std::to_string(sp)).c_str(), sp == species)) species = sp, picked = true;
+        }
+        ImGui::EndCombo();
+    }
+    return picked;
+}
+
+// the selected Pokemon spawner: what it spawns, each row editable (species, form, levels, weight), undoable; Ctrl+S
+// saves the tables into the mod
+static void spawner_editor(Game &g, LevelView &lv, int sel) {
+    Level *lvl = lv.level();
+    const LevelObject &po = lvl->objects[sel];
+    bool pla = g.kind() == GameKind::Arceus;
+    std::string name = po.name, area = pla ? lvl->scene_path : "";
+    int idx = po.spawn;
+    PokemonSpawn *s = pokemon_data().spawn_of(name, area, idx);
+    ImGui::SeparatorText(name.c_str());
+    ImGui::TextDisabled("Pokemon spawner at %.1f %.1f %.1f", po.world[12], po.world[13], po.world[14]);
+    if (!s) { ImGui::TextDisabled("(its spawn data isn't loaded)"); return; }
+    ImGui::TextWrapped("Spawns: %s", s->summary(g).c_str());
+    if (!s->when_text.empty()) ImGui::TextWrapped("Active: %s", s->when_text.c_str());
+    if (s->max_count > 1) ImGui::TextDisabled("%d - %d at once", s->min_count, s->max_count);
+    // an edit: the row's values before and after, put back / again through the same call (the spawn found again by
+    // its key: the pointer may not live as long as the undo step)
+    auto apply_row = [&g, &lv, name, area, idx](size_t row, const Encounter &e) {
+        if (PokemonSpawn *t = pokemon_data().spawn_of(name, area, idx)) pokemon_data().set_encounter(*t, row, e);
+        lv.refresh_spawners(g);
+    };
+    auto edit_row = [&](size_t row, const Encounter &after, const char *what) {
+        Encounter before = s->encounters[row];
+        apply_row(row, after);
+        undo_stack().push({std::string(what) + " (" + name + ")", UndoOwner::Level, [apply_row, row, before] { apply_row(row, before); },
+                           [apply_row, row, after] { apply_row(row, after); }});
+    };
+    if (pla && !s->encounters.empty()) {  // (Arceus: one level range, the spawner's)
+        Encounter e = s->encounters[0];
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Levels");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130);
+        int lv2[2] = {e.min_level, e.max_level};
+        ImGui::BeginDisabled(s->at_min < 0 || s->at_max < 0);
+        if (ImGui::InputInt2("##lv", lv2, ImGuiInputTextFlags_EnterReturnsTrue)) {
+            e.min_level = std::clamp(lv2[0], 1, 100), e.max_level = std::clamp(std::max(lv2[1], lv2[0]), 1, 100);
+            edit_row(0, e, "spawner levels");
+        }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Arceus keeps the level range on the spawner (Enter applies)");
+    }
+    if (ImGui::BeginTable("enc", pla ? 2 : 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn(pla ? "Slot" : "Pokemon");
+        if (!pla) {
+            ImGui::TableSetupColumn("Form");
+            ImGui::TableSetupColumn("Lv min");
+            ImGui::TableSetupColumn("Lv max");
+            ImGui::TableSetupColumn("Weight");
+            ImGui::TableSetupColumn("");
+        } else ImGui::TableSetupColumn("Pokemon");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < s->encounters.size(); i++) {
+            Encounter e = s->encounters[i];
+            ImGui::PushID((int)i);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (pla) {
+                ImGui::TextDisabled("%zu", i + 1);
+                ImGui::TableSetColumnIndex(1);
+                if (species_combo(g, "##sp", e.species)) edit_row(i, e, "slot species");
+                ImGui::SetItemTooltip("An encounter table's slot: every spawner using this table changes with it");
+            } else {
+                if (species_combo(g, "##sp", e.species)) e.form = 0, edit_row(i, e, "spawn species");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(60);
+                if (ImGui::InputInt("##fo", &e.form, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) e.form = std::max(e.form, 0), edit_row(i, e, "spawn form");
+                ImGui::TableSetColumnIndex(2);
+                ImGui::SetNextItemWidth(60);
+                if (ImGui::InputInt("##lo", &e.min_level, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) e.min_level = std::clamp(e.min_level, 1, 100), e.max_level = std::max(e.max_level, e.min_level), edit_row(i, e, "spawn level");
+                ImGui::TableSetColumnIndex(3);
+                ImGui::SetNextItemWidth(60);
+                if (ImGui::InputInt("##hi", &e.max_level, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) e.max_level = std::clamp(std::max(e.max_level, e.min_level), 1, 100), edit_row(i, e, "spawn level");
+                ImGui::TableSetColumnIndex(4);
+                ImGui::SetNextItemWidth(60);
+                if (ImGui::InputInt("##w", &e.weight, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) e.weight = std::max(e.weight, 0), edit_row(i, e, "spawn weight");
+                ImGui::TableSetColumnIndex(5);
+                int u = pokemon_data().users(e);
+                if (u > 1) ImGui::TextDisabled("shared by %d spawners", u), ImGui::SetItemTooltip("The game's encounter entry %s: every spawner listing it changes with it (the weight is this spawner's own)", e.ref.c_str());
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Ctrl+S saves into the mod.%s", pokemon_data().dirty() ? " (unsaved changes)" : "");
+}
+
 void npc_window(Game &g, LevelView &lv) {
     ImGui::Begin("NPCs");
     Level *lvl = lv.level();
@@ -332,11 +442,7 @@ void npc_window(Game &g, LevelView &lv) {
     ImGui::Begin("NPC");
     int sel = lv.selected();
     if (sel >= 0 && sel < (int)lvl->objects.size() && lvl->objects[sel].type == "pokemon") {  // (a Pokemon spawner)
-        const LevelObject &po = lvl->objects[sel];
-        ImGui::SeparatorText(po.name.c_str());
-        ImGui::TextDisabled("Pokemon spawner");
-        ImGui::TextWrapped("Spawns: %s", po.note.c_str());
-        ImGui::TextDisabled("At %.1f %.1f %.1f. The model shown is its likeliest Pokemon.", po.world[12], po.world[13], po.world[14]);
+        spawner_editor(g, lv, sel);
         ImGui::End();
         return;
     }
