@@ -1221,7 +1221,14 @@ int main(int argc, char **argv) {
     if (const char *ws = std::getenv("LS_WINDOW")) std::sscanf(ws, "%dx%d", &ww, &wh);  // (tests: another size)
     SDL_Window *win = SDL_CreateWindow((std::string("Legends Studio ") + kVersion).c_str(), ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     g.win = win;
-    if (!win) { SDL_Log("SDL_CreateWindow: %s", SDL_GetError()); return 1; }
+    if (!win) {  // (said in a box too: a Windows double-click has no console to read)
+        std::string e = std::string("Couldn't open an OpenGL 3.3 window: ") + SDL_GetError() +
+                        "\n\nUnder Wine on Linux, try Wine's Wayland driver: env -u DISPLAY wine legends-studio.exe "
+                        "(or run the native Linux build).";
+        SDL_Log("%s", e.c_str());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Legends Studio", e.c_str(), nullptr);
+        return 1;
+    }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     SDL_GL_MakeCurrent(win, gl);
     SDL_GL_SetSwapInterval(1);
