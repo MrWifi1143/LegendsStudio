@@ -48,6 +48,7 @@ bool Schema::parse(const uint8_t *p, size_t n, std::string &err) {
         ro.name = o.string(0);
         ro.is_struct = o.scalar<uint8_t>(2) != 0;
         ro.bytesize = o.scalar<uint32_t>(4);
+        ro.minalign = std::max(1u, o.scalar<uint32_t>(3, 1));
         Vec fs = o.vec(1);
         for (uint32_t k = 0; k < fs.count; k++) {
             Table f = fs.table(k);
@@ -73,6 +74,8 @@ bool Schema::parse(const uint8_t *p, size_t n, std::string &err) {
         for (uint32_t k = 0; k < vs.count; k++) {
             Table v = vs.table(k);
             re.values.push_back({v.scalar<int64_t>(1), std::string(v.string(0))});
+            Table ut = v.table(3);  // (EnumVal.union_type)
+            re.union_obj.push_back(ut.ok ? ut.scalar<int32_t>(2, -1) : -1);
         }
         enums.push_back(std::move(re));
     }

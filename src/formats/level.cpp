@@ -272,6 +272,72 @@ bool Level::load(Game &g, const std::string &path, std::string &err) {
     return true;
 }
 
+bool Level::add_scene(Game &g, const std::string &path, bool visible, std::string &err) {
+    Loader ld{g, *this, 0, (int)layers.size(), {}};
+    int fi = ld.file(path);
+    if (fi < 0) { err = "no scene " + path; return false; }
+    Scene sc;
+    if (!sc.parse(files[fi].data, err)) return false;
+    layers.push_back(LevelLayer{path, -1, visible, 0});
+    size_t before = objects.size();
+    ld.stack.push_back(path);
+    ld.walk(fi, path_dir(path), sc.entries, -1, -1);
+    for (size_t i = before; i < objects.size(); i++) layers[objects[i].layer].objects++;
+    return true;
+}
+
+int Level::add_part(int obj, const std::string &model) {
+    int mi = -1;
+    for (size_t i = 0; i < models.size(); i++) if (models[i] == model) mi = (int)i;
+    if (mi < 0) models.push_back(model), mi = (int)models.size() - 1;
+    LevelObject o;
+    o.name = objects[obj].name + " part";
+    o.type = "npc part";
+    o.model = model;
+    o.model_id = mi;
+    o.parent = obj;
+    o.owner = objects[obj].owner;
+    o.layer = objects[obj].layer;
+    mat_identity(o.local);
+    mat_mul(objects[obj].world, o.local, o.world);
+    objects.push_back(o);
+    return (int)objects.size() - 1;
+}
+
+void Level::clear_parts(int obj) {
+    for (LevelObject &o : objects)
+        if (o.parent == obj && o.type == "npc part") o.model_id = -1, o.type = "npc part (old)";
+}
+
+int Level::marker_model() {
+    if (marker_ >= 0) return marker_;
+    Model m;  // a body (box) and a head (box), 1.7 m tall, facing +z
+    auto box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+        const float c[2][3] = {{x0, y0, z0}, {x1, y1, z1}};
+        static const int f[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 6, 7, 5}};
+        static const float n[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        for (int s = 0; s < 6; s++) {
+            uint32_t base = (uint32_t)(m.pos.size() / 3);
+            for (int k = 0; k < 4; k++) {
+                int v = f[s][k];
+                m.pos.insert(m.pos.end(), {c[v & 1][0], c[(v >> 1) & 1][1], c[(v >> 2) & 1][2]});
+                m.nrm.insert(m.nrm.end(), n[s], n[s] + 3);
+                m.uv.insert(m.uv.end(), {0, 0});
+            }
+            m.idx.insert(m.idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});  // (counter-clockwise outside)
+        }
+    };
+    box(-0.25f, 0, -0.15f, 0.25f, 1.3f, 0.15f);
+    box(-0.15f, 1.32f, -0.15f, 0.15f, 1.7f, 0.15f);
+    box(-0.05f, 1.45f, 0.15f, 0.05f, 1.55f, 0.3f);  // (a nose: which way it faces)
+    m.parts.push_back(MeshPart{0, (uint32_t)m.idx.size(), "npc_marker"});
+    m.lo[0] = -0.25f, m.lo[1] = 0, m.lo[2] = -0.15f, m.hi[0] = 0.25f, m.hi[1] = 1.7f, m.hi[2] = 0.3f;
+    inline_models.push_back(std::move(m));
+    models.push_back("@" + std::to_string(inline_models.size() - 1));
+    marker_ = (int)models.size() - 1;
+    return marker_;
+}
+
 // ---- Arceus
 // bin/field/terrain/<area>/<area>_terrain_table.bin {0 terrain base path}; <base>.trhf {..., 1 cell size {x, height, z},
 // 3 / 4 samples per side, 5 heights: [f32] 0..1}; <base>.trtrr {..., 4 [{0 model, 1 [.trins]}]} (trees, beside it);
@@ -422,6 +488,48 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
             }
         }
     } else warnings.push_back("no placement " + bp);
+    // the NPCs: one object per variant (where it stands at a stage of the story), drawn as markers
+    std::string np = "bin/field/param/placement/" + area + "/npc/npc.bin";
+    int nf = ld.file(np);
+    if (nf >= 0) {
+        const Bytes &d = files[nf].data;
+        fb::Table r = fb::Table::root(fb::Buf{d.data(), d.size()});
+        fb::Vec npcs = r.vec(0);
+        int marker = -1;
+        for (uint32_t i = 0; i < npcs.count && npcs.fits(4); i++) {
+            fb::Table nt = npcs.table(i);
+            std::string name(nt.string(0));
+            fb::Vec vars = nt.vec(4);
+            for (uint32_t k = 0; k < vars.count && vars.fits(4); k++) {
+                fb::Table it = vars.table(k);
+                if (!it.table(7).ok) continue;
+                LevelObject o;
+                std::string work(it.string(2)), from(it.string(3)), to(it.string(4));
+                o.name = name;
+                o.type = "npc";
+                o.note = work.empty() ? "always" : work + " " + from + (to.empty() ? "" : " - " + to);  // (when it stands there)
+                if (marker < 0) marker = marker_model();
+                o.model_id = marker;
+                float v[9] = {0, 0, 0, 0, 0, 0, 1, 1, 1};
+                for (int t = 0; t < 3; t++) {
+                    fb::Table vt = it.table(7 + t);
+                    for (int c = 0; c < 3; c++) {
+                        uint16_t fo = vt.ok ? vt.field_off(c) : 0;
+                        if (!fo) { o.at[t * 3 + c] = -1; continue; }
+                        o.at[t * 3 + c] = (int64_t)(vt.pos + fo);
+                        std::memcpy(&v[t * 3 + c], d.data() + vt.pos + fo, 4);
+                    }
+                }
+                float rr[3] = {v[3] / 57.2957795f, v[4] / 57.2957795f, v[5] / 57.2957795f};
+                mat_from_srt(v + 6, rr, v, o.local);
+                std::memcpy(o.world, o.local, 64);
+                o.kind = PlaceKind::Fields;
+                o.file = nf;
+                o.owner = (int)objects.size();
+                objects.push_back(o);
+            }
+        }
+    }
     layers[0].objects = (int)objects.size();
     if (objects.empty()) { err = "nothing found for " + area; return false; }
     return true;

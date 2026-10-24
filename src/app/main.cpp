@@ -35,6 +35,9 @@
 #include "texcache.h"
 #include "formats/importer.h"
 #include "levelview.h"
+#include "npcpanel.h"
+#include "formats/message.h"
+#include "formats/npc.h"
 #include "settings.h"
 #include "ui.h"
 #include "undo.h"
@@ -86,6 +89,8 @@ struct App {
     int type_filter = 0;            // Files: 0 all, else one FileKind
     bool show_home = true;
     bool show_controls = false;
+    std::string focus_window;  // (--focus: a panel brought to the front once the layout is up)
+    int focus_frames = 0;
 };
 
 // what a file is, by its extension (the Files panel's filters and tags)
@@ -135,7 +140,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.3.4-alpha";
+static const char *kVersion = "0.4.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -167,6 +172,9 @@ void open_game(GameKind k) {
     logf("Opened %s: %zu files, %zu named (%zu names remembered)", game_title(ng->kind()), ng->files().size(), named, learnt);
     g.game = std::move(ng);
     undo_stack().clear();
+    npc_data() = NpcData();
+    messages().clear();
+    textures().clear();
     scan_mods();
     g.set.last_game = k == GameKind::ZA ? "za" : "pla";
     g.set.save();
@@ -867,6 +875,11 @@ void inspector_panel() {
             }
             ImGui::EndTabItem();
         }
+        if (f.path.size() > 4 && f.path.compare(f.path.size() - 4, 4, ".dat") == 0 && f.path.find("message/") != std::string::npos &&
+            ImGui::BeginTabItem("Text")) {
+            message_editor(*g.game, f.path);
+            ImGui::EndTabItem();
+        }
         if (g.sel_is_fb && ImGui::BeginTabItem("FlatBuffer")) {
             ImGui::BeginChild("fb");
             tree(g.sel_tree);
@@ -925,7 +938,7 @@ void do_redo() {
     logf("Redid: %s", undo_stack().redo().c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty; }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -934,13 +947,27 @@ void save_all() {  // (Ctrl+S)
     if (g.lv.dirty()) save_level(), any = true;
     if (g.av.is_open() && g.av.dirty()) save_anim(), any = true;
     if (g.sel_dirty) save_table(), any = true;
+    std::string err;
+    if (npc_data().dirty()) {
+        any = true;
+        if (npc_data().save(*g.game, err)) logf("Saved the NPCs' looks into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (messages().dirty()) {
+        any = true;
+        if (messages().save(*g.game, err)) logf("Saved the edited text into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    g.shown_dirty = true;
     if (!any) logf("Nothing to save");
 }
 
 void use_mod(const std::string &name) {
     if (!g.game) return;
     g.game->set_mod(name.empty() ? "" : mods_dir() + "/" + name + "/romfs");
-    textures().clear();  // (the mod may have its own textures)
+    textures().clear();  // (the mod may have its own textures, text and NPC tables)
+    messages().clear();
+    npc_data() = NpcData();
     g.shown_dirty = true;
     logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
 }
@@ -1090,6 +1117,9 @@ void home_window() {
             card("Textures", "Toolbar > Textures, or the Materials panel: every texture can be exported as PNG and replaced "
                              "with your own (it goes into the mod and shows in the views at once).");
             ImGui::TableNextRow();
+            card("NPCs & dialogue", "Open a level: its NPCs are listed in the NPCs panel. Move them, change their look, and edit "
+                                    "what they say and when - rules of conditions and lines, in every language.");
+            ImGui::TableNextRow();
             card("Data", "Z-A's tables (.bin with a schema) open as a property grid in the Inspector: encounters, items, "
                          "Pokemon, the player's movement...");
             card("Playing a mod", "Pick the mod on the recomp's start screen. The game files are never changed: everything "
@@ -1184,7 +1214,9 @@ int main(int argc, char **argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_Window *win = SDL_CreateWindow((std::string("Legends Studio ") + kVersion).c_str(), 1600, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    int ww = 1600, wh = 900;
+    if (const char *ws = std::getenv("LS_WINDOW")) std::sscanf(ws, "%dx%d", &ww, &wh);  // (tests: another size)
+    SDL_Window *win = SDL_CreateWindow((std::string("Legends Studio ") + kVersion).c_str(), ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     g.win = win;
     if (!win) { SDL_Log("SDL_CreateWindow: %s", SDL_GetError()); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
@@ -1196,7 +1228,7 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout6.ini";  // (6: Home, the editors' windows, Materials)
+    static std::string ini = Settings::dir() + "/layout8.ini";  // (8: Home, the editors' windows, Materials, NPCs, NPC)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
@@ -1270,6 +1302,8 @@ int main(int argc, char **argv) {
         do_undo();
         logf("undo test: undone again %s; can redo %d, can undo %d", same(p0, lv->placement(o)) ? "ok" : "WRONG", undo_stack().can_redo(), undo_stack().can_undo());
     }
+    for (int i = 1; i + 1 < argc; i++)  // --focus <panel>: that panel to the front
+        if (!std::strcmp(argv[i], "--focus")) g.focus_window = argv[i + 1], g.focus_frames = 12;
     for (int i = 1; i < argc; i++)  // --controls: the Controls panel open
         if (!std::strcmp(argv[i], "--controls")) g.show_controls = true;
     for (int i = 1; i < argc; i++)  // --materials: the Materials panel to the front
@@ -1314,6 +1348,8 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Bone", right);
             ImGui::DockBuilderDockWindow("Materials", right);
             ImGui::DockBuilderDockWindow("Objects", rtop);
+            ImGui::DockBuilderDockWindow("NPCs", rtop);
+            ImGui::DockBuilderDockWindow("NPC", right);
             ImGui::DockBuilderDockWindow("Inspector", rtop);
             ImGui::DockBuilderDockWindow("Properties", right);
             ImGui::DockBuilderDockWindow("Log", bottom);
@@ -1336,6 +1372,7 @@ int main(int argc, char **argv) {
             g.lv.window(*g.game);
             g.lv.objects_window();
             g.lv.properties_window(*g.game);
+            npc_window(*g.game, g.lv);
             if (!g.lv.want_model.empty()) open_anim(g.lv.want_model), g.lv.want_model.clear();
             if (g.lv.ask != LevelView::Ask::None) {  // (the level view's right-click menu)
                 const std::string p = g.lv.ask_path;
@@ -1381,6 +1418,7 @@ int main(int argc, char **argv) {
         if (g.lv.want_controls || g.av.want_controls || ImGui::IsKeyPressed(ImGuiKey_F1, false))
             g.show_controls = true, g.lv.want_controls = g.av.want_controls = false, ImGui::SetWindowFocus("Controls");
         controls_window();
+        if (g.focus_frames > 0 && --g.focus_frames == 0) ImGui::SetWindowFocus(g.focus_window.c_str());
         log_panel();
         settings_window(win);
         new_mod_window();

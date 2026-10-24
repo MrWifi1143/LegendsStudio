@@ -1,0 +1,386 @@
+#include "npcpanel.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+#include "../formats/message.h"
+#include "../formats/npc.h"
+#include "imgui.h"
+#include "undo.h"
+#include <functional>
+
+namespace ls {
+
+static bool has_ci(const std::string &h, const char *n) {
+    if (!*n) return true;
+    return std::search(h.begin(), h.end(), n, n + std::strlen(n), [](char a, char b) {
+               return std::tolower((unsigned char)a) == std::tolower((unsigned char)b);
+           }) != h.end();
+}
+
+// one line of dialogue: its text box, in the chosen language, undoable
+static void line_editor(Game &g, const std::string &english, const std::string &label, uint64_t hash, const std::string &lang, int id) {
+    std::string path = lang == "English" || english.find("/English/") == std::string::npos ? english : message_in(g, english, lang);
+    if (path.empty()) { ImGui::TextDisabled("(no %s text)", lang.c_str()); return; }
+    MsgFile *mf = messages().get(g, path);
+    int li = !mf ? -1 : !label.empty() ? mf->find(label) : mf->find(hash);
+    if (li < 0) { ImGui::TextDisabled("(line not found in %s)", path.c_str()); return; }
+    const std::string &text = mf->lines[li].text;
+    ImGui::PushID(id);
+    char tmp[4096];
+    std::snprintf(tmp, sizeof tmp, "%s", text.c_str());
+    int lines = 1 + (int)std::count(text.begin(), text.end(), '\n');
+    if (ImGui::InputTextMultiline("##t", tmp, sizeof tmp, ImVec2(-1, ImGui::GetTextLineHeight() * (lines + 1.2f))) && text != tmp) {
+        std::string p = path, before = text;
+        size_t l = (size_t)li;
+        undo_stack().change(UndoOwner::Messages, "text " + p + "#" + std::to_string(l), "edit a line of " + p.substr(p.rfind('/') + 1),
+            [p, l, before] { messages().set(p, l, before); },
+            [p, l] {
+                std::string now = messages().text(p, l);
+                return std::function<void()>([p, l, now] { messages().set(p, l, now); });
+            });
+        messages().set(path, l, tmp);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s line %d\n[VAR ...] are the game's codes (names, waits, new boxes): keep them", label.empty() ? "" : label.c_str(), path.c_str(), li);
+    ImGui::PopID();
+}
+
+// ---- Z-A's talk rules: what an NPC says, and when ----
+
+static const char *kConds[] = {"force_condition", "flag_condition", "phase_condition", "work_condition", "time_noon_condition",
+                               "time_night_condition", "player_sex_condition", "set_tag_condition", "za_battlezone_activated"};
+
+// a change to the talk data, undoable: the whole document before and after (it's one file)
+static void talk_edit(Game &g, NpcInfo &n, const std::string &what, const std::function<void()> &change) {
+    NpcData::Table *t = npc_data().talk();
+    if (!t) return;
+    Bytes before = t->doc.write();
+    change();
+    t->dirty = true;
+    npc_data().refresh_talk(g, n);
+    Bytes after = t->doc.write();
+    std::string id = n.id;
+    auto put = [&g, id](const Bytes &b) {
+        NpcData::Table *t = npc_data().talk();
+        std::string err;
+        if (!t || !t->doc.read(t->schema, b.data(), b.size(), err)) return;
+        t->dirty = true;
+        if (NpcInfo *n = npc_data().by_id(id)) npc_data().refresh_talk(g, *n);
+    };
+    undo_stack().push({what + " (" + id + ")", UndoOwner::Talk, [put, before] { put(before); }, [put, after] { put(after); }});
+    undo_stack().trim(UndoOwner::Talk, 40);
+}
+
+static std::string cond_text(const std::string &name, uint32_t op, const std::vector<std::string> &ps) {
+    std::string n = name;
+    if (n.size() > 10 && n.compare(n.size() - 10, 10, "_condition") == 0) n.resize(n.size() - 10);
+    if (n == "force") return "always";
+    if (n == "flag" && !ps.empty()) return ps[0] + (op == 2 ? " is not set" : " is set");
+    if (n == "phase" && ps.size() == 2) return "story phase " + ps[0] + " - " + ps[1];
+    if (n == "phase" && ps.size() == 1) return std::string("story phase ") + (op == 1 ? "= " : op == 5 ? "> " : op == 6 ? "< " : "op " + std::to_string(op) + " ") + ps[0];
+    if (n == "time_noon") return "daytime";
+    if (n == "time_night") return "night";
+    std::string o = n + " op " + std::to_string(op);
+    for (const std::string &p : ps) o += " " + p;
+    return o;
+}
+
+void talk_rules(Game &g, NpcInfo &n, const std::string &lang) {
+    NpcData &nd = npc_data();
+    ImGui::SeparatorText("Dialogue (when -> says)");
+    ImGui::TextDisabled("Rules are checked in order; a rule's lines are said when any of its condition groups holds.");
+    if (!nd.talk()) { ImGui::TextDisabled("(the talk data couldn't be read)"); return; }
+    int ei = nd.talk_entry(n.id, false);
+    fb::Doc &d = nd.talk()->doc;
+    std::string vp = "entries/" + std::to_string(ei) + "/variants";
+    const fb::DVal *vars = ei >= 0 ? d.at(vp) : nullptr;
+    int nvars = vars ? (int)vars->items.size() : 0;
+    for (int k = 0; k < nvars; k++) {
+        ImGui::PushID(k);
+        std::string kp = vp + "/" + std::to_string(k);
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.95f, 0.8f, 0.45f, 1), "Rule %d", k + 1);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("remove rule")) { talk_edit(g, n, "remove a rule", [&] { d.remove(vp, (size_t)k); }); ImGui::PopID(); return; }
+        if (k > 0) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("up")) {
+                talk_edit(g, n, "move a rule up", [&] { fb::DVal *v = d.at(vp); std::swap(v->items[k], v->items[k - 1]); });
+                ImGui::PopID();
+                return;
+            }
+        }
+        // when: groups of conditions
+        const fb::DVal *gs = d.at(kp + "/groups");
+        int ng = gs ? (int)gs->items.size() : 0;
+        for (int gi = 0; gi < ng; gi++) {
+            ImGui::PushID(gi);
+            std::string gp = kp + "/groups/" + std::to_string(gi) + "/conds";
+            const fb::DVal *cs = d.at(gp);
+            int nc = cs ? (int)cs->items.size() : 0;
+            ImGui::TextDisabled(gi ? "or when" : "when");
+            for (int ci = 0; ci < nc; ci++) {
+                ImGui::PushID(ci);
+                std::string cp = gp + "/" + std::to_string(ci);
+                std::string name = d.get_string(cp + "/name");
+                uint32_t op = 0;
+                if (const fb::DVal *o = d.at(cp + "/op"); o && o->raw.size() == 4) std::memcpy(&op, o->raw.data(), 4);
+                std::vector<std::string> ps;
+                if (const fb::DVal *pv = d.at(cp + "/params")) for (const fb::DVal &x : pv->items) ps.push_back(x.str);
+                ImGui::Bullet();
+                ImGui::SameLine();
+                std::string label = cond_text(name, op, ps);
+                if (ImGui::SmallButton((label + "##c").c_str())) ImGui::OpenPopup("cond");
+                if (ImGui::BeginPopup("cond")) {  // the condition as the game stores it: name, operator, values
+                    static char pbuf[256];
+                    static int cop = 0;
+                    if (ImGui::IsWindowAppearing()) {
+                        std::string j;
+                        for (const std::string &p : ps) j += (j.empty() ? "" : " ") + p;
+                        std::snprintf(pbuf, sizeof pbuf, "%s", j.c_str());
+                        cop = (int)op;
+                    }
+                    if (ImGui::BeginCombo("condition", name.c_str())) {
+                        for (const char *c : kConds)
+                            if (ImGui::Selectable(c, name == c)) { std::string nn = c; talk_edit(g, n, "change a condition", [&] { d.set_string(cp + "/name", nn); }); }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::InputInt("operator", &cop);
+                    ImGui::SetItemTooltip("As the game's data uses them: flags 1 = set, 2 = not set; story phase 8 = between two values,\n1 = equal; work values 1 = equal, 2 = not equal; 0 for \"always\".");
+                    ImGui::InputText("values", pbuf, sizeof pbuf);
+                    ImGui::SetItemTooltip("Space separated: a flag's name, two phase numbers, a work name and a number...");
+                    if (ImGui::Button("Apply")) {
+                        std::string vals = pbuf;
+                        int newop = cop;
+                        talk_edit(g, n, "change a condition", [&] {
+                            d.set_scalar(cp + "/op", std::to_string(newop));
+                            fb::DVal *pv = d.at(cp + "/params", true);
+                            if (pv) pv->items.clear();
+                            size_t s0 = 0;
+                            while (s0 < vals.size()) {
+                                size_t e = vals.find(' ', s0);
+                                if (e == std::string::npos) e = vals.size();
+                                if (e > s0) {
+                                    int ix = d.append(cp + "/params");
+                                    d.set_string(cp + "/params/" + std::to_string(ix), vals.substr(s0, e - s0));
+                                }
+                                s0 = e + 1;
+                            }
+                        });
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Remove")) { talk_edit(g, n, "remove a condition", [&] { d.remove(gp, (size_t)ci); }); ImGui::CloseCurrentPopup(); }
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("+ and")) ImGui::OpenPopup("add");
+            if (ImGui::BeginPopup("add")) {  // presets
+                auto add = [&](const char *cname, int op, std::vector<std::string> vals) {
+                    talk_edit(g, n, "add a condition", [&] {
+                        int ci = d.append(gp);
+                        std::string cp = gp + "/" + std::to_string(ci);
+                        d.set_string(cp + "/name", cname);
+                        d.set_scalar(cp + "/op", std::to_string(op));
+                        for (const std::string &v : vals) d.set_string(cp + "/params/" + std::to_string(d.append(cp + "/params")), v);
+                    });
+                };
+                if (ImGui::MenuItem("Always")) add("force_condition", 0, {});
+                if (ImGui::MenuItem("A flag is set")) add("flag_condition", 1, {"flag_name"});
+                if (ImGui::MenuItem("A flag is not set")) add("flag_condition", 2, {"flag_name"});
+                if (ImGui::MenuItem("Story phase between")) add("phase_condition", 8, {"10000", "200000"});
+                if (ImGui::MenuItem("Daytime")) add("time_noon_condition", 1, {});
+                if (ImGui::MenuItem("Night")) add("time_night_condition", 1, {});
+                if (ImGui::MenuItem("A work value equals")) add("work_condition", 1, {"SYS_WORK_NAME", "1"});
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("+ or when...")) {
+            talk_edit(g, n, "add a condition group", [&] {
+                std::string gp = kp + "/groups";
+                int gi = d.append(gp);
+                int ci = d.append(gp + "/" + std::to_string(gi) + "/conds");
+                d.set_string(gp + "/" + std::to_string(gi) + "/conds/" + std::to_string(ci) + "/name", "force_condition");
+            });
+        }
+        // says
+        ImGui::TextDisabled("says");
+        const fb::DVal *ls = d.at(kp + "/lines");
+        int nl = ls ? (int)ls->items.size() : 0;
+        for (int li = 0; li < nl; li++) {
+            ImGui::PushID(1000 + li);
+            std::string label = d.get_string(kp + "/lines/" + std::to_string(li) + "/label");
+            std::string file;
+            for (const TalkLine &t : n.talk) if (t.label == label) file = t.file;
+            if (ImGui::SmallButton("x")) { talk_edit(g, n, "remove a line", [&] { d.remove(kp + "/lines", (size_t)li); }); ImGui::PopID(); break; }
+            ImGui::SetItemTooltip("Remove this line from the rule (its text stays in the message file)");
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            line_editor(g, file, label, 0, lang, li);
+            ImGui::EndGroup();
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("+ line")) {
+            std::string err;
+            NpcInfo *np = &n;
+            talk_edit(g, n, "add a line", [&] {
+                if (!nd.add_line(g, *np, k, "...", "ik_message/dat/English/script/npc_event.dat", err)) ImGui::SetTooltip("%s", err.c_str());
+            });
+        }
+        ImGui::PopID();
+    }
+    ImGui::Spacing();
+    if (ImGui::Button("+ Add a rule")) {
+        std::string err;
+        NpcInfo *np = &n;
+        talk_edit(g, n, "add a rule", [&] { nd.add_line(g, *np, -1, "Hello! (a line added with Legends Studio)", "ik_message/dat/English/script/npc_event.dat", err); });
+    }
+    ImGui::SetItemTooltip("A rule said always, with one new line: change its conditions and text after");
+}
+
+void message_editor(Game &g, const std::string &path) {
+    MsgFile *mf = messages().get(g, path);
+    if (!mf) { ImGui::TextDisabled("not a message file"); return; }
+    static char filter[128] = "";
+    ImGui::SetNextItemWidth(260);
+    ImGui::InputTextWithHint("##mf", "filter lines (text or label)", filter, sizeof filter);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu lines - edits go into the mod with Ctrl+S", mf->lines.size());
+    ImGui::BeginChild("lines");
+    int shown = 0;
+    for (size_t i = 0; i < mf->lines.size() && shown < 400; i++) {
+        const MsgLine &l = mf->lines[i];
+        if (!has_ci(l.text, filter) && !has_ci(l.label, filter)) continue;
+        shown++;
+        ImGui::TextDisabled("%zu  %s", i, l.label.c_str());
+        line_editor(g, path, l.label, l.hash, "English", (int)i);
+    }
+    if (shown >= 400) ImGui::TextDisabled("(the first 400: filter for the rest)");
+    ImGui::EndChild();
+}
+
+void npc_window(Game &g, LevelView &lv) {
+    ImGui::Begin("NPCs");
+    Level *lvl = lv.level();
+    if (!lvl) {
+        ImGui::TextWrapped(g.kind() == GameKind::ZA ? "Open Lumiose's field_ scene (Level > Open scene > field_0) or an area: its NPCs show here, with "
+                                                      "the NPC layers of every story chapter (Objects > layers)."
+                                                    : "Open an area (Level > Open area): its NPCs show here.");
+        ImGui::End();
+        return;
+    }
+    static char filter[128] = "";
+    static std::string lang = "English";
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputTextWithHint("##nf", "filter NPCs", filter, sizeof filter);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(130);
+    if (ImGui::BeginCombo("Language", lang.c_str())) {
+        for (const std::string &l : languages(g.kind()))
+            if (ImGui::Selectable(l.c_str(), l == lang)) lang = l;
+        ImGui::EndCombo();
+    }
+    std::vector<int> list;
+    for (size_t i = 0; i < lvl->objects.size(); i++) {
+        const LevelObject &o = lvl->objects[i];
+        if (o.type != "npc" || !lvl->layers[o.layer].visible) continue;
+        if (!has_ci(o.name, filter) && !has_ci(o.note, filter)) continue;
+        list.push_back((int)i);
+    }
+    ImGui::TextDisabled("%zu NPCs in the shown layers", list.size());
+    float list_h = ImGui::GetContentRegionAvail().y;
+    if (ImGui::BeginTable("npcs", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0, list_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("NPC");
+        ImGui::TableSetupColumn(g.kind() == GameKind::ZA ? "Look" : "When");
+        ImGui::TableSetupColumn("Where");
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clip;
+        clip.Begin((int)list.size());
+        while (clip.Step())
+            for (int r = clip.DisplayStart; r < clip.DisplayEnd; r++) {
+                int i = list[r];
+                const LevelObject &o = lvl->objects[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::PushID(i);
+                if (ImGui::Selectable(o.name.c_str(), lv.selected() == i, ImGuiSelectableFlags_SpanAllColumns)) lv.select(i), lv.frame_selection();
+                ImGui::PopID();
+                ImGui::TableSetColumnIndex(1);
+                if (g.kind() == GameKind::ZA) {
+                    NpcInfo *ni = npc_data().by_object(o.name);
+                    ImGui::TextDisabled("%s", ni ? ni->asset.c_str() : "");
+                } else ImGui::TextDisabled("%s", o.note.c_str());
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextDisabled("%.0f %.0f %.0f", o.world[12], o.world[13], o.world[14]);
+            }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+    // the selected NPC: its own panel
+    ImGui::Begin("NPC");
+    int sel = lv.selected();
+    if (sel < 0 || sel >= (int)lvl->objects.size() || lvl->objects[sel].type != "npc") {
+        ImGui::TextDisabled("Select an NPC (in the NPCs list, or click one in the level).");
+        ImGui::End();
+        return;
+    }
+    LevelObject &o = lvl->objects[sel];
+    ImGui::SeparatorText(o.name.c_str());
+    if (g.kind() == GameKind::ZA) {
+        NpcInfo *ni = npc_data().by_object(o.name);
+        if (!ni) { ImGui::End(); return; }
+        ImGui::TextDisabled("NPC %s", ni->id.c_str());
+        ImGui::TextWrapped("Appears: %s", ni->when.c_str());
+        // its look: any of the game's NPC looks
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Look");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##look", ni->asset.c_str(), ImGuiComboFlags_HeightLarge)) {
+            static char lf[64] = "";
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::InputTextWithHint("##lf", "search looks", lf, sizeof lf);
+            for (const std::string &a : npc_data().assets()) {
+                if (!has_ci(a, lf)) continue;
+                if (ImGui::Selectable(a.c_str(), a == ni->asset)) {
+                    std::string before = ni->asset, obj = o.name;
+                    auto apply = [&g, &lv, obj](const std::string &look) {
+                        Level *L = lv.level();
+                        NpcInfo *n = npc_data().by_object(obj);
+                        if (!L || !n) return;
+                        npc_data().set_asset(*n, look);
+                        for (size_t k = 0; k < L->objects.size(); k++) {  // (every spawner of this NPC gets the new parts)
+                            if (L->objects[k].type != "npc" || npc_data().by_object(L->objects[k].name) != n) continue;
+                            L->clear_parts((int)k);
+                            std::vector<std::string> parts = npc_data().parts(g, look);
+                            if (parts.empty()) L->add_part((int)k, L->models[L->marker_model()]);
+                            for (const std::string &m : parts) L->add_part((int)k, m);
+                        }
+                        lv.sync_models();
+                    };
+                    apply(a);
+                    undo_stack().push({"look of " + obj, UndoOwner::Level, [apply, before] { apply(before); }, [apply, a] { apply(a); }});
+                }
+            }
+            ImGui::EndCombo();
+        }
+        talk_rules(g, *ni, lang);
+    } else {
+        ImGui::TextDisabled("stands here: %s", o.note.c_str());
+        std::vector<TalkLine> talk = npc_data().talk_arceus(o.name);
+        ImGui::SeparatorText("Says");
+        if (talk.empty()) ImGui::TextDisabled("(no talk table names it)");
+        for (size_t k = 0; k < talk.size() && k < 60; k++) {
+            ImGui::TextColored(ImVec4(0.6f, 0.75f, 0.95f, 1), "%s", talk[k].when.c_str());
+            line_editor(g, talk[k].file, "", talk[k].hash, lang, (int)k);
+        }
+    }
+    ImGui::End();
+}
+
+}  // namespace ls

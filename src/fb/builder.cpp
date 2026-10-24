@@ -5,7 +5,7 @@
 
 namespace ls::fb {
 
-Node &Node::scalar(int id, const void *p, size_t n, size_t align) {
+WNode &WNode::scalar(int id, const void *p, size_t n, size_t align) {
     Field f;
     f.kind = Field::Scalar, f.id = id, f.align = align ? align : std::min<size_t>(n, 8);
     f.raw.assign((const uint8_t *)p, (const uint8_t *)p + n);
@@ -13,21 +13,21 @@ Node &Node::scalar(int id, const void *p, size_t n, size_t align) {
     return *this;
 }
 
-Node &Node::table(int id, NodeP t) {
+WNode &WNode::table(int id, NodeP t) {
     Field f;
     f.kind = Field::Table, f.id = id, f.table = std::move(t);
     fields.push_back(std::move(f));
     return *this;
 }
 
-Node &Node::tables(int id, std::vector<NodeP> ts) {
+WNode &WNode::tables(int id, std::vector<NodeP> ts) {
     Field f;
     f.kind = Field::Tables, f.id = id, f.tables = std::move(ts);
     fields.push_back(std::move(f));
     return *this;
 }
 
-Node &Node::bytes(int id, const uint8_t *p, size_t n, size_t align) {
+WNode &WNode::bytes(int id, const uint8_t *p, size_t n, size_t align) {
     Field f;
     f.kind = Field::Bytes, f.id = id, f.align = align;
     f.raw.assign(p, p + n);
@@ -35,9 +35,24 @@ Node &Node::bytes(int id, const uint8_t *p, size_t n, size_t align) {
     return *this;
 }
 
-Node &Node::string(int id, const std::string &s) {
+WNode &WNode::string(int id, const std::string &s) {
     Field f;
     f.kind = Field::String, f.id = id, f.str = s;
+    fields.push_back(std::move(f));
+    return *this;
+}
+
+WNode &WNode::elems(int id, const uint8_t *p, size_t count, size_t elem, size_t align) {
+    Field f;
+    f.kind = Field::Elems, f.id = id, f.elem = elem, f.align = std::max<size_t>(align, 1);
+    f.raw.assign(p, p + count * elem);
+    fields.push_back(std::move(f));
+    return *this;
+}
+
+WNode &WNode::strings(int id, std::vector<std::string> ss) {
+    Field f;
+    f.kind = Field::Strings, f.id = id, f.strs = std::move(ss);
     fields.push_back(std::move(f));
     return *this;
 }
@@ -48,10 +63,18 @@ struct Writer {
     ls::Bytes out;
     void pad_to(size_t a) { while (out.size() % a) out.push_back(0); }
     void put32(size_t at, uint32_t v) { std::memcpy(out.data() + at, &v, 4); }
+    size_t str(const std::string &s) {
+        pad_to(4);
+        size_t at = out.size();
+        out.resize(at + 4 + s.size() + 1, 0);
+        put32(at, (uint32_t)s.size());
+        std::memcpy(out.data() + at + 4, s.data(), s.size());
+        return at;
+    }
     // an offset field at `slot` pointing at `target` (which comes later)
     void link(size_t slot, size_t target) { put32(slot, (uint32_t)(target - slot)); }
 
-    size_t table(const Node &n) {
+    size_t table(const WNode &n) {
         // layout: soffset, then the fields largest first (natural alignment), offsets as 4 bytes
         struct Slot { const Field *f; size_t size, align, at; };
         std::vector<Slot> slots;
@@ -112,6 +135,25 @@ struct Writer {
                 link(slot, at);
                 break;
             }
+            case Field::Elems: {
+                size_t a = std::max<size_t>(f.align, 4);
+                while ((out.size() + 4) % a) out.push_back(0);
+                size_t at = out.size();
+                out.resize(at + 4 + f.raw.size(), 0);
+                put32(at, (uint32_t)(f.raw.size() / std::max<size_t>(f.elem, 1)));
+                if (!f.raw.empty()) std::memcpy(out.data() + at + 4, f.raw.data(), f.raw.size());
+                link(slot, at);
+                break;
+            }
+            case Field::Strings: {
+                pad_to(4);
+                size_t at = out.size();
+                out.resize(at + 4 + 4 * f.strs.size(), 0);
+                put32(at, (uint32_t)f.strs.size());
+                link(slot, at);
+                for (size_t i = 0; i < f.strs.size(); i++) link(at + 4 + 4 * i, str(f.strs[i]));
+                break;
+            }
             case Field::Tables: {
                 pad_to(4);
                 size_t at = out.size();
@@ -129,7 +171,7 @@ struct Writer {
 
 }  // namespace
 
-ls::Bytes build(const Node &root) {
+ls::Bytes build(const WNode &root) {
     Writer w;
     w.out.resize(4, 0);
     w.link(0, w.table(root));

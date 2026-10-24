@@ -32,6 +32,8 @@ public:
     }
     int find_object(const std::string &part) const;
     void note_change(const char *what);  // (before the selection's placement changes: for undo)
+    void sync_models();
+    void add_npcs(Game &g, Level &lv);
     // draws the "Level" window (viewport + toolbar); returns true when the placement changed this frame
     bool window(Game &g);
     void objects_window();

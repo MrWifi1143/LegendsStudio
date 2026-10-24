@@ -18,13 +18,16 @@
 #include <cstring>
 #include <string>
 
+#include "fb/doc.h"
 #include "fb/flatbuf.h"
 #include "fb/inspect.h"
 #include "fb/reflection.h"
 #include "formats/level.h"
 #include "formats/gltf.h"
 #include "formats/importer.h"
+#include "formats/message.h"
 #include "formats/meshio.h"
+#include "formats/npc.h"
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/scene.h"
@@ -345,6 +348,167 @@ int main(int argc, char **argv) {
             }
             std::printf("%s  %zu  %s\n", g.display_name(f).c_str(), b.size(), what.c_str());
         }
+    } else if (cmd == "docstats" && argc - a > 2) {  // docstats <max>: every table with a schema rewritten, and compared
+        g.names().load_list(names_default());
+        g.refresh_names();
+        int n = 0, same = 0, bad = 0, max = std::atoi(argv[a + 2]);
+        std::function<void(const fb::Value &, std::string &)> flat = [&](const fb::Value &v, std::string &o) {
+            o += v.name + "=" + v.text + ";";
+            for (const fb::Value &k : v.kids) flat(k, o);
+        };
+        for (const FileRef &f : g.files()) {
+            if (n >= max || f.path.size() < 5 || f.path.compare(f.path.size() - 4, 4, ".bin")) continue;
+            int si = g.find(fnv1a64(f.path.substr(0, f.path.size() - 4) + ".bfbs"));
+            if (si < 0) continue;
+            Bytes b, sb;
+            fb::Schema sc;
+            if (!g.read(f, b, err) || !g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) continue;
+            n++;
+            fb::Doc d;
+            if (!d.read(sc, b.data(), b.size(), err)) { if (bad++ < 8) std::printf("  read %s: %s\n", f.path.c_str(), err.c_str()); continue; }
+            Bytes w = d.write();
+            std::string x, y;
+            flat(fb::decode(sc, b.data(), b.size()), x);
+            flat(fb::decode(sc, w.data(), w.size()), y);
+            if (x == y) same++;
+            else if (bad++ < 8) std::printf("  differs: %s (%zu -> %zu bytes)\n", f.path.c_str(), b.size(), w.size());
+        }
+        std::printf("%d tables, %d rewritten identically, %d not\n", n, same, bad);
+    } else if (cmd == "msgstats") {  // msgstats: every message file read and written again, compared byte for byte
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        int n = 0, same = 0, tsame = 0, bad = 0;
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 5 || f.path.compare(f.path.size() - 4, 4, ".dat") || f.path.find("message/") == std::string::npos) continue;
+            int ti = g.find(fnv1a64(f.path.substr(0, f.path.size() - 4) + ".tbl"));
+            Bytes d, t;
+            if (!g.read(f, d, err)) continue;
+            bool has_t = ti >= 0 && g.read(g.files()[ti], t, err);
+            MsgFile m;
+            if (!m.parse(d, has_t ? &t : nullptr, err)) { if (bad++ < 5) std::printf("  %s: %s\n", f.path.c_str(), err.c_str()); continue; }
+            n++;
+            same += m.write_dat() == d;
+            if (has_t) tsame += m.write_tbl() == t;
+            else tsame++;
+            if (m.write_dat() != d && bad++ < 5) std::printf("  differs: %s\n", f.path.c_str());
+        }
+        std::printf("%d message files: %d .dat and %d .tbl written back identically, %d problems\n", n, same, tsame, bad);
+    } else if (cmd == "msgset" && argc - a > 4) {  // --mod <dir> msgset <file.dat> <line> <text>: a line changed, into the mod
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        MsgFile *m = messages().get(g, argv[a + 2]);
+        if (!m) { std::fprintf(stderr, "no message file %s\n", argv[a + 2]); return 1; }
+        if (!messages().set(argv[a + 2], (size_t)std::atoi(argv[a + 3]), argv[a + 4]) || !messages().save(g, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("line %s of %s set into %s\n", argv[a + 3], argv[a + 2], g.mod().c_str());
+    } else if (cmd == "msg" && argc - a > 2) {  // msg <file.dat>: its lines
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        std::string p = argv[a + 2];
+        int fi = g.find(fnv1a64(p)), ti = g.find(fnv1a64(p.substr(0, p.size() - 4) + ".tbl"));
+        Bytes d, t;
+        MsgFile m;
+        if (fi < 0 || !g.read(g.files()[fi], d, err)) { std::fprintf(stderr, "no such file\n"); return 1; }
+        bool has_t = ti >= 0 && g.read(g.files()[ti], t, err);
+        if (!m.parse(d, has_t ? &t : nullptr, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (size_t i = 0; i < m.lines.size(); i++) std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+    } else if (cmd == "npcs" && argc - a > 2) {  // npcs <scene.trscn> [max]: its NPCs, their looks and what they say
+        g.names().load_list(names_default());
+        g.refresh_names();
+        NpcData &nd = npc_data();
+        if (!nd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Level lv;
+        if (!lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int shown = 0, max = argc - a > 3 ? std::atoi(argv[a + 3]) : 8, found = 0;
+        std::map<std::string, MsgFile> msgs;
+        for (const LevelObject &o : lv.objects) {
+            NpcInfo *n = nd.by_object(o.name);
+            if (!n) continue;
+            found++;
+            if (shown++ >= max) continue;
+            std::vector<std::string> parts = nd.parts(g, n->asset);
+            std::printf("%s  ->  %s  look %s (%zu parts)  when: %s  at %.1f %.1f %.1f\n", o.name.c_str(), n->id.c_str(), n->asset.c_str(), parts.size(),
+                        n->when.c_str(), o.world[12], o.world[13], o.world[14]);
+            for (size_t i = 0; i < parts.size() && i < 4; i++) std::printf("     part %s\n", parts[i].c_str());
+            for (const TalkLine &t : n->talk) {
+                MsgFile &m = msgs[t.file];
+                if (m.lines.empty()) {
+                    Bytes d, tb;
+                    int fi = g.find(fnv1a64(t.file)), ti = g.find(fnv1a64(t.file.substr(0, t.file.size() - 4) + ".tbl"));
+                    if (fi >= 0 && ti >= 0 && g.read(g.files()[fi], d, err) && g.read(g.files()[ti], tb, err)) m.parse(d, &tb, err);
+                }
+                int li = m.find(t.label);
+                std::printf("     says [%s] %s: %s\n", t.when.c_str(), t.label.c_str(), li >= 0 ? m.lines[li].text.c_str() : "(line not found)");
+            }
+        }
+        std::printf("%d NPCs in the scene\n", found);
+    } else if (cmd == "talkstats") {  // talkstats: Z-A's NPC talk data read by the editor's schema and written again, compared
+        g.names().load_list(names_default());
+        g.refresh_names();
+        NpcData &nd = npc_data();
+        if (!nd.load(g, err) || !nd.talk()) { std::fprintf(stderr, "talk data not read: %s\n", err.c_str()); return 1; }
+        Bytes orig, w = nd.talk()->doc.write();
+        int fi = g.find(fnv1a64(nd.talk()->path));
+        g.read(g.files()[fi], orig, err);
+        auto words = [](const Bytes &b) {  // every string and every 4-byte value that isn't an offset, as a multiset
+            std::map<std::string, int> m;
+            std::string cur;
+            for (uint8_t c : b) {
+                if (c >= 0x20 && c < 0x7f) cur += (char)c;
+                else { if (cur.size() >= 3) m[cur]++; cur.clear(); }
+            }
+            return m;
+        };
+        fb::Doc back;
+        bool ok = back.read(nd.talk()->schema, w.data(), w.size(), err);
+        std::printf("talk data: %zu -> %zu bytes, read back %s, strings %s\n", orig.size(), w.size(), ok ? "ok" : err.c_str(),
+                    words(orig) == words(w) ? "all the same" : "DIFFERENT");
+        std::function<void(const fb::DVal &, std::string &)> flat = [&](const fb::DVal &v, std::string &o) {
+            o += std::to_string(v.kind) + ":" + v.str;
+            for (uint8_t c : v.raw) o += (char)c;
+            for (auto &[id, x] : v.fields) o += "f" + std::to_string(id), flat(x, o);
+            for (const fb::DVal &x : v.items) flat(x, o);
+        };
+        std::string x, y;
+        flat(nd.talk()->doc.root, x);
+        flat(back.root, y);
+        std::printf("values %s\n", x == y ? "all the same" : "DIFFERENT");
+    } else if (cmd == "talkmark" && argc - a > 2) {  // --mod <dir> talkmark <table name part>: Arceus NPC lines marked "[LS] " (tests)
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        int n = 0;
+        for (const FileRef &f : g.files()) {
+            if (f.path.rfind("bin/event/event_progress/npc_talk_table/", 0) || f.path.find(argv[a + 2]) == std::string::npos) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+            fb::Vec v = r.vec(0);
+            for (uint32_t i = 0; i < v.count; i++) {
+                fb::Table t = v.table(i);
+                std::string file = "bin/message/English/" + std::string(t.string(3));
+                fb::Vec ls = t.vec(1);
+                for (uint32_t k = 0; k < ls.count; k++) {
+                    MsgFile *m = messages().get(g, file);
+                    int li = m ? m->find(ls.table(k).scalar<uint64_t>(2)) : -1;
+                    if (li < 0 || m->lines[li].text.rfind("[LS] ", 0) == 0) continue;
+                    messages().set(file, (size_t)li, "[LS] " + m->lines[li].text);
+                    n++;
+                }
+            }
+        }
+        if (!messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%d lines marked\n", n);
+    } else if (cmd == "talkadd" && argc - a > 3) {  // --mod <dir> talkadd <npc id> <text>: a new rule (always) saying text
+        g.names().load_list(names_default());
+        g.refresh_names();
+        NpcData &nd = npc_data();
+        if (!nd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        NpcInfo *n = nd.by_id(argv[a + 2]);
+        if (!n) { std::fprintf(stderr, "no NPC %s\n", argv[a + 2]); return 1; }
+        if (!nd.add_line(g, *n, -1, argv[a + 3], "ik_message/dat/English/script/npc_event.dat", err) || !nd.save(g, err) || !messages().save(g, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        for (const TalkLine &t : n->talk) std::printf("  [%s] %s (%s)\n", t.when.c_str(), t.label.c_str(), t.file.c_str());
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];

@@ -29,7 +29,8 @@ struct LevelFile {
 enum class PlaceKind { None, Srt, Matrix, Fields };
 
 struct LevelObject {
-    std::string name, type, model;  // type: "object", "group", "instance", "template", "template part"
+    std::string name, type, model;  // type: "object", "group", "instance", "template", "template part", "npc", "npc part"
+    std::string note;               // (shown with it: an Arceus NPC's story stage)
     int model_id = -1;              // Level::models
     float local[16], world[16];     // column-major; world = parent's world (or identity) * local
     int parent = -1;                // the object it sits in
@@ -72,6 +73,13 @@ struct Level {
     Placement placement(int obj) const;
     void restore(const Placement &p);
     void update_world(int obj);  // (it and everything inside it, from their local matrices)
+    // another scene (and its sub-scenes) as a layer of its own (Z-A: the NPC spawner scenes beside a level)
+    bool add_scene(Game &g, const std::string &path, bool visible, std::string &err);
+    // a model drawn as part of an object (an NPC's parts): a child that moves with it, selected as it
+    int add_part(int obj, const std::string &model);
+    void clear_parts(int obj);        // (its parts hidden: before new ones, when its look changes)
+    int marker_model();               // a small standing figure for what has no model of its own (an "@" model)
+    int marker_ = -1;
 };
 
 void mat_identity(float m[16]);

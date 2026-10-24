@@ -251,7 +251,7 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
         if (s.zero_stream_field) b->tables(2, {});
         bufs.push_back(b);
     }
-    fb::Node root;
+    fb::WNode root;
     root.tables(1, bufs);
     mbf = fb::build(root);
     return true;

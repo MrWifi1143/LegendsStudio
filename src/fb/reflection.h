@@ -36,12 +36,13 @@ struct RObject {
     std::string name;
     std::vector<RField> fields;
     bool is_struct = false;
-    uint32_t bytesize = 0;
+    uint32_t bytesize = 0, minalign = 1;
 };
 
 struct REnum {
     std::string name;
     std::vector<std::pair<int64_t, std::string>> values;
+    std::vector<int> union_obj;  // (unions: each value's table, objects index; -1 none)
     bool is_union = false;
 };
 

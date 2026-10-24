@@ -15,6 +15,7 @@
 #include "ImGuizmo.h"
 #include "gl.h"
 #include "undo.h"
+#include "../formats/npc.h"
 
 namespace ls {
 
@@ -25,6 +26,45 @@ LevelView::~LevelView() {
 void LevelView::ensure_gl() {
     shader_.ensure();
     if (!shader_.log.empty()) status = "shader: " + shader_.log, shader_.log.clear();
+}
+
+// Z-A: an area's NPC spawner scenes as layers (<area>_gimmick/<area>_placement_npc_spawner..._0.trscn beside its
+// field_ scene), and every spawner's NPC drawn with its parts (a marker when its look has none)
+void LevelView::add_npcs(Game &g, Level &lv) {
+    std::string err;
+    if (!npc_data().loaded()) npc_data().load(g, err);
+    if (g.kind() != GameKind::ZA) return;
+    const std::string &sp = lv.scene_path;
+    size_t a = sp.find("/area/"), e = a == std::string::npos ? a : sp.find('/', a + 6);
+    if (e != std::string::npos && sp.find("/sub_scene/field_/") != std::string::npos) {
+        std::string area = sp.substr(a + 6, e - a - 6);
+        std::string pre = sp.substr(0, e) + "/sub_scene/" + area + "_gimmick/" + area + "_placement_npc_spawner";
+        std::vector<std::string> scenes;
+        for (const FileRef &f : g.files())
+            if (f.path.rfind(pre, 0) == 0 && f.path.size() > 8 && f.path.compare(f.path.size() - 8, 8, "_0.trscn") == 0) scenes.push_back(f.path);
+        std::sort(scenes.begin(), scenes.end());
+        for (const std::string &p : scenes) {
+            std::string tail = p.substr(pre.size());
+            bool on = tail.find("chapter") == std::string::npos || tail.find("chapter_00") != std::string::npos;  // (the first chapter's, and the ones always there)
+            if (!lv.add_scene(g, p, on, err)) lv.warnings.push_back(err);
+        }
+    }
+    size_t n = lv.objects.size();
+    for (size_t i = 0; i < n; i++) {
+        LevelObject &o = lv.objects[i];
+        if (o.owner != (int)i) continue;
+        NpcInfo *ni = npc_data().by_object(o.name);
+        if (!ni) continue;
+        lv.objects[i].type = "npc";
+        lv.objects[i].note = ni->id;
+        std::vector<std::string> parts = npc_data().parts(g, ni->asset);
+        if (parts.empty()) lv.add_part((int)i, lv.models[lv.marker_model()]);
+        for (const std::string &m : parts) lv.add_part((int)i, m);
+    }
+}
+
+void LevelView::sync_models() {  // (models the level gained: an NPC's new look)
+    if (level_ && gpu_.size() < level_->models.size()) gpu_.resize(level_->models.size());
 }
 
 void LevelView::ensure_target(int w, int h) {
@@ -50,6 +90,7 @@ void LevelView::ensure_target(int w, int h) {
 bool LevelView::open(Game &g, const std::string &scene, std::string &err) {
     auto lv = std::make_unique<Level>();
     if (g.kind() == GameKind::Arceus ? !lv->load_area(g, scene, err) : !lv->load(g, scene, err)) return false;
+    add_npcs(g, *lv);
     for (GpuModel &m : gpu_) if (m.ok) ls_glDeleteBuffers(1, &m.vbo), ls_glDeleteBuffers(1, &m.ibo), ls_glDeleteVertexArrays(1, &m.vao);
     gpu_.assign(lv->models.size(), GpuModel{});
     undo_stack().drop(UndoOwner::Level);
