@@ -377,7 +377,7 @@ std::string EventData::add_zone(Game &g, const std::string &area, const float po
 }
 
 int EventData::add_message_trigger(Game &g, const std::string &area, bool talk, const std::string &where, const std::string &npc,
-                                   const std::string &text, std::string &label, std::string &err) {
+                                   const std::string &text, std::string &label, std::string &err, uint64_t speaker) {
     const uint64_t want = talk ? 0xab00e1a6f5d27687ull : 0xbd5314ec693575d4ull;     // (npc_talk / pos_enter)
     const uint64_t says = talk ? 0xea08f03627ca535full : 0x388689e19b68d6f9ull;    // (simple_message_chara / _system)
     std::string mine = "bin/event/event_progress/trigger/trigger_map_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + ".bin";
@@ -396,7 +396,7 @@ int EventData::add_message_trigger(Game &g, const std::string &area, bool talk, 
     std::string base = "msg_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + "_new_";
     line_text(g, "");  // (every label known: a new one unlike any)
     for (int n = 1; label.empty() || mf->find(label) >= 0 || lines_.count(fnv1a64(label)); n++) label = base + std::to_string(n);
-    if (!messages().add_line(g, dat, label, (talk ? "[VAR BD06 0000]" : "") + text)) { err = "the line can't be added"; return -1; }
+    if (!messages().add_line(g, dat, label, (talk ? "[VAR BD06 0000]" : "") + text + speaker_tag(g, speaker))) { err = "the line can't be added"; return -1; }
     note_line(label, dat, mf->lines.size() - 1);
     int k = add_trigger(*like, err);
     if (k < 0) return -1;
@@ -534,7 +534,7 @@ bool EventData::new_walk_event(Game &g, const std::string &name, const std::stri
     std::string dat = "bin/message/English/script/chap_01.dat";
     auto line = [&](const std::string &label, const std::string &text) {
         MsgFile *mf = messages().get(g, dat);
-        if (!mf || !messages().add_line(g, dat, label, text + "[VAR 0114 0005]")) return false;  // (the intro's lines end so)
+        if (!mf || !messages().add_line(g, dat, label, text + speaker_tag(g, opt.speaker))) return false;  // (its name box)
         note_line(label, dat, mf->lines.size() - 1);
         return true;
     };

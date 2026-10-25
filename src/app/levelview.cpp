@@ -1,6 +1,8 @@
 #include "levelview.h"
 
 #include "../formats/events.h"
+#include "../formats/message.h"
+#include "../formats/npc.h"
 
 #include "evplay.h"
 
@@ -20,6 +22,7 @@
 #include "gl.h"
 #include "undo.h"
 #include "../formats/navmesh.h"
+#include "../formats/message.h"
 #include "../formats/npc.h"
 #include "../formats/pokemon.h"
 #include "../formats/skeleton.h"
@@ -481,6 +484,51 @@ bool LevelView::set_npc_character(Game &g, int k, uint64_t chara) {
     return true;
 }
 
+bool LevelView::set_npc_name(Game &g, int k, uint64_t name_label) {
+    if (!level_ || k < 0 || k >= (int)level_->objects.size() || level_->objects[k].type != "npc") return false;
+    std::vector<uint32_t> entry = level_->objects[k].entry;
+    int file = level_->objects[k].scene_file;
+    std::string npc = level_->objects[k].name, err;
+    uint64_t chara = level_->objects[k].chara;
+    restructure(g, "NPC name", file, [k, name_label, entry, file](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) {
+        f = file, e = entry;
+        return lv.set_npc_name(k, name_label, err);
+    });
+    if (sel_ < 0 || level_->objects[sel_].name_label != name_label) return false;  // (not set: restructure said why)
+    // its lines: those its talk triggers say, and its walk events' (msg_<script>_..., in chap_01)
+    std::vector<std::pair<std::string, size_t>> lines;
+    EventData &ed = event_data();
+    ed.load(g, err);
+    auto add = [&](const std::string &dat, int i) {
+        if (i >= 0 && std::find(lines.begin(), lines.end(), std::make_pair(dat, (size_t)i)) == lines.end()) lines.push_back({dat, (size_t)i});
+    };
+    for (const EvTrigger *t : ed.triggers_at(npc))
+        for (const EvAction &a : t->actions) {
+            if (a.args.size() >= 2 && a.args[0].rfind("msg_", 0) == 0)
+                if (MsgFile *m = messages().get(g, "bin/message/English/" + a.args[1])) add("bin/message/English/" + a.args[1], m->find(a.args[0]));
+            std::string sc = a.script(), dat = "bin/message/English/script/chap_01.dat";
+            for (char &c : sc) c = (char)std::tolower((unsigned char)c);
+            if (MsgFile *m = sc.empty() ? nullptr : messages().get(g, dat))
+                for (size_t i = 0; i < m->lines.size(); i++) if (m->lines[i].label.rfind("msg_" + sc + "_", 0) == 0) add(dat, (int)i);
+        }
+    std::string tag = speaker_tag(g, npc_data().arceus_speaker(name_label, chara));
+    std::vector<std::tuple<std::string, size_t, std::string, std::string>> changed;  // (file, line, before, after)
+    for (auto &[dat, i] : lines) {
+        std::string t = messages().text(dat, i), now = t;
+        size_t p = now.rfind("[VAR 0114 ");
+        if (p != std::string::npos && now.find(']', p) != std::string::npos) now.erase(p, now.find(']', p) - p + 1);
+        else if (p == std::string::npos && now.find("[VAR BD06") == std::string::npos) continue;  // (not a spoken line)
+        now.insert(p != std::string::npos ? p : now.size(), tag);
+        if (now != t) messages().set(dat, i, now), changed.push_back({dat, i, t, now});
+    }
+    if (!changed.empty())
+        undo_stack().push({"its lines' name box", UndoOwner::Messages,
+                           [changed] { for (auto &[d, i, b, a] : changed) messages().set(d, i, b); },
+                           [changed] { for (auto &[d, i, b, a] : changed) messages().set(d, i, a); }});
+    status = "Name set" + (changed.empty() ? std::string() : ": " + std::to_string(changed.size()) + " of its lines' name boxes too");
+    return true;
+}
+
 // (an addition to the event files: undone by putting their bytes back)
 static void event_files_step(const std::string &label, const std::vector<std::pair<std::string, Bytes>> &before) {
     std::vector<std::pair<std::string, Bytes>> after;
@@ -522,7 +570,9 @@ void LevelView::add_talk(Game &g, int npc) {
     ed.load(g, err);
     std::vector<std::pair<std::string, Bytes>> before;
     for (const EvTrigger &t : ed.triggers()) if (std::none_of(before.begin(), before.end(), [&](auto &x) { return x.first == t.path; })) before.push_back({t.path, *ed.file_bytes(t.path)});
-    int k = ed.add_message_trigger(g, area, true, name, name, "Hello! I'm new around here. (Change this line in the NPC panel.)", label, err);
+    const LevelObject &o = level_->objects[npc];
+    int k = ed.add_message_trigger(g, area, true, name, name, "Hello! I'm new around here. (Change this line in the NPC panel.)", label, err,
+                                   npc_data().arceus_speaker(o.name_label, o.chara));
     if (k < 0) { status = add_status = "Not added: " + err; return; }
     std::vector<std::pair<std::string, Bytes>> touched;
     for (auto &x : before) if (*ed.file_bytes(x.first) != x.second) touched.push_back(x);
@@ -666,6 +716,7 @@ void LevelView::finish_route(Game &g) {
     wo.run = route_run_, wo.realtime = route_follow_, wo.warn = route_warn_, wo.style = route_style_;
     if (route_follow_) wo.lines = route_lines_;
     wo.warn_text[0] = route_back_;
+    wo.speaker = npc_data().arceus_speaker(level_->objects[route_npc_].name_label, level_->objects[route_npc_].chara);
     if (!ed.new_walk_event(g, name, npc, route_pts_, wo, err)) { status = add_status = "Not made: " + err; return; }
     EvTriggerDef d;
     d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;  // (npc_talk)

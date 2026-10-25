@@ -140,6 +140,7 @@ bool NpcData::load(Game &g, std::string &err) {
                 int skin = -1;
                 for (size_t j = 0; j < models.size(); j++)
                     if (models[j].find("/model/base/") != std::string::npos) skin = col(0, j);
+                arceus_names_[t.scalar<uint64_t>(0)] = t.scalar<uint64_t>(2);
                 std::vector<NpcPart> &parts = arceus_chars_[t.scalar<uint64_t>(0)];
                 for (size_t j = 0; j < models.size(); j++) {
                     const std::string &m = models[j];
@@ -439,6 +440,11 @@ static void strings_in(const Bytes &b, std::vector<std::string> &out) {  // (pri
         }
     }
     if (cur.size() >= 4) out.push_back(cur);
+}
+
+uint64_t NpcData::arceus_name(uint64_t chara) const {
+    auto it = arceus_names_.find(chara);
+    return it == arceus_names_.end() ? 0 : it->second;
 }
 
 std::vector<NpcPart> NpcData::arceus_look(uint64_t chara) const {

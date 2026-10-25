@@ -44,12 +44,28 @@
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
+#include "vfs/gfpak.h"
 
 using namespace ls;
 
 static std::string lower_copy(std::string s) {
     for (char &c : s) c = (char)std::tolower((unsigned char)c);
     return s;
+}
+
+// Arceus: who an NPC ("area00_npc_guard_entrance") is, for its lines' name box: its namelist label hash (its area's
+// npc.bin entry's, else its character's; 0 not found)
+static uint64_t npc_speaker(Game &g, const std::string &npc) {
+    std::string err;
+    if (!npc_data().loaded()) npc_data().load(g, err);
+    size_t k = npc.find("_npc");
+    int fi = k == std::string::npos ? -1 : g.find(fnv1a64("bin/field/param/placement/ha_" + npc.substr(0, k) + "/npc/npc.bin"));
+    Bytes d;
+    if (fi < 0 || !g.read(g.files()[fi], d, err)) return 0;
+    fb::Vec v = fb::Table::root(fb::Buf{d.data(), d.size()}).vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++)
+        if (fb::Table t = v.table(i); std::string(t.string(0)) == npc) return npc_data().arceus_speaker(t.scalar<uint64_t>(3), t.scalar<uint64_t>(2));
+    return 0;
 }
 
 static std::string names_default_pla() {
@@ -117,6 +133,18 @@ int main(int argc, char **argv) {
         if (!fb::grow(in, 0, {(uint32_t)std::atoi(argv[a + 3])}, sh, out, copies, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (!write_file(argv[a + 4], out.data(), out.size())) return 1;
         std::printf("%zu -> %zu bytes, the copy at %zu\n", in.size(), out.size(), copies[0]);
+    } else if (cmd == "packat" && argc - a > 3) {  // packat <.gfpak path> <offset>: the entry holding that byte of the pack
+        Gfpak pk;
+        if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        uint64_t at = std::strtoull(argv[a + 3], nullptr, 0);
+        for (size_t i = 0; i < pk.entries().size(); i++) {
+            const GfpakEntry &e = pk.entries()[i];
+            if (at >= e.offset && at < e.offset + e.packed) {
+                int fi = g.find(e.path_hash);
+                std::printf("entry %zu: #%016llx %s, +%llu of %u bytes (packed %u, codec %d)\n", i, (unsigned long long)e.path_hash,
+                            fi >= 0 ? g.files()[fi].path.c_str() : "", (unsigned long long)(at - e.offset), e.size, e.packed, (int)e.codec);
+            }
+        }
     } else if (cmd == "tree" && argc - a > 2) {  // tree <path|#hash|local file>: the schema-less FlatBuffer view
         std::string want = argv[a + 2];
         Bytes b;
@@ -144,7 +172,8 @@ int main(int argc, char **argv) {
             if (near >= 0 && (f.pack != g.files()[near].pack || f.container != g.files()[near].container)) continue;
             Bytes b;
             if (!g.read(f, b, err)) continue;
-            if (std::search(b.begin(), b.end(), text.begin(), text.end()) != b.end()) std::printf("%s\n", g.display_name(f).c_str());
+            const std::vector<uint8_t> want(text.begin(), text.end());  // (as bytes: a char past 0x7f is negative, never equal)
+            if (std::search(b.begin(), b.end(), want.begin(), want.end()) != b.end()) std::printf("%s\n", g.display_name(f).c_str());
         }
     } else if (cmd == "scene" && argc - a > 2) {  // scene <path|#hash|file> [entries]: a .trscn's entries and their data
         std::string want = argv[a + 2];
@@ -538,6 +567,11 @@ int main(int argc, char **argv) {
             float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
             std::string zone = ed.add_zone(g, argv[a + 3], p, err), label;
             if (zone.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            if (std::getenv("LS_NOMSG")) {  // (tests: the zone only)
+                if (!ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+                std::printf("zone %s - saved\n", zone.c_str());
+                return 0;
+            }
             int k = ed.add_message_trigger(g, argv[a + 3], false, zone, "", argv[a + 7], label, err);
             if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("zone %s: %s (%s) - saved\n", zone.c_str(), ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
@@ -557,7 +591,7 @@ int main(int argc, char **argv) {
         } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "addtalk") {
             // --mod <dir> events addtalk <area> <npc> <text>: talking to the NPC has them say text
             std::string label;
-            int k = ed.add_message_trigger(g, argv[a + 3], true, argv[a + 4], argv[a + 4], argv[a + 5], label, err);
+            int k = ed.add_message_trigger(g, argv[a + 3], true, argv[a + 4], argv[a + 4], argv[a + 5], label, err, npc_speaker(g, argv[a + 4]));
             if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s (%s) - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.triggers()[(size_t)k].file.c_str());
         } else if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "movescan") {
@@ -589,7 +623,8 @@ int main(int argc, char **argv) {
             for (int i = a + 6; i + 2 < argc; i += 3) pts.push_back({(float)std::atof(argv[i]), (float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2])});
             bool rt = std::getenv("LS_REALTIME") != nullptr;  // (a real-time event: the player keeps control and follows)
             EvWalkOptions wo;  // (LS_LINES="a|b|": lines per point; LS_WARN=0|1|<text>: no come-back lines, Laventon's, that one)
-            wo.run = std::atoi(argv[a + 5]) != 0, wo.realtime = rt;
+            wo.run = std::atoi(argv[a + 5]) != 0, wo.realtime = rt, wo.speaker = npc_speaker(g, npc);
+            std::printf("speaker %016llx %s\n", (unsigned long long)wo.speaker, speaker_tag(g, wo.speaker).c_str());
             if (const char *ls = std::getenv("LS_LINES")) {
                 std::string x = ls, cur;
                 for (char ch : x + "|") { if (ch == '|') wo.lines.push_back(cur), cur.clear(); else cur += ch; }
@@ -603,6 +638,7 @@ int main(int argc, char **argv) {
             if (!ed.new_walk_event(g, name, npc, pts, wo, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             EvTriggerDef d;
             d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;
+            if (const char *z = std::getenv("LS_ZONE")) d.where_kind = 0xbd5314ec693575d4ull, d.where = z;  // (tests: entering that zone starts it)
             if (rt) d.actions.push_back({0x1608695374913ba9ull, {script_class(name), "TRUE"}}), d.actions.push_back({0x6c0a8d2940d8f34aull, {}});  // (call_ / finish_real_time_event)
             else d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});  // (call_event)
             int k = ed.add_own_trigger(g, d, err);
@@ -1024,6 +1060,16 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "npcname" && argc - a > 4) {  // --mod <dir> npcname <Arceus area> <npc> <namelist label>: its name (the name box)
+        Level lv;
+        if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int k = -1;
+        for (size_t i = 0; i < lv.objects.size(); i++) if (lv.objects[i].type == "npc" && lv.objects[i].name == argv[a + 3]) k = (int)i;
+        if (k < 0 || !lv.set_npc_name(k, fnv1a64(argv[a + 4]), err)) { std::fprintf(stderr, "not set: %s\n", k < 0 ? "no such NPC" : err.c_str()); return 1; }
+        LevelFile &f = lv.files[lv.objects[k].scene_file];
+        int fi = g.find(fnv1a64(f.path));
+        if (fi < 0 || !g.write_mod(g.files()[fi], f.data, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("%s is %s now\n", argv[a + 3], argv[a + 4]);
     } else if (cmd == "npcadd" && argc - a > 5) {  // --mod <dir> npcadd <Arceus area> x y z [chara hex]: a new NPC standing there, always
         g.names().load_list(names_default_pla());
         g.refresh_names();
@@ -1323,7 +1369,8 @@ int main(int argc, char **argv) {
         bool has_t = ti >= 0 && g.read(g.files()[ti], t, err);
         if (!m.parse(d, has_t ? &t : nullptr, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (size_t i = 0; i < m.lines.size(); i++)
-            if (std::getenv("LS_HASH")) std::printf("%3zu %016llx %-44s %s\n", i, (unsigned long long)m.lines[i].hash, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+            if (std::getenv("LS_FLAGS")) std::printf("%3zu %04x %4u %-44s %.50s\n", i, m.lines[i].flags, m.lines[i].length, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+            else if (std::getenv("LS_HASH")) std::printf("%3zu %016llx %-44s %s\n", i, (unsigned long long)m.lines[i].hash, m.lines[i].label.c_str(), m.lines[i].text.c_str());
             else std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
     } else if (cmd == "npcs" && argc - a > 2) {  // npcs <scene.trscn> [max]: its NPCs, their looks and what they say
         g.names().load_list(names_default());

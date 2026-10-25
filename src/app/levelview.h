@@ -71,6 +71,9 @@ public:
     void add_talk(Game &g, int npc);                             // (Arceus: talking to that NPC says a new line)
     void add_spawner(Game &g, const float at[3]);                // (a copy of the nearest Pokemon spawner, there)
     bool set_npc_character(Game &g, int npc, uint64_t chara);    // (Arceus: its look)
+    // (Arceus: its name - a namelist label hash, 0 its character's - and its lines' name boxes: the lines its talk
+    // triggers say and its walk events' lines)
+    bool set_npc_name(Game &g, int npc, uint64_t name_label);
     std::string add_status;  // (the last addition: what was made)
     // a walk route for an NPC (Arceus): points clicked in the view (on the navmesh when it's shown), then made an event
     // that walks it through them, run when you talk to it

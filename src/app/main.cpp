@@ -149,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.17.0-alpha";
+static const char *kVersion = "0.18.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1491,6 +1491,10 @@ int main(int argc, char **argv) {
             for (const LevelObject &o : g.lv.level()->objects) if (o.type == "npc" && o.chara && o.chara != g.lv.level()->objects[npc].chara) { other = o.chara; break; }
             g.lv.set_npc_character(*g.game, npc, other);
             logf("  character -> %016llx: now %016llx", (unsigned long long)other, (unsigned long long)g.lv.level()->objects[g.lv.selected() >= 0 ? g.lv.selected() : npc].chara);
+            if (const char *nm = std::getenv("LS_TEST_NAME"); nm && g.lv.selected() >= 0) {  // (a namelist label: its name)
+                g.lv.set_npc_name(*g.game, g.lv.selected(), fnv1a64(nm));
+                logf("  name -> %s: %s (now %016llx)", nm, g.lv.status.c_str(), (unsigned long long)g.lv.level()->objects[g.lv.selected()].name_label);
+            }
         }
         if (std::getenv("LS_TEST_ADD_SAVE")) save_all();
         if (!std::getenv("LS_TEST_ADD_KEEP"))

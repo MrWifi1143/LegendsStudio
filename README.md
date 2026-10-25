@@ -117,8 +117,9 @@ equal, not_equal, greater_than_equal, less_than_equal and between.
 
 **The Add menu** (the menu bar's Add: where the camera looks; or right-click a spot > Add here):
 - **NPC** - Arceus: a villager standing there at every story stage, with a name of its own (area00_npc_new_1). Its look:
-  the NPC panel's **Character** (any character this area's NPCs have). What it says: **Talk event**. Z-A: a copy of the
-  nearest NPC, moved there.
+  the NPC panel's **Character** (any character this area's NPCs have). Who it is: the NPC panel's **Name** - any name in
+  the game's name list, or a new one (*Name it*); without one it has its character's (a new villager's: "???"). What
+  it says: **Talk event**. Z-A: a copy of the nearest NPC, moved there.
 - **Talk event** (an NPC selected) - talking to it says a new line; the NPC panel lists its talk events, each line
   editable there, each trigger editable (run an event instead, a condition...).
 - **Trigger zone** - a 3 m zone there and a trigger: walking in shows a new line (the Events panel shows the zone, its
@@ -150,7 +151,11 @@ gate, across, and back. **You follow** (on by default): a real-time event, as th
 behind the new villager the whole way. Off: a cutscene. With You follow, each point can have a **line on the way**: said as the NPC sets off
 for it, an auto-advancing bubble while it walks on (ChrMsgAuto, as Laventon talks on the way into Jubilife) - in a speech
 bubble, a dark box or a shout; and the **come-back lines** (what it calls if you stray) are none, the intro's, or your
-own. Checked in the game: lines said on the way while following, and no come-back lines when straying (none). (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
+own. Checked in the game: lines said on the way while following, and no come-back lines when straying (none).
+**Name boxes**: an Arceus line's speaker name is a tag in the line itself ([VAR 0114 n]: line n of common/namelist), so
+the editor ends every new line an NPC says with its name's (its npc.bin name, else its character's) - and changing the
+NPC's Name changes its talk and walk lines' tags too. Checked in the game: the gate guard's walk lines say "Ress", a
+renamed villager's "Newcomer". (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
 routes - no NPC uses one - so NPCs walk in events, as the game's own do.)
 
 **New events.** Everything is made from a copy, then changed:

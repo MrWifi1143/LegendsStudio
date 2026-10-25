@@ -515,6 +515,49 @@ void npc_window(Game &g, LevelView &lv) {
             }
             ImGui::SetItemTooltip("Its look (model, clothes, colours): the character of another of this area's NPCs");
         }
+        {   // its name: the name box over its lines (a namelist name; none of its own: its character's)
+            const std::string nl = "bin/message/English/common/namelist.dat";
+            MsgFile *names = messages().get(g, nl);
+            uint64_t who = npc_data().arceus_speaker(o.name_label, o.chara);
+            int wi = names && who ? names->find(who) : -1;
+            std::string cur = wi >= 0 ? names->lines[(size_t)wi].text : "(none)";
+            if (!o.name_label && wi >= 0) cur += "  (its character's)";
+            static char filter[64], fresh[64];
+            ImGui::SetNextItemWidth(260);
+            if (names && ImGui::BeginCombo("Name", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
+                ImGui::SetNextItemWidth(-1);
+                ImGui::InputTextWithHint("##find", "find a name", filter, sizeof filter);
+                if (o.name_label && ImGui::Selectable("(its character's)")) { lv.set_npc_name(g, lv.selected(), 0); ImGui::EndCombo(); ImGui::End(); return; }
+                for (size_t i = 0; i < names->lines.size(); i++) {
+                    const MsgLine &l = names->lines[i];
+                    if (l.text.empty() || l.text.find("[VAR") != std::string::npos) continue;  // (the player's: set by the game)
+                    if (!has_ci(l.text, filter) && !has_ci(l.label, filter)) continue;
+                    ImGui::PushID((int)i);
+                    if (ImGui::Selectable((l.text + "##n").c_str(), (int)i == wi)) { ImGui::PopID(); lv.set_npc_name(g, lv.selected(), l.hash); ImGui::EndCombo(); ImGui::End(); return; }
+                    ImGui::SameLine(200), ImGui::TextDisabled("%s", l.label.c_str());
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Who it is: the name over its lines (its talk events' and walk events' lines follow it)");
+            ImGui::SetNextItemWidth(180);
+            ImGui::InputTextWithHint("##newname", "a new name", fresh, sizeof fresh);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!names || !fresh[0]);
+            if (ImGui::Button("Name it")) {  // (a new namelist line: npc_name_new_N)
+                std::string label;
+                for (int n = 1; label.empty() || names->find(label) >= 0; n++) label = "npc_name_new_" + std::to_string(n);
+                if (messages().add_line(g, nl, label, fresh)) {
+                    fresh[0] = 0;
+                    lv.set_npc_name(g, lv.selected(), names->lines.back().hash);
+                    ImGui::EndDisabled();
+                    ImGui::End();
+                    return;
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("A name of its own: a new line in common/namelist");
+        }
         {   // what talking to it does: the triggers naming it
             std::string e0;
             EventData &ed0 = event_data();

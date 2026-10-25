@@ -529,7 +529,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
         for (uint32_t i = 0; i < npcs.count && npcs.fits(4); i++) {
             fb::Table nt = npcs.table(i);
             std::string name(nt.string(0));
-            uint64_t chara = nt.scalar<uint64_t>(2);
+            uint64_t chara = nt.scalar<uint64_t>(2), name_label = nt.scalar<uint64_t>(3);
             fb::Vec vars = nt.vec(4);
             for (uint32_t k = 0; k < vars.count && vars.fits(4); k++) {
                 fb::Table it = vars.table(k);
@@ -538,7 +538,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                 std::string work(it.string(2)), from(it.string(3)), to(it.string(4));
                 o.name = name;
                 o.type = "npc";
-                o.chara = chara;
+                o.chara = chara, o.name_label = name_label;
                 o.note = work.empty() ? "always" : work + " " + from + (to.empty() ? "" : " - " + to);  // (when it stands there)
                 o.story_from = from.empty() ? 0 : std::atoi(from.c_str());
                 o.story_to = to.empty() ? -1 : std::atoi(to.c_str());
@@ -793,6 +793,7 @@ bool Level::add_npc(const float pos[3], uint64_t chara, std::string &err, int *f
     fb::Vec on = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
     fb::Table c = on.table(on.count - 1);
     if (chara) put_u64(out, c, 2, chara);
+    put_u64(out, c, 3, 0);  // (not the copied one's name: its character's, the name box follows a new look)
     fb::Vec vars = c.vec(4);
     if (!vars.count) { err = "the NPC copied has no place"; return false; }
     uint32_t one = 1;
@@ -817,6 +818,18 @@ bool Level::set_npc_chara(int k, uint64_t chara, std::string &err) {
     LevelFile &f = files[objects[k].scene_file];
     fb::Vec npcs = fb::Table::root(fb::Buf{f.data.data(), f.data.size()}).vec(0);
     if (objects[k].entry[0] >= npcs.count || !put_u64(f.data, npcs.table(objects[k].entry[0]), 2, chara)) { err = "its character can't be set"; return false; }
+    f.dirty = true;
+    return true;
+}
+
+bool Level::set_npc_name(int k, uint64_t name_label, std::string &err) {
+    if (k < 0 || k >= (int)objects.size() || objects[k].type != "npc" || objects[k].entry.empty() || objects[k].scene_file < 0) { err = "not an NPC"; return false; }
+    LevelFile &f = files[objects[k].scene_file];
+    fb::Vec npcs = fb::Table::root(fb::Buf{f.data.data(), f.data.size()}).vec(0);
+    if (objects[k].entry[0] >= npcs.count || !put_u64(f.data, npcs.table(objects[k].entry[0]), 3, name_label)) {
+        err = "its name can't be set (the game's file leaves this one's out: it has its character's)";  // (Laventon's, the like)
+        return false;
+    }
     f.dirty = true;
     return true;
 }

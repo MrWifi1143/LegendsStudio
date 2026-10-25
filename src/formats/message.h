@@ -6,6 +6,8 @@
 //   .tbl: "AHTB", u32 count, per label {u64 FNV-1a 64 of the label, u16 length with its NUL, the label}; a last
 //   "..._max" label follows the lines.
 // Lines are edited as text: control codes written [VAR 0114 01DA], line breaks as real ones.
+// A spoken line's name box: its [VAR 0114 n] (Arceus: line n of common/namelist.dat, "Laventon" 5); a line without
+// one shows none (or the last name shown, in a window kept open).
 #pragma once
 #include <cstdint>
 #include <string>
@@ -52,6 +54,10 @@ private:
     std::map<std::string, Entry> files_;
 };
 MsgStore &messages();
+
+// Arceus: the name box a line said by someone with that name label (a common/namelist.dat label hash) gets: its
+// [VAR 0114 n] ("" when namelist has no such label)
+std::string speaker_tag(Game &g, uint64_t name_label);
 
 std::u16string msg_encode(const std::string &text);  // the editable text -> UTF-16 units (control codes included)
 std::string msg_decode(const std::u16string &units);

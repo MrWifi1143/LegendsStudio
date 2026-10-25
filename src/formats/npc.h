@@ -8,10 +8,11 @@
 //   with its own models instead (Pokemon and the like) gives those. What it says: ik_event/bin/npc_talk_data/
 //   npc_talk_data.bin {0 [{0 npc id, 1 [variant {0 [{0 [condition {0 name, 1 op, 2 [params]}]}], 2 [{0 message
 //   label, 1 message file}]}]}]}, the lines in ik_message/dat/<language>/{script,sk,common}/<file>.dat.
-// Arceus: bin/field/param/placement/<area>/npc/npc.bin {0 [{0 name, 2 character hash, 4 [variant {2 work, 3 from,
+// Arceus: bin/field/param/placement/<area>/npc/npc.bin {0 [{0 name, 2 character hash, 3 its name (a namelist label hash;
+//   none: its character's), 4 [variant {2 work, 3 from,
 //   4 to (strings), 7 position, 8 rotation, 9 scale}]}]} (loaded with the level); the characters: a table without a
 //   name in bin/archive/field/resident_release.gfpak (#a9dd65d3b72d71e3) {0 [{0 FNV-1a of the id
-//   ("tr0024_00_guard_lower_f"), 1 number, 3 {1 [motion .tracn: the body's first]}, 4 {0 [part], 1 [.trmdl: a
+//   ("tr0024_00_guard_lower_f"), 1 number, 2 its name (a namelist label hash), 3 {1 [motion .tracn: the body's first]}, 4 {0 [part], 1 [.trmdl: a
 //   body without meshes (model/base/) and its parts]}, 5 {0 [.trskl]}, 12 pack}]}; what they say: bin/event/event_progress/
 //   npc_talk_table/*.bin {0 [{0 name, 1 [{2 label hash}], 2 [conditions], 3 message file ("script/chap_01.dat")}]}.
 #pragma once
@@ -84,6 +85,9 @@ public:
     std::vector<TalkLine> talk_arceus(const std::string &npc_name) const;  // Arceus: an NPC's lines, by name
     std::vector<NpcPart> look(Game &g, const std::string &asset);   // the models that make it up
     std::vector<NpcPart> arceus_look(uint64_t chara) const;         // Arceus: a character's, by its hash
+    uint64_t arceus_name(uint64_t chara) const;                     // (its name's namelist label hash; 0 unknown)
+    // Arceus: who an NPC is, for its lines' name box - its own name label (npc.bin field 3) or its character's
+    uint64_t arceus_speaker(uint64_t name_label, uint64_t chara) const { return name_label ? name_label : arceus_name(chara); }
     const std::vector<std::string> &assets() const { return asset_ids_; }
     bool set_asset(NpcInfo &n, const std::string &asset);
     // Z-A's talk rules (npc_talk_data, read with a schema written here: the game ships none for it): an NPC's
@@ -113,6 +117,7 @@ private:
     std::map<std::string, std::vector<std::string>> idles_;  // (motion folders -> their *_defaultwait01_loop.tranm)
     std::string idle_in(Game &g, const std::string &dir);
     std::map<uint64_t, std::vector<NpcPart>> arceus_chars_;
+    std::map<uint64_t, uint64_t> arceus_names_;
     std::multimap<std::string, TalkLine> arceus_talk_;  // (by the NPC's name without its area / story prefix)
     std::unique_ptr<Table> talk_;
 };

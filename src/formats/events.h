@@ -99,6 +99,7 @@ struct EvWalkOptions {
     int warn = 1;
     std::array<std::string, 4> warn_text;
     int style = 1;  // (the lines' window: 0 a dark box, 1 a speech bubble, 2 a shout)
+    uint64_t speaker = 0;  // (Arceus: the NPC's name, a namelist label hash - its lines' name box; 0 none)
 };
 
 struct EvTriggerDef {
@@ -174,8 +175,9 @@ public:
     std::string add_zone(Game &g, const std::string &area, const float pos[3], std::string &err);
     // a new trigger in area's trigger file: when you enter the zone / talk to the NPC where, someone (npc, "" none)
     // says a new line (label new in the area's message file, text) - no condition. Its index in triggers() (-1 none)
+    // (speaker: the NPC's name, a namelist label hash - the line's name box; 0 none)
     int add_message_trigger(Game &g, const std::string &area, bool talk, const std::string &where, const std::string &npc,
-                            const std::string &text, std::string &label, std::string &err);
+                            const std::string &text, std::string &label, std::string &err, uint64_t speaker = 0);
     // a new event script: a copy of from's under name ("ev_mod_0001": its class Ev_mod_0001), registered with the
     // game's script list (bin/event/script_id_record_release.bin) - then edited like any
     bool new_script(Game &g, const std::string &from, const std::string &name, std::string &err);

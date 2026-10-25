@@ -209,7 +209,7 @@ bool MsgStore::add_line(Game &g, const std::string &path, const std::string &lab
     if (!get(g, path)) return false;
     Entry &e = files_[path];
     MsgLine l;
-    l.label = label, l.text = text, l.flags = flags;  // (flags: like the line it's made from - the speaker's name box)
+    l.label = label, l.text = text, l.flags = flags;  // (flags: like the line it's made from)
     for (unsigned char c : label) l.hash = (l.hash ? l.hash : 0xcbf29ce484222645ull), l.hash = (l.hash ^ c) * 0x100000001b3ull;  // (its label's FNV-1a 64: found by it at once)
     e.f.lines.push_back(l);
     e.dirty = e.labels = true;
@@ -256,6 +256,15 @@ bool MsgStore::save(Game &g, std::string &err) {
 int MsgFile::find(const std::string &label) const {
     for (size_t i = 0; i < lines.size(); i++) if (lines[i].label == label) return (int)i;
     return -1;
+}
+
+std::string speaker_tag(Game &g, uint64_t name_label) {
+    MsgFile *m = name_label ? messages().get(g, "bin/message/English/common/namelist.dat") : nullptr;
+    int i = m ? m->find(name_label) : -1;
+    if (i < 0) return "";
+    char b[32];
+    std::snprintf(b, sizeof b, "[VAR 0114 %04X]", i);
+    return b;
 }
 
 int MsgFile::find(uint64_t hash) const {

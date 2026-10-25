@@ -34,6 +34,7 @@ struct LevelObject {
     std::string note;               // (shown with it: an Arceus NPC's story stage)
     int story_from = -1, story_to = -1;  // (an Arceus NPC variant: the story values it stands there for)
     uint64_t chara = 0;             // (an Arceus NPC: its character's hash, NpcData::arceus_look)
+    uint64_t name_label = 0;        // (an Arceus NPC: its own name, a namelist label hash; 0 its character's)
     int spawn = -1;                 // (an Arceus Pokemon spawner: its index in PokemonData::arceus_area)
     int model_id = -1;              // Level::models
     float local[16], world[16];     // column-major; world = parent's world (or identity) * local
@@ -104,6 +105,7 @@ struct Level {
     // condition), named <area>_npc_new_<n>; chara its character (its look), 0 the copied one's
     bool add_npc(const float pos[3], uint64_t chara, std::string &err, int *file = nullptr, std::vector<uint32_t> *entry = nullptr);
     bool set_npc_chara(int obj, uint64_t chara, std::string &err);  // (Arceus: an NPC's character - its model - changed)
+    bool set_npc_name(int obj, uint64_t name_label, std::string &err);  // (Arceus: its name, a namelist label hash; 0 its character's)
     std::map<std::string, Bytes> overlay;  // (files read from here instead of the game: the unsaved ones, at a reload)
 };
 
