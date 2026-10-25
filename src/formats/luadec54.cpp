@@ -920,6 +920,13 @@ struct Fn {
         }
         case CALL: case TAILCALL: {
             bool method = self_regs.erase(i.a) > 0;
+            // another call's result waiting outside this call's registers: every waiting call written out first, in
+            // order - folded into what comes after, it would run after this call instead of before it
+            // (not with a table being built, a list of values open or a method call set up: they hold what came before)
+            bool building = !open_multi.empty() || !self_regs.empty() || std::any_of(pend.begin(), pend.end(), [](const Pend &p) { return p.has && p.table; });
+            if (i.b != 0 && (i.c == 1 || i.c == 2) && !building)
+                for (int r = 0; r < (int)pend.size(); r++)
+                    if (pend[r].has && pend[r].e.call && !pend[r].sticky && (r < i.a || r > i.a + i.b - 1)) { flush_calls(pc); break; }
             KUses ks;
             std::string s = call_text(i.a, i.b, pc, method, ks);
             if (i.op == TAILCALL) { flush(pc); line("return " + s, ks); return pc + 1 < n && ins[pc + 1].op == RETURN ? pc + 2 : pc + 1; }

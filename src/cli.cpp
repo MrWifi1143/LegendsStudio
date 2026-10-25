@@ -508,18 +508,23 @@ int main(int argc, char **argv) {
             }
             std::printf("%s:%s compiled and saved into the mod; now:\n%s", argv[a + 3], argv[a + 4], z.method_code(argv[a + 3], argv[a + 4]).c_str());
         } else if (w == "codecheck") {  // (every event's methods: their code compiled back in their place - how many, how alike)
-            // alike: the same fields read and called, in the same order, and as many calls
+            // alike: the same functions called in the same order (each call: the name its function was read by), and
+            // the same fields set
             auto keys = [](const Lua54Proto &f) {
                 std::string o;
                 std::function<void(const Lua54Proto &)> go = [&](const Lua54Proto &p) {
+                    std::map<int, std::string> fn;  // (a register: the name of what was read into it)
                     for (uint32_t ins : p.code) {
                         Lua54Ins d = lua54_decode(ins);
                         const char *op = lua54_op_name(d.op);
                         if (!op) continue;
-                        int k = !std::strcmp(op, "GETFIELD") || !std::strcmp(op, "GETTABUP") || (!std::strcmp(op, "SELF") && d.k) ? d.c
-                                : !std::strcmp(op, "SETFIELD") || !std::strcmp(op, "SETTABUP") ? d.b : -1;
-                        if (k >= 0 && k < (int)p.k.size() && p.k[(size_t)k].kind == LuaConst::Str) o += p.k[(size_t)k].s + " ";
-                        if (!std::strcmp(op, "CALL") || !std::strcmp(op, "TAILCALL")) o += "() ";
+                        auto kstr = [&](int k) { return k >= 0 && k < (int)p.k.size() && p.k[(size_t)k].kind == LuaConst::Str ? p.k[(size_t)k].s : std::string("?"); };
+                        if (!std::strcmp(op, "GETFIELD") || !std::strcmp(op, "GETTABUP")) fn[d.a] = kstr(d.c);
+                        else if (!std::strcmp(op, "SELF")) fn[d.a] = d.k ? kstr(d.c) : "?";
+                        else if (!std::strcmp(op, "MOVE")) fn[d.a] = fn.count(d.b) ? fn[d.b] : "?";
+                        else if (!std::strcmp(op, "SETFIELD") || !std::strcmp(op, "SETTABUP")) o += "=" + kstr(d.b) + " ";
+                        else if (!std::strcmp(op, "CALL") || !std::strcmp(op, "TAILCALL")) o += (fn.count(d.a) ? fn[d.a] : "?") + "() ", fn.erase(d.a);
+                        else fn.erase(d.a);
                     }
                     for (const Lua54Proto &c : p.protos) go(c);
                 };
