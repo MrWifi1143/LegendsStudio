@@ -33,6 +33,7 @@ struct Lua54Proto {
 };
 
 bool lua54_read(const Bytes &file, Lua54Proto &main, std::string &err);
+Bytes lua54_write(const Lua54Proto &main);  // (the same format back: a chunk read and written unchanged comes out identical)
 // totals over the function and everything inside it (the counts luac -l prints, summed)
 struct Lua54Totals { size_t functions = 0, instructions = 0, constants = 0, upvalues = 0, strings = 0; };
 Lua54Totals lua54_totals(const Lua54Proto &f);

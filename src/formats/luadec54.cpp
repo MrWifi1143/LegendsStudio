@@ -1073,6 +1073,61 @@ bool lua54_read(const Bytes &file, Lua54Proto &main, std::string &err) {
     return true;
 }
 
+namespace {
+struct Writer {  // (ldump.c 5.4: sizes and ints as varints, strings size + 1 then the bytes, 0 for none)
+    Bytes b;
+    template <class T> void put(T v) { const uint8_t *p = (const uint8_t *)&v; b.insert(b.end(), p, p + sizeof v); }
+    void size(size_t x) {  // (7 bits a byte, most significant first, the last byte's high bit set)
+        uint8_t t[12];
+        int n = 0;
+        do t[n++] = (uint8_t)(x & 0x7F), x >>= 7; while (x);
+        t[0] |= 0x80;
+        while (n) b.push_back(t[--n]);
+    }
+    void str(const std::string &s) { size(s.size() + 1), b.insert(b.end(), s.begin(), s.end()); }
+    void function(const Lua54Proto &f, const std::string &parent_source, bool main) {
+        if ((!main && f.source == parent_source) || (main && f.source.empty())) size(0);  // (none: the parent's; stripped)
+        else str(f.source);
+        size((size_t)f.line), size((size_t)f.last_line);
+        put<uint8_t>(f.params), put<uint8_t>(f.vararg), put<uint8_t>(f.max_stack);
+        size(f.code.size());
+        for (uint32_t c : f.code) put<uint32_t>(c);
+        size(f.k.size());
+        for (const LuaConst &c : f.k) {
+            switch (c.kind) {
+            case LuaConst::Nil: put<uint8_t>(0x00); break;
+            case LuaConst::Bool: put<uint8_t>(c.b ? 0x11 : 0x01); break;
+            case LuaConst::Int: put<uint8_t>(0x03), put<int64_t>(c.i); break;
+            case LuaConst::Num: put<uint8_t>(0x13), put<double>(c.n); break;
+            case LuaConst::Str: put<uint8_t>(c.s.size() <= 40 ? 0x04 : 0x14), str(c.s); break;  // (short strings: up to 40 bytes)
+            }
+        }
+        size(f.upvals.size());
+        for (const auto &u : f.upvals) put<uint8_t>(u.instack), put<uint8_t>(u.idx), put<uint8_t>(u.kind);
+        size(f.protos.size());
+        for (const Lua54Proto &p : f.protos) function(p, f.source, false);
+        size(f.lineinfo.size());
+        for (int8_t l : f.lineinfo) put<int8_t>(l);
+        size(f.abslines.size());
+        for (auto &l : f.abslines) size((size_t)l.first), size((size_t)l.second);
+        size(f.locals.size());
+        for (auto &l : f.locals) str(l.name), size((size_t)l.from), size((size_t)l.to);
+        size(f.upnames.size());
+        for (auto &u : f.upnames) str(u);
+    }
+};
+}  // namespace
+
+Bytes lua54_write(const Lua54Proto &main) {
+    Writer w;
+    static const uint8_t head[] = {0x1b, 'L', 'u', 'a', 0x54, 0, 0x19, 0x93, '\r', '\n', 0x1a, '\n', 4, 8, 8};
+    w.b.assign(head, head + sizeof head);
+    w.put<int64_t>(0x5678), w.put<double>(370.5);
+    w.put<uint8_t>((uint8_t)main.upvals.size());
+    w.function(main, "", true);
+    return w.b;
+}
+
 Lua54Totals lua54_totals(const Lua54Proto &f) {
     Lua54Totals t;
     t.functions = 1, t.instructions = f.code.size(), t.constants = f.k.size(), t.upvalues = f.upvals.size();

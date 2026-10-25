@@ -418,7 +418,7 @@ int main(int argc, char **argv) {
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
         }
-    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
+    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j.. | write <out>]: Z-A's Lua 5.4 chunks
         Bytes b;
         std::string p = argv[a + 2], what = argc - a > 3 ? argv[a + 3] : "";
         int fi = g.find(fnv1a64(p));
@@ -426,13 +426,18 @@ int main(int argc, char **argv) {
         Lua54Proto f;
         if (!lua54_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::vector<int> path;  // (an inner function: its indices from the chunk's, "735" or "735/0")
-        if (argc - a > 4) for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
+        if (argc - a > 4 && what != "write") for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
         const Lua54Proto *q = lua54_proto(f, path);
         if (!q) { std::fprintf(stderr, "no such function\n"); return 1; }
         if (what == "totals") {
             Lua54Totals t = lua54_totals(f);
             std::printf("main: %zu instructions, %zu constants, %zu functions, %zu upvalues\n", f.code.size(), f.k.size(), f.protos.size(), f.upvals.size());
             std::printf("all: %zu functions, %zu instructions, %zu constants (%zu strings), %zu upvalues\n", t.functions, t.instructions, t.constants, t.strings, t.upvalues);
+        } else if (what == "write" && argc - a > 4) {  // (write <out>: read and written back - the same bytes, for checking the writer)
+            Bytes o = lua54_write(f);
+            if (!write_file(argv[a + 4], o.data(), o.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 4]); return 1; }
+            std::printf("%zu bytes in, %zu written: %s\n", b.size(), o.size(), o == b ? "the same" : "DIFFERENT");
+            return o == b ? 0 : 1;
         } else if (what == "dis") {
             for (size_t k = 0; k < q->k.size(); k++) std::printf("   K%zu = %s\n", k, lua54_const_text(q->k[k]).c_str());
             std::fputs(lua54_disassemble(*q).c_str(), stdout);

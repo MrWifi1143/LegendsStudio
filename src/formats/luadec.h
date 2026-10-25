@@ -37,8 +37,10 @@ struct LuaProto {
 };
 
 // a constant as one instruction uses it: the function (inner-function indices from the chunk's), the instruction, which
-// of its operands ('x' LOADK's Bx, 'b' / 'c' an RK operand, 'a' LOADKX's EXTRAARG) and the constant's index
-struct LuaKRef { std::vector<int> path; int pc = 0; char field = 'x'; int k = 0; };
+// of its operands ('x' LOADK's Bx, 'b' / 'c' an RK operand, 'a' LOADKX's EXTRAARG; 5.4 also: 'i' LOADI / LOADF's
+// sBx, 's' EQI... 's sB, 'o' LOADTRUE / LOADFALSE - values in the instruction itself, k -1) and the constant's index;
+// key: a table key / field name rather than a value
+struct LuaKRef { std::vector<int> path; int pc = 0; char field = 'x'; int k = 0; bool key = false; };
 struct LuaStmt { std::string text; std::vector<LuaKRef> ks; int depth = 0; };  // (a decompiled statement and its constants)
 struct LuaMethod { std::string cls, name; std::vector<int> path; };  // (a class method: "Body" of Ev_main_000040)
 struct LuaListing {
