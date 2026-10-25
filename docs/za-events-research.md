@@ -46,8 +46,8 @@ All event logic is data; the exe holds the engine (trigger kinds, commands, cond
 - Reading them in the editor: `src/formats/luadec54` (5.4 reader + decompiler; `lua54 <file> locals` gives Lua that
   runs, checked by round trips of luac5.4 -s test programs) and `src/formats/za_lua` (names; `za_event_script`).
   CLI: `zalua <event> [all]`, `zalua list`, `zalua stats`, `zalua check [dir]`. Names: all 1,713 factory events by
-  their hash (`event_ik.<name>`); members 321 of 1,222 (61% of uses) - the strings of the four chunks, then names
-  made of parts of those found and a word list joined two or three at a time (`Camera_Move_Angle`,
+  their hash (`event_ik.<name>`); members 372 of 1,222 (64% of uses) - the strings of the four chunks, then names
+  made of parts of those found and a word list joined two or three at a time, every piece of every string two at a time (`Camera_Move_Angle`,
   `HideMessageWindow`, `FObj_LookAt_Pos`); framework classes (89, e.g. the command library `C0C062DE5AED06885`) and
   natives `c../f..` (8 hex digits; FNV-1a 32 and both halves of the 64-bit hash tried) still unnamed.
 

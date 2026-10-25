@@ -242,7 +242,20 @@ void ZaLua::build_names() {
             hit(id_of('C', fnv(main_pre, w)), "main." + w);
         }
     }
-    combine_names(ids);
+    std::set<std::string> wide;  // (every piece of every string, capitalized: "msg_select_bed_01" -> Msg, Select, Bed)
+    for (const std::string &w : base)
+        for (size_t i = 0; i < w.size();) {
+            if (!std::isalpha((unsigned char)w[i])) { i++; continue; }
+            size_t j = i;
+            while (j < w.size() && std::isalnum((unsigned char)w[j])) j++;
+            if (j - i >= 2 && j - i <= 14) {
+                std::string t = w.substr(i, j - i);
+                t[0] = (char)std::toupper((unsigned char)t[0]);
+                wide.insert(t);
+            }
+            i = j;
+        }
+    combine_names(ids, wide);
     for (const char *c : kClasses) hit(id_of('C', fnv(kBasis, c)), c), hit(id_of('C', fnv(main_pre, c)), std::string("main.") + c);
     for (const std::string &p : pkgs) {  // (<pkg>.<Class>, main.<pkg>.<Class>)
         uint64_t a = fnv(kBasis, p + "."), b = fnv(main_pre, p + ".");
@@ -250,7 +263,7 @@ void ZaLua::build_names() {
     }
 }
 
-void ZaLua::combine_names(const std::set<std::string> &ids) {
+void ZaLua::combine_names(const std::set<std::string> &ids, const std::set<std::string> &wide) {
     std::unordered_map<uint64_t, std::vector<std::string>> want;  // (hash -> the S / F ids still unnamed)
     for (const std::string &id : ids)
         if ((id[0] == 'S' || id[0] == 'F') && !names_.count(id)) want[std::stoull(id.substr(1), nullptr, 16)].push_back(id);
@@ -328,6 +341,39 @@ void ZaLua::combine_names(const std::set<std::string> &ids) {
             }
         if (!found) break;
     }
+    if (want.empty()) return;
+    // then two at a time from every piece of every string (Show + Bed...), and after the names' heads
+    std::vector<std::string> big(wide.begin(), wide.end()), seeds = big;
+    for (auto &[id, nm] : names_) {
+        if (id[0] != 'S' && id[0] != 'F') continue;
+        int n = 0;
+        for (size_t k = 1; k <= nm.size(); k++)
+            if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
+                if (++n >= 1) seeds.push_back(nm.substr(0, k));
+    }
+    std::vector<uint64_t> bloom(1 << 14, 0);
+    for (auto &[h, v] : want) bloom[(h >> 6) & 0x3FFF] |= 1ull << (h & 63);
+    std::vector<std::vector<std::pair<uint64_t, std::string>>> hits(seeds.size());
+    std::atomic<size_t> next{0};
+    auto work = [&]() {
+        for (size_t s; (s = next++) < seeds.size();) {
+            uint64_t ha = fnv(kBasis, seeds[s]), ha_ = fnv(ha, "_");
+            for (const std::string &b : big)
+                for (uint64_t h : {fnv(ha, b), fnv(ha_, b)})
+                    if ((bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1) && want.count(h)) hits[s].push_back({h, seeds[s] + (h == fnv(ha, b) ? "" : "_") + b});
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned k = 1; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+    work();
+    for (std::thread &t : pool) t.join();
+    for (auto &v : hits)
+        for (auto &[h, t] : v) {
+            auto it = want.find(h);
+            if (it == want.end()) continue;
+            for (const std::string &id : it->second) names_[id] = t;
+            want.erase(it);
+        }
 }
 
 const ZaLuaEvent *ZaLua::event(const std::string &name) const {

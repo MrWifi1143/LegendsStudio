@@ -438,7 +438,7 @@ int main(int argc, char **argv) {
             for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
             std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
         } else std::fputs(lua54_decompile_chunk(f, {}, what == "locals").c_str(), stdout);  // (locals: Lua that runs)
-    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats | check [dir] | chunk main|events: Z-A's event scripts, names recovered
+    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::string w = argv[a + 2];
@@ -481,6 +481,8 @@ int main(int argc, char **argv) {
             }
             std::printf("%zu events: %zu lines, %zu methods, %zu lines with a goto, %zu instructions not decompiled, %zu ids left unnamed\n",
                         z.events().size(), lines, fns, gotos, unknown, ids);
+        } else if (w == "names") {  // (every id named: id, name)
+            for (auto &[id, nm] : z.names()) std::printf("%s %s\n", id.c_str(), nm.c_str());
         } else if (w == "chunk" && argc - a > 3) {  // (chunk main | events: the whole chunk decompiled, names resolved)
             bool ev = std::string(argv[a + 3]) == "events";
             std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);

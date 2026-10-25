@@ -36,6 +36,7 @@ public:
     // an id's name: classes their short name ("Ev_m01_0015"), members theirs; "" unknown
     std::string name(const std::string &id) const;
     std::string full_name(const std::string &id) const;  // (classes: with the package, "event_ik.Ev_m01_0015")
+    const std::map<std::string, std::string> &names() const { return names_; }  // (id -> full name: all found)
     // the event's class (an event name, a class id or name) decompiled, names resolved: mainBody first, then its other
     // methods; all: also the constructor's (new, super)
     std::string script(const std::string &event, bool all = false) const;
@@ -46,7 +47,7 @@ public:
 
 private:
     void build_names();
-    void combine_names(const std::set<std::string> &ids);  // (S / F ids still unnamed: names made of parts of the others)
+    void combine_names(const std::set<std::string> &ids, const std::set<std::string> &wide);  // (S / F ids still unnamed: names made of parts)
     bool loaded_ = false;
     Lua54Proto ev_, main_;
     std::vector<Lua54Proto> more_;  // (the other chunks: main_dynamic, dll_util)
