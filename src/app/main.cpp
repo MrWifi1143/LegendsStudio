@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "../fb/doc.h"
 #include "../fb/inspect.h"
 #include "../fb/reflection.h"
 #include "../vfs/nso.h"
@@ -153,7 +154,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.26.0-alpha";
+static const char *kVersion = "0.27.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -942,7 +943,25 @@ void items_tab() {
     }
 }
 
-void value_rows(const fb::Value &v, int depth) {
+bool g_redecode = false;  // (the table rebuilt: its tree decoded again once drawn)
+
+// a field the file leaves at its default, set: the table rebuilt by fb::Doc (Arceus's game loads rebuilt tables:
+// checked with personal and a move). path: Doc's ("entries/25/type2")
+void set_absent(const std::string &path, const std::string &text) {
+    fb::Doc d;
+    std::string err;
+    if (!d.read(g.sel_schema, g.sel_edit.data(), g.sel_edit.size(), err)) { logf("Not set: %s", err.c_str()); return; }
+    if (d.unknown) { logf("Not set: the file has fields the schema doesn't name (a rebuild would lose them)"); return; }
+    if (!d.set_scalar(path, text)) { logf("Not set: \"%s\" for %s", text.c_str(), path.c_str()); return; }
+    Bytes before = g.sel_edit, after = d.write();
+    g.sel_edit = after, g.sel_dirty = true, g_redecode = true;
+    int s = g.selected;
+    undo_stack().push({"set " + path, UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true, g_redecode = true; },
+                       [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true, g_redecode = true; }});
+    logf("%s set to %s: the table is rebuilt (%zu -> %zu bytes)", path.c_str(), text.c_str(), before.size(), after.size());
+}
+
+void value_rows(const fb::Value &v, int depth, const std::string &path = "") {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
     bool open = false;
@@ -970,9 +989,19 @@ void value_rows(const fb::Value &v, int depth) {
         size_t en = v.text.find("  (");
         if (en != std::string::npos && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", v.text.c_str() + en + 2);
         if (!named.empty()) ImGui::SameLine(), ImGui::TextDisabled("%s", named.c_str());
+    } else if (v.pos < 0 && fb::scalar_size(v.scalar) && g.game && g.game->kind() == GameKind::Arceus && !path.empty()) {
+        // (left at its default: setting it rebuilds the file)
+        char buf[64] = "";
+        ImGui::SetNextItemWidth(-1);
+        std::string hint = v.text.substr(0, v.text.find("  (")) + " (default)";
+        if (ImGui::InputTextWithHint("##d", hint.c_str(), buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue) && buf[0]) set_absent(path, buf);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Left at its default by the file: a value rebuilds the table (the game loads rebuilt tables)");
     } else ImGui::TextUnformatted(v.text.c_str());
     if (open) {
-        for (const fb::Value &k : v.kids) value_rows(k, depth + 1);
+        for (const fb::Value &k : v.kids) {
+            std::string part = k.name.size() > 2 && k.name[0] == '[' ? k.name.substr(1, k.name.size() - 2) : k.name;
+            value_rows(k, depth + 1, depth == 0 && path.empty() ? part : path + "/" + part);
+        }
         ImGui::TreePop();
     }
     ImGui::PopID();
@@ -1038,9 +1067,11 @@ void inspector_panel() {
         if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
             if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
             ImGui::SameLine();
-            if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
+            if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; g_redecode = true; }
             ImGui::SameLine();
-            ImGui::TextDisabled(g.sel_dirty ? "changed (not saved)" : "values the file leaves at their defaults can't be changed yet");
+            bool arc = g.game->kind() == GameKind::Arceus;
+            ImGui::TextDisabled(g.sel_dirty ? "changed (not saved)" : arc ? "a value the file leaves at its default: typed in, the table is rebuilt"
+                                                                             : "values the file leaves at their defaults can't be changed yet");
             if (ImGui::BeginTable("tbl", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
                 ImGui::TableSetupScrollFreeze(0, 1);
                 ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthStretch, 0.4f);
@@ -1050,6 +1081,7 @@ void inspector_panel() {
                 value_rows(g.sel_value, 0);
                 ImGui::EndTable();
             }
+            if (g_redecode) g.sel_value = fb::decode(g.sel_schema, g.sel_edit.data(), g.sel_edit.size()), g_redecode = false;
             ImGui::EndTabItem();
         }
         if (f.path.size() > 4 && f.path.compare(f.path.size() - 4, 4, ".dat") == 0 && f.path.find("message/") != std::string::npos &&
@@ -1592,6 +1624,13 @@ int main(int argc, char **argv) {
         float at[3];
         if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at, g.lv.story_point());
         else play_game(nullptr);
+    }
+    if (const char *ts = std::getenv("LS_TEST_TABLESET"); ts && g.sel_has_schema) {  // (tests: "<doc path>=<value>" on the selected table)
+        std::string a = ts;
+        size_t eq = a.find('=');
+        if (eq != std::string::npos) set_absent(a.substr(0, eq), a.substr(eq + 1));
+        if (g_redecode) g.sel_value = fb::decode(g.sel_schema, g.sel_edit.data(), g.sel_edit.size()), g_redecode = false;
+        for (const fb::Value &k : g.sel_value.kids) if (k.name == a.substr(0, eq)) logf("table test: %s now %s", k.name.c_str(), k.text.c_str());
     }
     if (const char *tr = std::getenv("LS_TEST_ROUTE"); tr && g.lv.is_open()) {  // (tests: "x y z x y z...": an NPC at the first, a walk route through the rest)
         std::vector<float> v;

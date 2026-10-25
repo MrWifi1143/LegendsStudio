@@ -62,5 +62,5 @@ The Inspector's Items tab edits these.
 
 ## What can be edited safely
 Scalars present in a file: in place (the rest of the file stays the game's). A field the file leaves out (at its
-default, e.g. type1 0) needs a rebuild - untested in the game. Never add or remove personal / evolution / learnset rows
+default, e.g. type1 0) needs a rebuild: the game loads rebuilt tables (checked: personal and a move rebuilt, the game in the field). Never add or remove personal / evolution / learnset rows
 (found by position). Hashes are FNV-1a 64 (basis 0xcbf29ce484222645).

@@ -1641,6 +1641,13 @@ int main(int argc, char **argv) {
         StoryState sa, sb;
         sa.phase = std::atoi(argv[a + 3]), sb.phase = std::atoi(argv[a + 4]);
         sa.day = sb.day = !(argc - a > 5 && std::string(argv[a + 5]) == "night");
+        if (const char *nm = std::getenv("LS_NAMED")) {  // (the objects whose names have that in them, any layer)
+            size_t n = 0;
+            for (const LevelObject &o : lv.objects)
+                if (o.name.find(nm) != std::string::npos && n++ < 60) std::printf("%-48s %-10s %8.1f %6.1f %8.1f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], lv.layers[o.layer].path.c_str());
+            std::printf("%zu objects named *%s*\n", n, nm);
+            return 0;
+        }
         if (const char *near = std::getenv("LS_NEAR")) {  // ("x z r": the NPCs shown at b within r of x z, with their ids)
             float nx = 0, nz = 0, nr = 30;
             std::sscanf(near, "%f %f %f", &nx, &nz, &nr);
@@ -1896,6 +1903,20 @@ int main(int argc, char **argv) {
             }
         };
         P::out(v, 0);
+    } else if (cmd == "docset" && argc - a > 4) {  // --mod <dir> docset <table> <path/in/it> <value>: by fb::Doc (made when absent: a rebuild)
+        std::string path = argv[a + 2];
+        g.names().add(path), g.refresh_names();
+        int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
+        const fb::Schema *own = si < 0 ? arceus_schema(path) : nullptr;
+        fb::Schema sc;
+        Bytes d, sb;
+        if (own) sc = *own;
+        if (fi < 0 || (!own && si < 0) || !g.read(g.files()[fi], d, err) || (!own && (!g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)))) { std::fprintf(stderr, "no table: %s\n", err.c_str()); return 1; }
+        fb::Doc doc;
+        if (!doc.read(sc, d.data(), d.size(), err) || !doc.set_scalar(argv[a + 3], argv[a + 4])) { std::fprintf(stderr, "not set: %s\n", err.c_str()); return 1; }
+        Bytes out = doc.write();
+        if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("%s = %s (%s: %zu -> %zu bytes)\n", argv[a + 3], argv[a + 4], doc.reshaped ? "rebuilt" : "in place", d.size(), out.size());
     } else if (cmd == "set" && argc - a > 4) {
         std::string path = argv[a + 2], field = argv[a + 3], value = argv[a + 4];
         g.names().add(path);
