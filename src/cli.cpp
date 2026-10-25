@@ -1641,6 +1641,18 @@ int main(int argc, char **argv) {
         StoryState sa, sb;
         sa.phase = std::atoi(argv[a + 3]), sb.phase = std::atoi(argv[a + 4]);
         sa.day = sb.day = !(argc - a > 5 && std::string(argv[a + 5]) == "night");
+        if (const char *near = std::getenv("LS_NEAR")) {  // ("x z r": the NPCs shown at b within r of x z, with their ids)
+            float nx = 0, nz = 0, nr = 30;
+            std::sscanf(near, "%f %f %f", &nx, &nz, &nr);
+            for (const LevelObject &o : lv.objects) {
+                const SpawnWhen *w = nd.when_of(o.name);
+                NpcInfo *ni = nd.by_object(o.name);
+                float dx = o.world[12] - nx, dz = o.world[14] - nz;
+                if (w && ni && spawn_visible(*w, sb) && dx * dx + dz * dz < nr * nr)
+                    std::printf("%-40s id %-28s %8.1f %6.1f %8.1f\n", o.name.c_str(), ni->id.c_str(), o.world[12], o.world[13], o.world[14]);
+            }
+            return 0;
+        }
         int only_b = 0, only_a = 0, both = 0;
         for (const LevelObject &o : lv.objects) {
             const SpawnWhen *w = nd.when_of(o.name);

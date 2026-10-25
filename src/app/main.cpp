@@ -866,6 +866,22 @@ void tree(const fb::Node &n) {
 }
 
 // the schema view: a property grid; scalars the file holds are editable (Enter applies), the rest is shown
+// (Arceus tables: what an id field names - a species, a move, an item, an ability, a type - from the game's message files)
+std::string id_name(const std::string &field, const std::string &value) {
+    if (!g.game || g.game->kind() != GameKind::Arceus || value.empty() || !std::isdigit((unsigned char)value[0])) return "";
+    const char *file = nullptr;
+    auto is = [&](std::initializer_list<const char *> l) { for (const char *x : l) if (field == x) return true; return false; };
+    if (is({"species", "hatch_species"})) file = "monsname";
+    else if (is({"move", "move_id", "move1", "move2", "move3", "move4"})) file = "wazaname";
+    else if (is({"item", "item_common", "item_rare", "held_item"})) file = "itemname";
+    else if (is({"ability1", "ability2", "ability_hidden"})) file = "tokusei";
+    else if (is({"type", "type1", "type2"})) file = "typename";
+    if (!file) return "";
+    MsgFile *m = messages().get(*g.game, std::string("bin/message/English/common/") + file + ".dat");
+    size_t i = (size_t)std::atol(value.c_str());
+    return m && i < m->lines.size() ? m->lines[i].text : "";
+}
+
 void value_rows(const fb::Value &v, int depth) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -879,7 +895,8 @@ void value_rows(const fb::Value &v, int depth) {
     if (v.pos >= 0 && fb::scalar_size(v.scalar)) {
         char buf[64];
         std::snprintf(buf, sizeof buf, "%s", fb::scalar_text(v.scalar, g.sel_edit.data() + v.pos).c_str());
-        ImGui::SetNextItemWidth(-1);
+        std::string named = id_name(v.name, buf);
+        ImGui::SetNextItemWidth(named.empty() ? -1 : 110);
         if (ImGui::InputText("##v", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue)) {
             Bytes before = g.sel_edit;
             if (fb::scalar_parse(v.scalar, buf, g.sel_edit.data() + v.pos)) {
@@ -892,6 +909,7 @@ void value_rows(const fb::Value &v, int depth) {
         }
         size_t en = v.text.find("  (");
         if (en != std::string::npos && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", v.text.c_str() + en + 2);
+        if (!named.empty()) ImGui::SameLine(), ImGui::TextDisabled("%s", named.c_str());
     } else ImGui::TextUnformatted(v.text.c_str());
     if (open) {
         for (const fb::Value &k : v.kids) value_rows(k, depth + 1);
@@ -1311,8 +1329,9 @@ void home_window() {
             card("NPCs & dialogue", "Open a level: its NPCs are listed in the NPCs panel. Move them, change their look, and edit "
                                     "what they say and when - rules of conditions and lines, in every language.");
             ImGui::TableNextRow();
-            card("Data", "Z-A's tables (.bin with a schema) open as a property grid in the Inspector: encounters, items, "
-                         "Pokemon, the player's movement...");
+            card("Data", "Tables open as a property grid in the Inspector: Z-A's by the schemas it ships (encounters, items, "
+                         "Pokemon...), Arceus's by the editor's own (species, moves, evolutions, learnsets, shops, trainers), "
+                         "ids shown with their names.");
             card("Playing a mod", "Pick the mod on the recomp's start screen. The game files are never changed: everything "
                                   "goes into mods/<name>/romfs.");
             ImGui::EndTable();
