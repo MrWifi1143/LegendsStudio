@@ -236,6 +236,7 @@ void ZaLua::build_names() {
         hit(id_of('S', h), w), hit(id_of('F', h), w);
         hit(native_of('c', fnv32(w)), w), hit(native_of('f', fnv32(w)), w);
         hit(native_of('c', (uint32_t)h), w), hit(native_of('f', (uint32_t)h), w);
+        hit(native_of('c', (uint32_t)(h >> 32)), w), hit(native_of('f', (uint32_t)(h >> 32)), w);
         if (std::isupper((unsigned char)w[0])) {
             hit(id_of('C', h), w);
             hit(id_of('C', fnv(ev_pre, w)), "event_ik." + w);
