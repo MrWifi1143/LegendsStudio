@@ -49,4 +49,15 @@ std::string lua54_disassemble(const Lua54Proto &f);  // (one function's instruct
 std::string lua54_const_text(const LuaConst &c);     // as a Lua literal (floats as luac prints them)
 std::string lua54_rename(const std::string &text, const Lua54Rename &rename);  // (the identifiers replaced)
 
+// one instruction's fields (sbx, sj, sb, sc: signed, their offsets taken off); op: lua54_op_name's index
+struct Lua54Ins { int op, a, k, b, c, bx, sbx, sj, sb, sc; };
+Lua54Ins lua54_decode(uint32_t i);
+const char *lua54_op_name(int op);  // ("LOADK"; nullptr past the last)
+int lua54_op(const char *name);     // (the reverse: -1 unknown)
+
+// Haxe's classes, as its Lua output builds them in the chunk's main function: a global table per class, its statics
+// stored into it and its methods into its prototype ("<C>.new = function", "<C>.prototype.<F> = function")
+struct Lua54Member { std::string cls, key; bool method = false; int fn = -1; int pc = 0; };  // (fn: main's inner function)
+std::vector<Lua54Member> lua54_haxe_members(const Lua54Proto &main);
+
 }  // namespace ls

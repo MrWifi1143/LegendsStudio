@@ -43,6 +43,7 @@
 #include "formats/evrun.h"
 #include "formats/luadec.h"
 #include "formats/luadec54.h"
+#include "formats/za_lua.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -437,6 +438,27 @@ int main(int argc, char **argv) {
             for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
             std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
         } else std::fputs(lua54_decompile_chunk(f).c_str(), stdout);
+    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats: Z-A's event scripts with their names recovered
+        ZaLua &z = za_lua();
+        if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string w = argv[a + 2];
+        auto pct = [](size_t n, size_t of) { return of ? 100.0 * (double)n / (double)of : 0.0; };
+        if (w == "stats") {
+            ZaLuaStats s = z.stats();
+            std::printf("events: %zu in the factory, %zu with their class in event_ik\n", s.events, s.events_found);
+            std::printf("classes: %zu of %zu named (%.1f%%; %zu by their hash, the rest by the factory); uses %zu of %zu (%.1f%%)\n", s.classes_named,
+                        s.classes, pct(s.classes_named, s.classes), s.classes_hashed, s.class_refs_named, s.class_refs, pct(s.class_refs_named, s.class_refs));
+            std::printf("members: %zu of %zu named (%.1f%%); uses %zu of %zu (%.1f%%)\n", s.members_named, s.members, pct(s.members_named, s.members),
+                        s.member_refs_named, s.member_refs, pct(s.member_refs_named, s.member_refs));
+            std::printf("natives: %zu of %zu named (%.1f%%); uses %zu of %zu (%.1f%%)\n", s.natives_named, s.natives, pct(s.natives_named, s.natives),
+                        s.native_refs_named, s.native_refs, pct(s.native_refs_named, s.native_refs));
+        } else if (w == "list") {
+            for (const ZaLuaEvent &e : z.events()) {
+                std::string full = z.full_name(e.cls);
+                std::printf("%-32s %s  %-10s %zu functions\n", e.name.c_str(), e.cls.c_str(), full.empty() || full[0] == '?' ? "(factory)" : "(hash)", z.members_of(e.cls).size());
+            }
+            std::printf("%zu events\n", z.events().size());
+        } else std::fputs(z.script(w, argc - a > 3 && std::string(argv[a + 3]) == "all").c_str(), stdout);
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

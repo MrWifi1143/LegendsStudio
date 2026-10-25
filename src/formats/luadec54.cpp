@@ -115,9 +115,7 @@ const char *const kOpName[] = {"MOVE", "LOADI", "LOADF", "LOADK", "LOADKX", "LOA
     "EQI", "LTI", "LEI", "GTI", "GEI", "TEST", "TESTSET", "CALL", "TAILCALL", "RETURN", "RETURN0", "RETURN1", "FORLOOP",
     "FORPREP", "TFORPREP", "TFORCALL", "TFORLOOP", "SETLIST", "CLOSURE", "VARARG", "VARARGPREP", "EXTRAARG"};
 
-struct Ins {
-    int op, a, k, b, c, bx, sbx, sj, sb, sc;
-};
+using Ins = Lua54Ins;
 Ins decode(uint32_t i) {
     Ins d;
     d.op = (int)(i & 0x7F), d.a = (int)((i >> 7) & 0xFF), d.k = (int)((i >> 15) & 1);
@@ -935,6 +933,56 @@ std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> 
 std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename) {
     std::vector<std::string> ups = main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames;
     return lua54_decompile(main, ups, 0, {}, rename);
+}
+
+Lua54Ins lua54_decode(uint32_t i) { return decode(i); }
+const char *lua54_op_name(int op) { return op >= 0 && op < NOPS ? kOpName[op] : nullptr; }
+int lua54_op(const char *name) {
+    for (int k = 0; k < NOPS; k++) if (!std::strcmp(kOpName[k], name)) return k;
+    return -1;
+}
+
+std::vector<Lua54Member> lua54_haxe_members(const Lua54Proto &main) {
+    // each register's value, followed in order (the class building is straight-line code): the globals table, a
+    // string constant, a class (a global C...), its prototype, an inner function
+    struct Val { enum Kind { None, Env, Str, Cls, Proto, Fn } kind = None; std::string s; int fn = -1; };
+    std::vector<Val> r((size_t)main.max_stack + 2);
+    std::vector<Lua54Member> out;
+    auto str = [&](int k) -> const std::string * { return k >= 0 && k < (int)main.k.size() && main.k[k].kind == LuaConst::Str ? &main.k[k].s : nullptr; };
+    auto at = [&](int x) -> Val & { if (x >= (int)r.size()) r.resize((size_t)x + 1); return r[(size_t)x]; };
+    auto global = [&](const std::string *s) { Val v; if (s && s->size() > 1 && (*s)[0] == 'C') v.kind = Val::Cls, v.s = *s; return v; };
+    auto field = [&](const Val &t, const std::string *s) {  // (t.s)
+        if (t.kind == Val::Env) return global(s);
+        Val v;
+        if (t.kind == Val::Cls && s && *s == "prototype") v.kind = Val::Proto, v.s = t.s;
+        return v;
+    };
+    auto store = [&](const Val &t, const std::string *key, const Val &v, int pc) {
+        if ((t.kind == Val::Cls || t.kind == Val::Proto) && key && v.kind == Val::Fn) out.push_back(Lua54Member{t.s, *key, t.kind == Val::Proto, v.fn, pc});
+    };
+    Fn all(main, {}, 0);  // (for which registers each instruction writes)
+    for (size_t pc = 0; pc < main.code.size(); pc++) {
+        Ins i = decode(main.code[pc]);
+        Val rk = i.k ? Val{} : at(i.c);
+        switch (i.op) {
+        case LOADK: at(i.a) = Val{Val::Str, str(i.bx) ? *str(i.bx) : ""}; break;
+        case GETUPVAL: at(i.a) = Val{i.b == 0 ? Val::Env : Val::None}; break;  // (the chunk's _ENV)
+        case GETTABUP: at(i.a) = global(str(i.c)); break;
+        case GETFIELD: at(i.a) = field(at(i.b), str(i.c)); break;
+        case GETTABLE: { Val k = at(i.c); at(i.a) = field(at(i.b), k.kind == Val::Str ? &k.s : nullptr); break; }
+        case CLOSURE: at(i.a) = Val{Val::Fn, "", i.bx}; break;
+        case SETTABUP: break;
+        case SETFIELD: store(at(i.a), str(i.b), rk, (int)pc); break;
+        case SETTABLE: { Val k = at(i.b); store(at(i.a), k.kind == Val::Str ? &k.s : nullptr, rk, (int)pc); break; }
+        case MOVE: at(i.a) = at(i.b); break;
+        default: {  // (anything else written: unknown)
+            std::vector<int> rd, wr;
+            all.regs_of((int)pc, rd, wr);
+            for (int w : wr) at(w) = Val{};
+        }
+        }
+    }
+    return out;
 }
 
 std::string lua54_disassemble(const Lua54Proto &f) {

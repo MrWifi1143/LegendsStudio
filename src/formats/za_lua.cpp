@@ -1,0 +1,278 @@
+#include "za_lua.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <set>
+#include <unordered_map>
+
+namespace ls {
+
+namespace {
+
+const char *const kEventsPath = "script/lua/bin/release/event_ik/event_ik.blua";
+const char *const kMainPath = "script/lua/bin/release/main/main.blua";
+const char *const kMainBody = "FD8D5F3745B4B5174";  // (F + hash("mainBody"): every event's entry)
+
+// names no string of the chunks holds: Haxe's own, and ones worked out elsewhere (the research notes' list)
+const char *const kMembers[] = {
+    "mainBody", "OnEnd", "OnStart", "OnUpdate", "OnFinish", "new", "_new", "super", "toString", "iterator", "hasNext",
+    "next", "length", "push", "pop", "shift", "unshift", "get", "set", "exists", "remove", "keys", "concat", "join",
+    "indexOf", "copy", "splice", "slice", "map", "filter", "instance", "GetInstance", "Main", "main", "Start", "Stop",
+    "Wait", "Run", "Exec", "Execute", "Finalize", "Terminate", "Reset", "Clear", "Enter", "Exit", "Begin", "Load",
+    "Unload", "Open", "Close", "Show", "Hide", "Enable", "Disable", "Cancel", "Skip", "Talk", "Message", "Select",
+    "Yield", "yield", "Sleep", "Spawn", "Despawn", "Create", "Destroy", "Init", "Initialize", "Setup", "IsSetup",
+    "Update", "PreUpdate", "PostUpdate", "Suspend", "Resume", "Pause", "Play", "End", "IsFinished", "Move", "Detach",
+    "Info", "Warning", "Error", "Report", "Random", "Sign", "Lerp", "CatmullRom", "fmod", "DegreeToRadian",
+    "RadianToDegree", "Scene", "GetPos", "SetScale", "AddItem", "BattleStart", "Fade", "FadeIn", "FadeOut", "FadeWait",
+    "ExecuteScript", "CFunc_CallEvent", "CreatePartner", "CreateRotomPhoneLooseWait", "ShowMessageWindow",
+    "ShowContextMenu", "PlayAnimation", "PostEventGlobal", "LoadLightScene", "FixLight", "FixGameTime", "ResetParam",
+    "EnableInvisible", "DisableCulling", "EnableEyeAdaptation", "OverwriteAreaLight", "IsActivePlayingId",
+    "IsSkillSet", "GetLocalRotation", "SetLocalRotation", "GetWorldRotation", "AnshaLookAtMenu", "LookAt_ObjOfs",
+    "Camera_Shake", "AddChrLimitPriorityTag", "AddTag_NoRegisterPerception_ForEvent",
+};
+const char *const kClasses[] = {
+    "Std", "Math", "StringTools", "Reflect", "Type", "EReg", "Array", "String", "StringBuf", "Lambda", "Date", "Xml",
+    "haxe.Log", "haxe.ds.StringMap", "haxe.ds.IntMap", "haxe.ds.ObjectMap", "haxe.ds.List", "haxe.Exception",
+    "haxe.ValueException", "haxe.iterators.ArrayIterator", "haxe.iterators.ArrayKeyValueIterator", "lua.Boot",
+    "lua.UserData", "lua.Thread", "lua.Coroutine", "lua.PairTools", "Main",
+};
+
+bool hex_upper(const std::string &s, size_t from) {
+    for (size_t k = from; k < s.size(); k++)
+        if (!((s[k] >= '0' && s[k] <= '9') || (s[k] >= 'A' && s[k] <= 'F'))) return false;
+    return true;
+}
+bool is_id(const std::string &s) { return s.size() == 17 && (s[0] == 'C' || s[0] == 'S' || s[0] == 'F') && hex_upper(s, 1); }
+bool is_native(const std::string &s) { return s.size() == 9 && (s[0] == 'c' || s[0] == 'f') && hex_upper(s, 1); }
+
+uint64_t fnv(uint64_t h, const std::string &s) {
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001B3ull;
+    return h;
+}
+const uint64_t kBasis = 0xCBF29CE484222645ull;
+uint32_t fnv32(const std::string &s) {
+    uint32_t h = 0x811C9DC5u;
+    for (unsigned char c : s) h = (h ^ c) * 0x01000193u;
+    return h;
+}
+std::string id_of(char k, uint64_t h) {
+    char b[24];
+    std::snprintf(b, sizeof b, "%c%016llX", k, (unsigned long long)h);
+    return b;
+}
+std::string native_of(char k, uint32_t h) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%c%08X", k, h);
+    return b;
+}
+std::string short_name(const std::string &full) {
+    size_t d = full.rfind('.');
+    return d == std::string::npos ? full : full.substr(d + 1);
+}
+
+void each_fn(const Lua54Proto &f, const std::function<void(const Lua54Proto &)> &fn) {
+    fn(f);
+    for (const Lua54Proto &p : f.protos) each_fn(p, fn);
+}
+
+bool read_path(Game &g, const std::string &p, Bytes &out, std::string &err) {
+    int fi = g.find(fnv1a64(p));
+    if (fi < 0) { err = "no " + p + " (not Z-A?)"; return false; }
+    return g.read(g.files()[fi], out, err);
+}
+
+}  // namespace
+
+bool ZaLua::load(Game &g, std::string &err) {
+    if (loaded_) return true;
+    Bytes eb, mb;
+    if (!read_path(g, kEventsPath, eb, err) || !read_path(g, kMainPath, mb, err)) return false;
+    ZaLua z;
+    if (!lua54_read(eb, z.ev_, err) || !lua54_read(mb, z.main_, err)) { err = "event scripts: " + err; return false; }
+    *this = std::move(z);
+    // the factory: a string compared (EQ with the LOADK before it, or EQK), then within a few instructions a class
+    // id and its "new"
+    each_fn(main_, [&](const Lua54Proto &f) {
+        auto str = [&](int k) -> const std::string * { return k >= 0 && k < (int)f.k.size() && f.k[k].kind == LuaConst::Str ? &f.k[k].s : nullptr; };
+        static const int EQ = lua54_op("EQ"), EQK = lua54_op("EQK"), LOADK = lua54_op("LOADK"), GETTABUP = lua54_op("GETTABUP"),
+                         GETFIELD = lua54_op("GETFIELD");
+        for (size_t pc = 1; pc < f.code.size(); pc++) {
+            Lua54Ins i = lua54_decode(f.code[pc]);
+            const std::string *nm = nullptr;
+            if (i.op == EQK) nm = str(i.b);
+            else if (i.op == EQ) {
+                Lua54Ins p = lua54_decode(f.code[pc - 1]);
+                if (p.op == LOADK && (p.a == i.a || p.a == i.b)) nm = str(p.bx);
+            }
+            if (!nm || nm->empty() || is_id(*nm)) continue;
+            std::string cls;
+            for (size_t q = pc + 2; q < std::min(pc + 8, f.code.size()) && cls.empty(); q++) {
+                Lua54Ins j = lua54_decode(f.code[q]);
+                const std::string *s = j.op == LOADK ? str(j.bx) : j.op == GETTABUP || j.op == GETFIELD ? str(j.c) : nullptr;
+                if (!s || s->size() != 17 || (*s)[0] != 'C' || !is_id(*s)) continue;
+                for (size_t r = q + 1; r < std::min(q + 4, f.code.size()); r++) {
+                    Lua54Ins n = lua54_decode(f.code[r]);
+                    if (n.op == GETFIELD && str(n.c) && *str(n.c) == "new") { cls = *s; break; }
+                }
+            }
+            if (!cls.empty() && !event_at_.count(*nm)) event_at_[*nm] = events_.size(), events_.push_back(ZaLuaEvent{*nm, cls});
+        }
+    });
+    ev_members_ = lua54_haxe_members(ev_);
+    main_members_ = lua54_haxe_members(main_);
+    for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);
+    build_names();
+    loaded_ = true;
+    return true;
+}
+
+void ZaLua::build_names() {
+    // the ids in use (and by how many functions)
+    std::set<std::string> ids, natives;
+    auto scan = [&](const Lua54Proto &f) {
+        for (const LuaConst &c : f.k) {
+            if (c.kind != LuaConst::Str) continue;
+            if (is_id(c.s)) ids.insert(c.s), refs_[c.s]++;
+            else if (is_native(c.s)) natives.insert(c.s), refs_[c.s]++;
+        }
+    };
+    each_fn(ev_, scan), each_fn(main_, scan);
+    // candidates: every string and the identifiers in it; packages: main.blua's lower-case ones
+    std::set<std::string> words, pkgs, class_words;
+    auto add = [&](const std::string &s, bool from_main) {
+        if (s.empty() || s.size() > 96 || is_id(s) || is_native(s)) return;
+        words.insert(s);
+        for (size_t i = 0; i < s.size();) {
+            if (!(std::isalpha((unsigned char)s[i]) || s[i] == '_')) { i++; continue; }
+            size_t j = i;
+            while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) j++;
+            std::string t = s.substr(i, j - i);
+            words.insert(t);
+            if (from_main) {
+                bool lower = std::all_of(t.begin(), t.end(), [](char c) { return std::islower((unsigned char)c) || std::isdigit((unsigned char)c) || c == '_'; });
+                if (lower && t.size() >= 2 && t.size() <= 20) pkgs.insert(t);
+                if (std::isupper((unsigned char)t[0])) class_words.insert(t);
+            }
+            i = j;
+        }
+    };
+    each_fn(ev_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, false); });
+    each_fn(main_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, true); });
+    for (const char *w : kMembers) words.insert(w);
+    pkgs.insert("event_ik"), pkgs.insert("main"), pkgs.insert("event");
+    auto hit = [&](const std::string &id, const std::string &name) {
+        if ((ids.count(id) || natives.count(id)) && !names_.count(id)) names_[id] = name;
+    };
+    // the factory's events first: their classes, "event_ik.<name>" when the hash agrees
+    for (const ZaLuaEvent &e : events_) {
+        std::string full = "event_ik." + e.name;
+        if (id_of('C', fnv(kBasis, full)) == e.cls) names_[e.cls] = full;
+        else if (!names_.count(e.cls)) names_[e.cls] = "?." + e.name;  // (named by the factory only: its package unknown)
+    }
+    const uint64_t ev_pre = fnv(kBasis, "event_ik."), main_pre = fnv(kBasis, "main.");
+    for (const std::string &w : words) {
+        uint64_t h = fnv(kBasis, w);
+        hit(id_of('S', h), w), hit(id_of('F', h), w);
+        hit(native_of('c', fnv32(w)), w), hit(native_of('f', fnv32(w)), w);
+        hit(native_of('c', (uint32_t)h), w), hit(native_of('f', (uint32_t)h), w);
+        if (std::isupper((unsigned char)w[0])) {
+            hit(id_of('C', h), w);
+            hit(id_of('C', fnv(ev_pre, w)), "event_ik." + w);
+            hit(id_of('C', fnv(main_pre, w)), "main." + w);
+        }
+    }
+    for (const char *c : kClasses) hit(id_of('C', fnv(kBasis, c)), c), hit(id_of('C', fnv(main_pre, c)), std::string("main.") + c);
+    for (const std::string &p : pkgs) {  // (<pkg>.<Class>, main.<pkg>.<Class>)
+        uint64_t a = fnv(kBasis, p + "."), b = fnv(main_pre, p + ".");
+        for (const std::string &w : class_words) hit(id_of('C', fnv(a, w)), p + "." + w), hit(id_of('C', fnv(b, w)), "main." + p + "." + w);
+    }
+}
+
+const ZaLuaEvent *ZaLua::event(const std::string &name) const {
+    auto it = event_at_.find(name);
+    return it == event_at_.end() ? nullptr : &events_[it->second];
+}
+
+std::string ZaLua::full_name(const std::string &id) const {
+    auto it = names_.find(id);
+    return it == names_.end() ? "" : it->second;
+}
+
+std::string ZaLua::name(const std::string &id) const {
+    std::string f = full_name(id);
+    return f.empty() || id[0] != 'C' ? f : short_name(f);
+}
+
+std::vector<Lua54Member> ZaLua::members_of(const std::string &cls) const {
+    std::vector<Lua54Member> v;
+    auto it = by_class_.find(cls);
+    if (it != by_class_.end()) for (size_t k : it->second) v.push_back(ev_members_[k]);
+    return v;
+}
+
+std::string ZaLua::script(const std::string &event, bool all) const {
+    std::string cls;
+    if (const ZaLuaEvent *e = this->event(event)) cls = e->cls;
+    else if (is_id(event) && event[0] == 'C') cls = event;
+    else for (auto &[id, nm] : names_) if (id[0] == 'C' && (nm == event || short_name(nm) == event)) { cls = id; break; }
+    if (cls.empty()) return "-- no event " + event + "\n";
+    std::vector<Lua54Member> ms = members_of(cls);
+    if (ms.empty()) return "-- " + event + ": class " + cls + " has no functions in event_ik\n";
+    // mainBody, the other methods, the statics; the constructor's (new, super) only with all
+    auto rank = [&](const Lua54Member &m) {
+        if (m.key == kMainBody) return 0;
+        if (m.method) return 1;
+        return m.key == "new" || m.key == "super" ? 3 : 2;
+    };
+    std::stable_sort(ms.begin(), ms.end(), [&](const Lua54Member &a, const Lua54Member &b) { return rank(a) < rank(b); });
+    Lua54Rename rename = [this](const std::string &id) { return name(id); };
+    std::string cn = name(cls).empty() ? cls : name(cls), full = full_name(cls);
+    std::string o = "-- " + cn + ": class " + cls + (full.empty() || full[0] == '?' ? "" : " (" + full + ")") + "\n";
+    for (const Lua54Member &m : ms) {
+        if (rank(m) == 3 && !all) continue;
+        if (m.fn < 0 || m.fn >= (int)ev_.protos.size()) continue;
+        const Lua54Proto &p = ev_.protos[(size_t)m.fn];
+        std::vector<std::string> ups, params;
+        for (const auto &u : p.upvals) ups.push_back(u.instack ? "r" + std::to_string(u.idx) : u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx));
+        std::string ps;
+        for (int a = 0; a < p.params; a++) {
+            params.push_back(m.method && a == 0 ? "self" : "a" + std::to_string(a));
+            if (!(m.method && a == 0)) ps += (ps.empty() ? "" : ", ") + params.back();
+        }
+        if (p.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
+        std::string mn = is_id(m.key) && !name(m.key).empty() ? name(m.key) : m.key;
+        o += "\nfunction " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")\n";
+        o += lua54_decompile(p, ups, 1, params, rename);
+        o += "end\n";
+    }
+    return o;
+}
+
+ZaLuaStats ZaLua::stats() const {
+    ZaLuaStats s;
+    for (auto &[id, n] : refs_) {
+        bool named = names_.count(id) > 0;
+        if (id[0] == 'C') {
+            s.classes++, s.classes_named += named, s.class_refs += n, s.class_refs_named += named ? n : 0;
+            s.classes_hashed += named && names_.at(id)[0] != '?';
+        } else if (id[0] == 'S' || id[0] == 'F') s.members++, s.members_named += named, s.member_refs += n, s.member_refs_named += named ? n : 0;
+        else s.natives++, s.natives_named += named, s.native_refs += n, s.native_refs_named += named ? n : 0;
+    }
+    s.events = events_.size();
+    for (const ZaLuaEvent &e : events_) s.events_found += by_class_.count(e.cls) > 0;
+    return s;
+}
+
+ZaLua &za_lua() {
+    static ZaLua z;
+    return z;
+}
+
+std::string za_event_script(Game &g, const std::string &event) {
+    std::string err;
+    if (!za_lua().load(g, err)) return "-- " + err + "\n";
+    return za_lua().script(event);
+}
+
+}  // namespace ls
