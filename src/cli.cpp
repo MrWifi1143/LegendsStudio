@@ -39,6 +39,7 @@
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
 #include "formats/events.h"
+#include "formats/za_events.h"
 #include "formats/evrun.h"
 #include "formats/luadec.h"
 #include "formats/scene.h"
@@ -1534,6 +1535,38 @@ int main(int argc, char **argv) {
             if (std::getenv("LS_FLAGS")) std::printf("%3zu %04x %4u %-44s %.50s\n", i, m.lines[i].flags, m.lines[i].length, m.lines[i].label.c_str(), m.lines[i].text.c_str());
             else if (std::getenv("LS_HASH")) std::printf("%3zu %016llx %-44s %s\n", i, (unsigned long long)m.lines[i].hash, m.lines[i].label.c_str(), m.lines[i].text.c_str());
             else std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+    } else if (cmd == "zaevents" && argc - a > 2) {
+        // (Z-A) zaevents triggers [filter] | phases | quests [filter] | event <name> | at <target>: the story's data, described
+        g.names().load_list(names_default());
+        g.refresh_names();
+        ZaEvents &ze = za_events();
+        if (!ze.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string what = argv[a + 2], f = argc - a > 3 ? argv[a + 3] : "";
+        if (what == "triggers") {
+            size_t n = 0;
+            for (const ZaTrigger &t : ze.triggers()) {
+                std::string d = ze.describe(t);
+                if (!f.empty() && d.find(f) == std::string::npos && t.file.find(f) == std::string::npos) continue;
+                if (n++ < 200) std::printf("[%s #%u] %s\n", t.file.c_str(), t.entry, d.c_str());
+            }
+            std::printf("%zu of %zu triggers, %zu events run, %zu phases, %zu quests\n", n, ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
+        } else if (what == "phases") {
+            for (const ZaPhase &p : ze.phases()) {
+                std::string cs;
+                for (const ZaCmd &c : p.cmds) cs += (cs.empty() ? "" : "; ") + ze.describe(c);
+                std::printf("%s%6u  moves on when %s: %s\n", p.dlc ? "DLC " : "    ", p.number, ze.describe(p.groups).c_str(), cs.c_str());
+            }
+        } else if (what == "quests") {
+            for (const ZaQuest &q : ze.quests()) {
+                if (!f.empty() && q.id.find(f) == std::string::npos) continue;
+                std::printf("%-12s #%-4u %-28s %s  opens when %s\n", q.id.c_str(), q.number, q.work.c_str(), q.title.c_str(), ze.describe(q.opens).c_str());
+                if (f.empty()) continue;
+                for (const ZaQuestStage &s : q.stages) std::printf("   %3u  %s / %s  done when %s\n", s.progress, s.outline.c_str(), s.purpose.c_str(), ze.describe(s.done).c_str());
+                for (const ZaCmd &r : q.rewards) std::printf("   reward %s\n", ze.describe(r).c_str());
+            }
+        } else if ((what == "event" || what == "at") && !f.empty()) {
+            for (const ZaTrigger *t : what == "event" ? ze.triggers_running(f) : ze.triggers_at(f)) std::printf("[%s #%u] %s\n", t->file.c_str(), t->entry, ze.describe(*t).c_str());
+        }
     } else if (cmd == "storydiff" && argc - a > 4) {  // storydiff <scene.trscn> <phase a> <phase b> [night]: (Z-A) the NPCs shown at b, not at a
         g.names().load_list(names_default());
         g.refresh_names();

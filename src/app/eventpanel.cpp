@@ -1,4 +1,5 @@
 #include "eventpanel.h"
+#include "zaeventpanel.h"
 
 #include <algorithm>
 #include <cctype>
@@ -692,9 +693,8 @@ void events_show_phases(int i) { g_ev.group = 4, g_ev.phase_sel = i; }
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     ImGui::Begin("Events", nullptr, ImGuiWindowFlags_HorizontalScrollbar);  // (scrolls sideways when narrower than its widgets)
-    if (g.kind() != GameKind::Arceus) {
-        ImGui::TextWrapped("Legends: Arceus's events (its story, requests and the scripts they run) are shown here. "
-                           "Z-A's run in the game's own code: not readable this way yet.");
+    if (g.kind() != GameKind::Arceus) {  // (Z-A: its own panel - the story's data, read-only for now)
+        za_events_window(g, lv);
         ImGui::End();
         return;
     }

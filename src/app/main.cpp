@@ -38,6 +38,7 @@
 #include "levelview.h"
 #include "npcpanel.h"
 #include "eventpanel.h"
+#include "zaeventpanel.h"
 #include "questpanel.h"
 #include "play.h"
 #include "formats/events.h"
@@ -150,7 +151,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.23.1-alpha";
+static const char *kVersion = "0.24.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1471,7 +1472,10 @@ int main(int argc, char **argv) {
         }
     for (int i = 1; i + 1 < argc; i++) {  // --events: the level's event overlay; --event <script>: that event in the Events panel
         if (!std::strcmp(argv[i], "--events") && g.lv.is_open()) g.lv.show_events(true);
-        if (!std::strcmp(argv[i], "--event")) events_select(argv[i + 1]);
+        if (!std::strcmp(argv[i], "--event")) {
+            if (g.game && g.game->kind() == GameKind::ZA) za_events_select(argv[i + 1]);
+            else events_select(argv[i + 1]);
+        }
         if (!std::strcmp(argv[i], "--event-phase")) events_show_phases(std::atoi(argv[i + 1]));  // (the i-th story phase)
     }
     if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
