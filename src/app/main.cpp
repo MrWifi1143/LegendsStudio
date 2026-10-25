@@ -130,7 +130,7 @@ App g;
 void use_mod(const std::string &name);
 void save_all();
 bool anything_unsaved();
-void play_game(const float *at);  // (at: a spot in the level, or nullptr)
+void play_game(const float *at, int story = -1);  // (at: a spot in the level, or nullptr; story: the point to play at, -1 the save's)
 void save_table();
 void do_undo();
 void do_redo();
@@ -149,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.19.0-alpha";
+static const char *kVersion = "0.20.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -633,7 +633,10 @@ void menu_bar(SDL_Window *win) {
         if (ImGui::MenuItem("Save level into the mod", nullptr, false, g.lv.is_open())) save_level();
         ImGui::Separator();
         if (ImGui::MenuItem("Play")) play_game(nullptr);
-        if (ImGui::MenuItem("Play here (where the camera looks)", nullptr, false, g.lv.is_open())) play_game(g.lv.camera_target());
+        int sp = g.lv.story_point();  // (the level view's story filter on: Play here at that story point)
+        std::string here = sp < 0 ? "Play here (where the camera looks)"
+                                  : "Play here at " + std::string(g.game->kind() == GameKind::ZA ? "phase " : "story ") + std::to_string(sp) + " (where the camera looks)";
+        if (ImGui::MenuItem(here.c_str(), nullptr, false, g.lv.is_open())) play_game(g.lv.camera_target(), sp);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Add", g.game != nullptr && !g.busy)) {  // (new things where the level view's camera looks)
@@ -1020,7 +1023,7 @@ void do_redo() {
 }
 
 // Play / Play here (app/play): the game from its recomp's folder, with the open mod, everything saved into it first
-void play_game(const float *at) {
+void play_game(const float *at, int story) {
     if (!g.game) return;
     bool za = g.game->kind() == GameKind::ZA;
     const std::string &root = za ? g.set.recomp_za : g.set.recomp_pla;
@@ -1039,9 +1042,9 @@ void play_game(const float *at) {
     }
     std::string err;
     PlayOpts o;
-    o.mod = mod, o.at = at;
-    // Arceus: the open area, gone to first (the game's own map change), so the save can be anywhere
-    if (!za && at && g.lv.is_open() && g.lv.level()->scene_path.rfind("ha_area", 0) == 0) o.area = g.lv.level()->scene_path;
+    o.mod = mod, o.at = at, o.story = story;
+    // Arceus: the open area, gone to first (the game's own map change), so the save can be anywhere (a story is set at that change: always with the area)
+    if (!za && (at || story >= 0) && g.lv.is_open() && g.lv.level()->scene_path.rfind("ha_area", 0) == 0) o.area = g.lv.level()->scene_path;
     // a copy of the save, made again each time: what's done in the game isn't kept, and the player's own save is safe
     std::string copy = Settings::dir() + (za ? "/play-save-za" : "/play-save-pla");
     bool have_save = play_save_copy(root, copy, err);
@@ -1050,6 +1053,7 @@ void play_game(const float *at) {
     err.clear();
     if (!play_recomp(root, o, err)) { logf("Not started: %s", err.c_str()); return; }
     std::string with = mod.empty() ? "no mod" : "the mod " + mod;
+    if (story >= 0) with += (za ? " at phase " : " at story ") + std::to_string(story);
     if (at && !o.area.empty())
         logf("Starting the game with %s, on a copy of your save (nothing is kept). Once it has loaded it goes to %s, at %.1f %.1f %.1f",
              with.c_str(), o.area.c_str(), at[0], at[1], at[2]);
@@ -1330,7 +1334,7 @@ void controls_window() {
                                {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
                                {"F", "Frame the selection"},
                                {"Ctrl+D / Del", "Duplicate / delete the selected object (also in its right-click menu)"},
-                               {"Right click > Play here", "Start the game with the mod; the player is put there once the level has loaded"},
+                               {"Right click > Play here", "Start the game with the mod; the player is put there once the level has loaded (NPCs by story on: at that story point too)"},
                                {"Right click > Add a model here", "Pick a game model: it goes where you clicked"},
                                {"Drag the gizmo", "Move, turn or scale the selected object"},
                                {"NPCs by story (toolbar)", "Only the NPCs the story shows at that phase / time of day; arrows jump to the phases the game names"},
@@ -1469,9 +1473,11 @@ int main(int argc, char **argv) {
             float t[3] = {(float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2]), (float)std::atof(argv[i + 3])};
             g.lv.set_camera(t, (float)std::atof(argv[i + 4]), (float)std::atof(argv[i + 5]), (float)std::atof(argv[i + 6]));
         }
-    if (const char *tp = std::getenv("LS_TEST_PLAY")) {  // (tests: "x y z" - Play here at that spot, "-" Play)
+    for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on (before LS_TEST_PLAY: Play here plays there)
+        if (!std::strcmp(argv[i], "--story")) g.lv.set_story(true, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]) != 0, (float)std::atof(argv[i + 3]));
+    if (const char *tp = std::getenv("LS_TEST_PLAY")) {  // (tests: "x y z" - Play here at that spot (at the story filter's point when on), "-" Play)
         float at[3];
-        if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at);
+        if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at, g.lv.story_point());
         else play_game(nullptr);
     }
     if (const char *tr = std::getenv("LS_TEST_ROUTE"); tr && g.lv.is_open()) {  // (tests: "x y z x y z...": an NPC at the first, a walk route through the rest)
@@ -1577,8 +1583,6 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--open-dialog")) g.show_open_scene = true;
     for (int i = 1; i < argc; i++)  // --navmesh: the navmesh overlay on
         if (!std::strcmp(argv[i], "--navmesh") && g.game && g.lv.is_open()) g.lv.show_navmesh(*g.game, true);
-    for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on
-        if (!std::strcmp(argv[i], "--story")) g.lv.set_story(true, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]) != 0, (float)std::atof(argv[i + 3]));
     for (int i = 1; i + 1 < argc; i++)  // --focus <panel>: that panel to the front
         if (!std::strcmp(argv[i], "--focus")) g.focus_window = argv[i + 1], g.focus_frames = 12;
     for (int i = 1; i < argc; i++)  // --controls: the Controls panel open
@@ -1674,7 +1678,7 @@ int main(int argc, char **argv) {
                 const std::string p = g.lv.ask_path;
                 switch (g.lv.ask) {
                 case LevelView::Ask::Materials: open_anim(p), g.av.focus_materials = 10; break;
-                case LevelView::Ask::PlayHere: play_game(g.lv.ask_point); break;
+                case LevelView::Ask::PlayHere: play_game(g.lv.ask_point, g.lv.story_point()); break;
                 case LevelView::Ask::ExportTexture: ask_texture_export(p); break;
                 case LevelView::Ask::ReplaceTexture: ask_texture_replace(p); break;
                 case LevelView::Ask::ExportModel: {

@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -55,7 +56,8 @@ bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err) {
     const float *at = o.at;
     std::string exe = recomp_exe(root);
     if (exe.empty()) { err = "no recomp (build/lasrecomp or the .exe) in " + root + ": set it in File > Settings"; return false; }
-    if (recomp_running(root)) { err = "the game is already running: close it first (Play starts it with the mod)"; return false; }
+    bool dry = std::getenv("LS_PLAY_DRY") != nullptr;  // (tests: what would start, logged in one line; nothing does, whatever runs)
+    if (!dry && recomp_running(root)) { err = "the game is already running: close it first (Play starts it with the mod)"; return false; }
     std::error_code ec;
     std::string script = root + "/play.sh";  // (Linux checkouts: the recomp's own start script, its window placement)
     bool sh = fs::exists(script, ec);
@@ -72,10 +74,23 @@ bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err) {
     char warp[96] = "";
     if (at) std::snprintf(warp, sizeof warp, "%.3f %.3f %.3f", at[0], at[1], at[2]), SDL_SetEnvironmentVariable(env, "LARECOMP_WARP", warp, true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_WARP");
-    if (at && !o.area.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_WARP_AREA", o.area.c_str(), true);  // (Arceus: the map change first)
+    // (Arceus: the map change first; always along with a story, which the game applies at that map change)
+    if ((at || o.story >= 0) && !o.area.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_WARP_AREA", o.area.c_str(), true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_WARP_AREA");
+    char story[16] = "";
+    if (o.story >= 0) std::snprintf(story, sizeof story, "%d", o.story), SDL_SetEnvironmentVariable(env, "LARECOMP_STORY", story, true);
+    else SDL_UnsetEnvironmentVariable(env, "LARECOMP_STORY");
     if (!o.save_dir.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_SAVE_DIR", o.save_dir.c_str(), true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_SAVE_DIR");
+    if (dry) {
+        std::string line = "Play (dry run): in " + root + ":";
+        for (const char *v : {"LARECOMP_DATA_ROOT", "LARECOMP_MOD", "LARECOMP_WARP", "LARECOMP_WARP_AREA", "LARECOMP_STORY", "LARECOMP_SAVE_DIR"})
+            if (const char *x = SDL_GetEnvironmentVariable(env, v)) line += std::string(" ") + v + "=" + x;
+        for (const char **a = sh ? sh_args : exe_args; *a; a++) line += std::string(" ") + *a;
+        SDL_Log("%s", line.c_str());
+        SDL_DestroyEnvironment(env);
+        return true;
+    }
     SDL_PropertiesID pr = SDL_CreateProperties();
     SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)(sh ? sh_args : exe_args));
     SDL_SetPointerProperty(pr, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);

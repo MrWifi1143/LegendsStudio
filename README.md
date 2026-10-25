@@ -31,7 +31,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Dialogue / scripting** | what each NPC says, as rules: *when* (conditions: story phase, flags, work values, time of day...) -> *says* (lines). Edit the lines (any language), the conditions, add lines and rules; the talk data is rewritten with a schema worked out here, the message files get the new lines in every language | the NPCs' lines (from the talk tables), editable. Verified in game: Sho in Jubilife says the edited line |
 | **Text** | any message file (`ik_message/...dat`) opens in the Inspector's Text tab: every line editable. Verified in game: the main menu's entries renamed | the same (`bin/message/...`) |
 | **Events** | (in the game's code: not yet) | the story in order (the prologue on Prelude Beach, then each chapter), the requests and the rest: where and when each event starts (its trigger zone, the story phase), what it leads to (the next events, warps into other areas, doors), and its **script**, decompiled from the game's Lua bytecode, with what everyone says beside each line. The level view's **Events** shows the trigger zones and the paths. **Play in the level**: the event's script runs for real in the editor (Lua 5.3), characters placed, walking and talking, the event camera, fades; then Next for the following event. An NPC's panel lists the events it's in, each with Play. **Editing**: a trigger's start (its kind, zone / NPC), conditions and what it does; a script's values (positions, waits, who appears, which line is said) and its dialogue text, saved into the mod |
-| **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded. Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
+| **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** also puts the player there once the level has loaded (with NPCs by story on: at that story point). Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
 Planned next: Z-A's events, Play here into another Z-A level, compressed custom textures (BC7), new bones and
@@ -72,6 +72,14 @@ Jubilife played into the Obsidian Fieldlands, the Crimson Mirelands and Galaxy H
 **Your save is never touched**: each Play runs on a fresh copy of it (in the editor's settings folder,
 play-save-pla / play-save-za), so nothing done in a test is kept. With no save at all the game starts a new one.
 Needs a recomp from 2026-10-24 on (LegendsZA 8f1cada; LegendsA 41cfb00 for other areas: `LARECOMP_WARP_AREA`).
+
+**Play here at a story point**: with the level view's **NPCs by story** on, Play here (the right-click menu's "Play here
+(story 80000)" / "(phase 80000)", or Level > Play here at story 80000) also sets the game's story to the filter's value -
+Arceus's WPHA_STORY, Z-A's story phase: the number the slider shows - so the game shows the NPCs, lines and events you
+were looking at. Arceus applies it at the map change into the open area (the area is always passed along with a story);
+it all happens on the save copy, so your own progress stays as it is. With the filter off, Play here is as above. Needs
+a recomp build that reads `LARECOMP_STORY`: LegendsA 0.5.1 / LegendsZA 0.4.0 or newer. (Z-A: the level's spawn
+conditions see that phase - the NPCs of that chapter appear - while the save's own story is left as it is.)
 
 ### Events (Arceus)
 The **Events** panel lists the game's events: **Story** in order (numbered by the story phase each belongs to - the

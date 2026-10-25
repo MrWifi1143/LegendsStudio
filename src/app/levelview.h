@@ -64,6 +64,7 @@ public:
     void shown_changed() { hidden_key_ = obj_key_ = 0, shown_rev_++; }  // (something else it depends on changed: spawns, types)
     bool has_npcs() const { return has_npcs_; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
+    int story_point() const { return story_on_ ? story_.phase : -1; }  // (the story filter's phase while it's on: Play here plays there; -1 off)
     void add_npcs(Game &g, Level &lv);
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)

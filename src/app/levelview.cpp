@@ -1532,7 +1532,8 @@ bool LevelView::window(Game &g) {
     }
     if (has_npcs_) {  // which NPCs show
         ImGui::Checkbox("NPCs by story", &story_on_);
-        ImGui::SetItemTooltip("Only the NPCs the story would show: at this phase, at this time of day (flags and quests count as met)");
+        ImGui::SetItemTooltip("Only the NPCs the story would show: at this phase, at this time of day (flags and quests count as met).\n"
+                              "While it's on, Play here also plays the game at this story point (a recomp with LARECOMP_STORY: LegendsA 0.5.1 on).");
         flow(260);
         ImGui::BeginDisabled(!story_on_);
         ImGui::SetNextItemWidth(260);
@@ -1718,8 +1719,14 @@ void LevelView::context_menu(Game &g) {
         did = (int)level_->objects.size() != before;
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem("Play here", nullptr, false, menu_point_ok_)) ask = Ask::PlayHere, std::memcpy(ask_point, menu_point_, 12);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start the game with the mod (saved first) and put the player here once the level has loaded.\nYour save has to be in this level: the game starts where you last saved.");
+    char play[48] = "Play here", at_story[160] = "";  // (the story filter on: at its story point too)
+    if (int sp = story_point(); sp >= 0) {
+        const char *word = g.kind() == GameKind::ZA ? "phase" : "story";
+        std::snprintf(play, sizeof play, "Play here (%s %d)", word, sp);
+        std::snprintf(at_story, sizeof at_story, "\nThe game's story is set to %s %d first (NPCs by story is on; needs a recomp with LARECOMP_STORY: LegendsA 0.5.1 on).", word, sp);
+    }
+    if (ImGui::MenuItem(play, nullptr, false, menu_point_ok_)) ask = Ask::PlayHere, std::memcpy(ask_point, menu_point_, 12);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start the game with the mod (saved first) and put the player here once the level has loaded.\nYour save has to be in this level: the game starts where you last saved.%s", at_story);
     if (!can) ImGui::TextDisabled(o.owner != sel_ ? "(a part of a template: copy or delete the template)" : "(can't be copied or deleted here)");
     if (did) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }  // (the level was loaded again: o is gone)
     std::vector<std::string> models;  // (its own model and its parts')
