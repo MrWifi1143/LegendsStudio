@@ -62,6 +62,7 @@ public:
     const Lua54Proto *function(int fn) const { return fn >= 0 && fn < (int)ev_.protos.size() ? &ev_.protos[(size_t)fn] : nullptr; }
     void restore_function(int fn, const Lua54Proto &p);
     void reset() { *this = ZaLua(); }  // (another mod opened: read again on next use)
+    int serial() const { return serial_; }  // (which reading of the chunk: undo steps of an earlier one do nothing)
     std::vector<Lua54Member> members_of(const std::string &cls) const;  // (event_ik's, in the order they're set)
     ZaLuaStats stats() const;
     const Lua54Proto &events_chunk() const { return ev_; }
@@ -72,6 +73,7 @@ private:
     // a member's title, upvalue and parameter names (as script() writes it)
     std::string method_head(const std::string &cn, const Lua54Member &m, std::vector<std::string> &ups, std::vector<std::string> &params) const;
     bool dirty_ = false;
+    int serial_ = 0;
     void combine_names(const std::set<std::string> &ids, const std::set<std::string> &wide);  // (S / F ids still unnamed: names made of parts)
     bool loaded_ = false;
     Lua54Proto ev_, main_;

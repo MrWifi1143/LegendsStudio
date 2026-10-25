@@ -172,6 +172,8 @@ bool ZaLua::load(Game &g, std::string &err) {
             if (!reg_names_.count(r) && cls > 100) reg_names_[r] = "_hxClasses";
         }
     }
+    static int loads = 0;
+    serial_ = ++loads;
     ev_members_ = lua54_haxe_members(ev_);
     main_members_ = lua54_haxe_members(main_);
     for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);

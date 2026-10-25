@@ -39,6 +39,7 @@
 #include "formats/trtml.h"
 #include "formats/arceus_tables.h"
 #include "formats/za_events.h"
+#include "formats/za_lua.h"
 #include "formats/importer.h"
 #include "levelview.h"
 #include "npcpanel.h"
@@ -1272,7 +1273,7 @@ void play_game(const float *at, int story) {
     else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty() || za_events().dirty() || terrain_edit().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty() || za_events().dirty() || terrain_edit().dirty() || za_lua().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1317,6 +1318,11 @@ void save_all() {  // (Ctrl+S)
         if (za_events().save(*g.game, err)) logf("Saved the story edits (triggers, phases, quests) into the mod");
         else logf("Not saved: %s", err.c_str());
     }
+    if (za_lua().dirty()) {
+        any = true;
+        if (za_lua().save(*g.game, err)) logf("Saved the event scripts' values (event_ik.blua) into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
     g.shown_dirty = true;
     if (!any) logf("Nothing to save");
 }
@@ -1328,6 +1334,7 @@ void use_mod(const std::string &name) {
     messages().clear();
     npc_data() = NpcData();
     pokemon_data() = PokemonData();
+    za_lua().reset();  // (the event scripts: the new mod's copy read on next use)
     places_reset();
     g.shown_dirty = true;
     logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
@@ -1683,6 +1690,7 @@ int main(int argc, char **argv) {
     if (std::getenv("LS_TEST_SCRIPTEDIT") && g.game) events_test_scriptedit(*g.game);  // ("<script>|<method>|<lua file>")
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
     if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
+    if (std::getenv("LS_TEST_ZAVALUE") && g.game) za_events_test_value(*g.game);  // ("<event>|<statement>|<value #>|<value>")
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
@@ -1907,6 +1915,8 @@ int main(int argc, char **argv) {
                     ImGui::SetWindowFocus("Level");
                 }
                 if (g.lv.zone_clicked) g.lv.zone_clicked = false, ImGui::SetWindowFocus("Events");
+                static int test_focus = std::getenv("LS_TEST_ZAVALUE") ? 5 : 0;  // (tests: the Events window shown)
+                if (test_focus && !--test_focus) ImGui::SetWindowFocus("Events");
                 if (!ea.play.empty() && g.lv.is_open()) {
                     std::string err;
                     if (g.lv.play_event(*g.game, ea.play, err)) logf("Playing %s in the level", ea.play.c_str()), ImGui::SetWindowFocus("Level");

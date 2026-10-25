@@ -50,6 +50,13 @@ All event logic is data; the exe holds the engine (trigger kinds, commands, cond
   made of parts of those found and a word list joined two or three at a time, every piece of every string two at a time (`Camera_Move_Angle`,
   `HideMessageWindow`, `FObj_LookAt_Pos`); framework classes (89, e.g. the command library `C0C062DE5AED06885`) and
   natives `c../f..` (8 hex digits; FNV-1a 32 and both halves of the 64-bit hash tried) still unnamed.
+- Editing values (the Events panel's "Edit values" under "Its script"; CLI `zalua <event> ks`, `--mod <dir> zalua setk
+  <event> <statement> <value #> <value>`): each statement's values - LOADK constants, LOADI / LOADF / EQI... numbers
+  and LOADTRUE / LOADFALSE in the instruction, field names (keys) - changed with `lua54_set_const` (in place when the
+  constant has that one use, else an equal or new constant for it; numbers past an instruction's reach made a constant:
+  LOADI / LOADF -> LOADK, EQI -> EQK) and the whole chunk written back with `lua54_write` (byte-identical when
+  unchanged). Refused: a new constant past an 8-bit operand (B / C) in functions with over 255 constants (mostly keys),
+  a key longer than 40 bytes (field lookups take short strings only), LTI / LEI / GTI / GEI past -127..128.
 
 ## 2. Triggers
 
