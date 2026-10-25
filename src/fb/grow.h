@@ -28,7 +28,9 @@ struct GrowShape {
 // root field vf (a list of tables) with copies of entries idx added at its end; copies gets the copies' table
 // positions in out
 bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape, Bytes &out,
-          std::vector<size_t> &copies, std::string &err, const Bytes *extra = nullptr);
+          std::vector<size_t> &copies, std::string &err, const Bytes *extra = nullptr, const std::vector<int> &path = {});
+// (path: the list is in a table below the root - root.path[0].path[1]... - each table on the way copied, its other
+// fields kept pointing at the old data)
 // (extra: a buffer of new tables - fb::build of a root whose field 0 lists them - appended after the copies, as a
 // block: its own offsets are relative, so it can go anywhere after the list pointing at it)
 

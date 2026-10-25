@@ -1700,6 +1700,16 @@ int main(int argc, char **argv) {
                 if (ze.zones(g)[zi].name == f) ok = ze.set_zone_pos(g, zi, 0, p);
             if (!ok || !ze.save(g, err)) { std::fprintf(stderr, "not moved: %s\n", ok ? err.c_str() : "no such zone (or it has no place)"); return 1; }
             std::printf("%s moved to %.2f %.2f %.2f - saved\n", f.c_str(), p[0], p[1], p[2]);
+        } else if (what == "addzone" && argc - a > 7) {  // (--mod <dir> zaevents addzone <zone> <new name> x y z: a copy, placed)
+            float p[3] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7])};
+            int made = -1;
+            for (size_t zi = 0; zi < ze.zones(g).size() && made < 0 && err.empty(); zi++)
+                if (ze.zones(g)[zi].name == f) made = ze.add_zone(g, zi, argv[a + 4], p, err);
+            if (made < 0 || !ze.save(g, err)) { std::fprintf(stderr, "not added: %s\n", err.empty() ? "no such zone" : err.c_str()); return 1; }
+            const ZaZone &z = ze.zones(g)[made];
+            std::printf("%s (%s, %zu variant(s), places", z.name.c_str(), z.shape.c_str(), z.when.size());
+            for (size_t k = 0; k < z.places.size(); k++) std::printf(" %s at %.1f %.1f %.1f", z.places[k].c_str(), z.pos[k][0], z.pos[k][1], z.pos[k][2]);
+            std::printf(") - saved\n");
         } else if (what == "zones") {
             size_t n = 0, placed = 0;
             for (const ZaZone &z : ze.zones(g)) {

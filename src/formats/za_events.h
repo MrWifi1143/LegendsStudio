@@ -64,6 +64,7 @@ struct ZaZone {
     std::vector<ZaCond> when;      // (each variant's condition)
     std::vector<std::array<float, 3>> pos, rot;  // (each variant's place, when found)
     std::vector<size_t> at_pos;                  // (where each place's position sits in the file; 0 none)
+    std::vector<std::string> places;             // (each variant's place's name)
     float size = 2.5f;             // (its half size, from the place's parameters when one reads as a number)
 };
 
@@ -77,6 +78,9 @@ public:
     const std::vector<ZaZone> &zones(Game &g);  // (read on first use)
     static const char *zones_path() { return "world/ik_scene/system/field_system/placement_data_/placement_data_0.trscn"; }
     bool set_zone_pos(Game &g, size_t zone, size_t variant, const float p[3]);  // (in place, into the mod on save)
+    // a copy of zones(g)[zone] under a new name, its first place at p (the others as far from it as before): its rows
+    // in the three registries copied (the places renamed "<name>_pos"...); its index in zones(g), -1 on failure
+    int add_zone(Game &g, size_t zone, const std::string &name, const float p[3], std::string &err);
     std::vector<std::string> events() const;  // the event scripts the triggers and phases run (command 22), sorted
     std::vector<const ZaTrigger *> triggers_running(const std::string &event) const;
     std::vector<const ZaTrigger *> triggers_at(const std::string &target) const;  // (an NPC's, a zone's)

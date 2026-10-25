@@ -307,6 +307,7 @@ const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
                 for (uint32_t k = 0; vs.fits(4) && k < vs.count; k++) {
                     fb::Table vt = vs.table(k), c = vt.table(1).table(1);
                     z.when.push_back(ZaCond{sv(c.string(0)), c.scalar<uint32_t>(1), strs(c, 2)});
+                    z.places.push_back(sv(vt.string(0)));
                     z.rot.push_back({0, 0, 0}), z.pos.push_back({NAN, NAN, NAN}), z.at_pos.push_back(0);
                     at[sv(vt.string(0)) + "#" + std::to_string(zones_.size())] = k;
                 }
@@ -346,6 +347,96 @@ bool ZaEvents::set_zone_pos(Game &g, size_t zi, size_t k, const float p[3]) {
         for (size_t j = 0; j < z.at_pos.size(); j++) if (z.at_pos[j] == at) for (int c = 0; c < 3; c++) z.pos[j][c] = p[c];
     dirty_.insert(zones_path());
     return true;
+}
+
+int ZaEvents::add_zone(Game &g, size_t zi, const std::string &name, const float p[3], std::string &err) {
+    zones(g);
+    if (zi >= zones_.size()) { err = "no such zone"; return -1; }
+    if (name.empty()) { err = "no name"; return -1; }
+    for (const ZaZone &z : zones_) if (z.name == name) { err = name + " is taken"; return -1; }
+    const ZaZone z = zones_[zi];
+    if (z.at_pos.empty() || !z.at_pos[0]) { err = z.name + " has no place to copy"; return -1; }
+    std::map<std::string, std::string> rename{{z.name, name}};  // (old -> new: the zone, its places)
+    for (size_t k = 0; k < z.places.size(); k++)
+        if (!rename.count(z.places[k]))
+            rename[z.places[k]] = z.places[k].rfind(z.name, 0) == 0 ? name + z.places[k].substr(z.name.size())
+                                  : name + (k ? "_" + std::to_string(k) : "") + "_pos";
+    Bytes &b = bytes_[zones_path()];
+    SceneTree tree;
+    if (!tree.read(b, err)) return -1;
+    // the rows by kind - a shape {0 name, 1 u32, 2 template}, the variants {0 name, 1 map, 2 [{0 place, 1 when}]}, a
+    // place {0 name, 1 position, 2 rotation, 3 [params]}: what each copy gets of its own (its strings: renamed)
+    fb::GrowShape shape_sh, var_sh, place_sh;
+    shape_sh.strs = {0}, shape_sh.share = {2};
+    var_sh.strs = {0}, var_sh.share = {1};
+    var_sh.deep[2].list = true, var_sh.deep[2].strs = {0}, var_sh.deep[2].share = {1};
+    place_sh.strs = {0}, place_sh.share = {3};
+    int copied = 0;
+    std::function<bool(std::vector<SceneNode> &)> walk = [&](std::vector<SceneNode> &nodes) {
+        for (SceneNode &n : nodes) {
+            if (!walk(n.kids)) return false;
+            if (n.type != "trinity_PlacementRegistry" || n.data.size() < 8) continue;
+            for (int kind = 0; kind < 3; kind++) {
+                fb::Table r = fb::Table::root(fb::Buf{n.data.data(), n.data.size()});
+                fb::Vec v = r.table(1).vec(0);
+                std::vector<uint32_t> idx;
+                for (uint32_t i = 0; v && v.fits(4) && i < v.count; i++) {
+                    fb::Table t = v.table(i);
+                    if (!t.ok || !rename.count(sv(t.string(0)))) continue;
+                    // (told apart as zones() does)
+                    bool place = t.field_off(1) && t.field_off(2) && t.field_off(3);
+                    bool vars = !place && t.field_off(2) && t.vec(2) && t.vec(2).count && t.vec(2).table(0).ok &&
+                                t.vec(2).table(0).field_off(1) && !t.string(1).empty() && t.vec(2).table(0).table(1).ok;
+                    bool shape = !place && !vars && t.field_off(1) && t.field_off(2) && t.string(2).rfind("objtmp_", 0) == 0;
+                    if ((kind == 0 && shape) || (kind == 1 && vars) || (kind == 2 && place)) idx.push_back(i);
+                }
+                if (idx.empty()) continue;
+                Bytes out;
+                std::vector<size_t> copies;
+                if (!fb::grow(n.data, 0, idx, kind == 0 ? shape_sh : kind == 1 ? var_sh : place_sh, out, copies, err, nullptr, {1}))
+                    return false;
+                for (size_t c : copies) {
+                    fb::Table t = fb::Table::at(fb::Buf{out.data(), out.size()}, c);
+                    std::string old = sv(t.string(0));
+                    size_t vslot = 0;
+                    if (kind == 1) vslot = c + t.field_off(2);
+                    if (kind == 2) {  // (the place: moved by as much as the zone's first)
+                        float pos[3];
+                        std::memcpy(pos, out.data() + c + t.field_off(1), 12);
+                        for (int q = 0; q < 3; q++) pos[q] += p[q] - z.pos[0][q];
+                        std::memcpy(out.data() + c + t.field_off(1), pos, 12);
+                    }
+                    if (!fb::set_string(out, c + t.field_off(0), rename[old])) { err = "renaming " + old + " failed"; return false; }
+                    if (vslot) {  // (each variant's place renamed too)
+                        uint32_t o;
+                        std::memcpy(&o, out.data() + vslot, 4);
+                        size_t list = vslot + o;
+                        uint32_t cnt;
+                        std::memcpy(&cnt, out.data() + list, 4);
+                        for (uint32_t k = 0; k < cnt; k++) {
+                            size_t e = list + 4 + 4 * k;
+                            std::memcpy(&o, out.data() + e, 4);
+                            fb::Table vt = fb::Table::at(fb::Buf{out.data(), out.size()}, e + o);
+                            auto it = rename.find(sv(vt.string(0)));
+                            if (it != rename.end() && !fb::set_string(out, e + o + vt.field_off(0), it->second)) { err = "renaming a place failed"; return false; }
+                        }
+                    }
+                    copied++;
+                }
+                n.data = std::move(out);
+            }
+        }
+        return true;
+    };
+    if (!walk(tree.entries)) return -1;
+    if (!copied) { err = "its rows weren't found"; return -1; }
+    b = tree.write();
+    dirty_.insert(zones_path());
+    zones_read_ = false;
+    zones(g);
+    for (size_t i = 0; i < zones_.size(); i++) if (zones_[i].name == name) return (int)i;
+    err = "the copy didn't read back (" + std::to_string(copied) + " rows copied, " + std::to_string(zones_.size()) + " zones)";
+    return -1;
 }
 
 bool ZaEvents::set_string(const std::string &path, size_t at, std::string &field, const std::string &v) {

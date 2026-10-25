@@ -21,6 +21,7 @@ struct Grower {
 
     // a field's offset target when it looks like one (inside the buffer, 4-aligned): else 0 (a number)
     size_t target(size_t slot) const {
+        if (slot & 3) return 0;  // (an offset's slot is 4-aligned: a byte or a short field isn't one)
         uint32_t o = u32(slot);
         size_t t = slot + o;
         return o && !(o & 3) && t + 4 <= in.size() ? t : 0;
@@ -97,25 +98,35 @@ struct Grower {
 }  // namespace
 
 bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape, Bytes &out,
-          std::vector<size_t> &copies, std::string &err, const Bytes *extra) {
+          std::vector<size_t> &copies, std::string &err, const Bytes *extra, const std::vector<int> &path) {
     Grower g{in, {}, {}, {}, {}};
     if (in.size() < 8) { err = "too small"; return false; }
     size_t root = g.u32(0);
     if (root + 4 > in.size()) { err = "no root"; return false; }
-    size_t rvt = root - g.i32(root);
-    uint16_t rvs = g.u16(rvt);
-    uint16_t lfo = 4 + 2 * vf < rvs ? g.u16(rvt + 4 + 2 * vf) : 0;
-    if (!lfo) { err = "the root has no such list"; return false; }
+    // the root's offset, then the new root and each table down the path: every field kept pointing at the old data
+    // but the next one down (and, at the end, the list)
+    g.f.resize(4);
+    size_t at = 0, nroot = 0, lfo = 0;
+    for (size_t level = 0; level <= path.size(); level++) {
+        int fid = level < path.size() ? path[level] : vf;
+        size_t rvt = root - g.i32(root);
+        if (rvt + 4 > in.size()) { err = "a bad vtable"; return false; }
+        uint16_t rvs = g.u16(rvt);
+        lfo = 4 + 2 * fid < rvs ? g.u16(rvt + 4 + 2 * fid) : 0;
+        if (!lfo) { err = level < path.size() ? "no table on the path" : "the table has no such list"; return false; }
+        GrowShape rsh;
+        for (int id = 0; 4 + 2 * id < rvs; id++) if (id != fid) rsh.share.insert(id);
+        nroot = g.table(root, rsh);
+        if (!g.err.empty()) { err = g.err; return false; }
+        g.put32(at, (uint32_t)(nroot - at));
+        if (level == path.size()) break;
+        at = nroot + lfo;
+        root = root + lfo + g.u32(root + lfo);
+        if (root + 4 > in.size()) { err = "a table out of the file"; return false; }
+    }
     size_t list = root + lfo + g.u32(root + lfo);
     uint32_t n = g.u32(list);
     for (uint32_t i : idx) if (i >= n) { err = "no such entry"; return false; }
-    // the root's offset, then the new root: every field kept pointing at the old data except the list
-    g.f.resize(4);
-    GrowShape rsh;
-    for (int id = 0; 4 + 2 * id < rvs; id++) if (id != vf) rsh.share.insert(id);
-    size_t nroot = g.table(root, rsh);
-    if (!g.err.empty()) { err = g.err; return false; }
-    g.put32(0, (uint32_t)nroot);
     // the list: the old entries, then the copies
     g.align(4);
     size_t nl = g.f.size();

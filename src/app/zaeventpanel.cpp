@@ -321,6 +321,39 @@ void quest_details(ZaEvents &ze, const ZaQuest &q, size_t qi) {
     trigger_rows(ze, ts);
 }
 
+// a new zone: zone z copied as nn at p, its triggers too (pointed at it) when trig; selected in the level view
+void copy_zone(Game &g, LevelView &lv, const std::string &z, const std::string &nn, const float p[3], bool trig) {
+    ZaEvents &ze = za_events();
+    std::string err;
+    for (size_t zi = 0; zi < ze.zones(g).size(); zi++) {
+        if (ze.zones(g)[zi].name != z) continue;
+        Bytes before = *ze.file_bytes(ZaEvents::zones_path());
+        if (ze.add_zone(g, zi, nn, p, err) < 0) { g_status = err; return; }
+        file_step("a new zone", ZaEvents::zones_path(), before);
+        int nt = 0;
+        if (trig) {
+            std::vector<std::pair<std::string, uint32_t>> ts;  // (pointers to triggers don't outlive a copy)
+            for (const ZaTrigger *t : ze.triggers_at(z)) ts.push_back({t->path, t->entry});
+            for (auto &[path, entry] : ts) {
+                const ZaTrigger *t = nullptr;
+                for (const ZaTrigger &x : ze.triggers()) if (x.path == path && x.entry == entry) t = &x;
+                if (!t) continue;
+                Bytes tb = *ze.file_bytes(path);
+                int k = ze.duplicate_trigger(*t, err);
+                if (k < 0) { g_status = err; continue; }
+                ZaTrigger &c = const_cast<ZaTrigger &>(ze.triggers()[(size_t)k]);
+                for (size_t i = 0; i < c.targets.size(); i++)
+                    if (c.targets[i] == z) ze.set_string(c.path, c.at_targets[i], c.targets[i], nn);
+                file_step("a trigger for " + nn, path, tb), nt++;
+            }
+        }
+        lv.select_zone(nn), lv.show_events(true);
+        g_status = "Zone " + nn + " added" + (nt ? " with " + std::to_string(nt) + " trigger(s)" : std::string()) + " (Ctrl+S saves)";
+        return;
+    }
+    g_status = "no zone " + z;
+}
+
 }  // namespace
 
 void za_events_window(Game &g, LevelView &lv) {
@@ -328,6 +361,17 @@ void za_events_window(Game &g, LevelView &lv) {
     ZaEvents &ze = za_events();
     std::string err;
     if (!ze.load(g, err)) { ImGui::TextDisabled("%s", err.c_str()); return; }
+    if (const char *tc = std::getenv("LS_TEST_ZACOPY")) {  // (tests: "zone new-name x y z", once)
+        static bool done = false;
+        char zn[96], nn[96];
+        float p[3];
+        if (!done && std::sscanf(tc, "%95s %95s %f %f %f", zn, nn, &p[0], &p[1], &p[2]) == 5) {
+            copy_zone(g, lv, zn, nn, p, true);
+            std::printf("zone copy: %s\n", g_status.c_str());
+            if (std::getenv("LS_TEST_ZACOPY_SAVE")) std::printf("saved: %d %s\n", (int)ze.save(g, err), err.c_str());
+        }
+        done = true;
+    }
     if (!lv.selected_zone().empty()) {  // (a zone clicked in the level: what starts there)
         std::string z = lv.selected_zone();
         ImGui::SeparatorText(("Zone " + z).c_str());
@@ -350,6 +394,32 @@ void za_events_window(Game &g, LevelView &lv) {
         }
         trigger_rows(ze, ze.triggers_at(z));
         if (ImGui::SmallButton("Clear the zone")) lv.select_zone("");
+        // a new zone: a copy of this one under a new name, where the camera looks (its triggers copied, pointed at it)
+        static char cname[96];
+        static float cpos[3];
+        static bool ctrig = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy this zone...")) {
+            std::snprintf(cname, sizeof cname, "%s_copy", z.c_str());
+            for (int c = 0; c < 3; c++) cpos[c] = lv.camera_target()[c];
+            ImGui::OpenPopup("##zacopy");
+        }
+        ImGui::SetItemTooltip("A new zone like this one (its shape, map and when it's there) somewhere else - with a copy of its triggers, it starts the same events there");
+        if (ImGui::BeginPopup("##zacopy")) {
+            ImGui::SetNextItemWidth(280);
+            ImGui::InputText("name", cname, sizeof cname);
+            ImGui::SetNextItemWidth(280);
+            ImGui::InputFloat3("position", cpos, "%.2f");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("camera")) for (int c = 0; c < 3; c++) cpos[c] = lv.camera_target()[c];
+            ImGui::SetItemTooltip("Where the level view's camera looks");
+            ImGui::Checkbox("its triggers too (pointed at the new zone)", &ctrig);
+            if (ImGui::Button("Make it")) {
+                copy_zone(g, lv, z, cname, cpos, ctrig);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
         ImGui::Separator();
     }
     static const char *groups[] = {"Story phases", "Main story", "Requests", "DLC", "Other events", "Quests", "Triggers at..."};
