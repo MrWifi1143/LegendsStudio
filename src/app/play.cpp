@@ -80,11 +80,13 @@ bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err) {
     char story[16] = "";
     if (o.story >= 0) std::snprintf(story, sizeof story, "%d", o.story), SDL_SetEnvironmentVariable(env, "LARECOMP_STORY", story, true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_STORY");
+    if (o.story >= 0 && !o.flags_file.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_FLAGS_FILE", o.flags_file.c_str(), true);
+    else SDL_UnsetEnvironmentVariable(env, "LARECOMP_FLAGS_FILE");
     if (!o.save_dir.empty()) SDL_SetEnvironmentVariable(env, "LARECOMP_SAVE_DIR", o.save_dir.c_str(), true);
     else SDL_UnsetEnvironmentVariable(env, "LARECOMP_SAVE_DIR");
     if (dry) {
         std::string line = "Play (dry run): in " + root + ":";
-        for (const char *v : {"LARECOMP_DATA_ROOT", "LARECOMP_MOD", "LARECOMP_WARP", "LARECOMP_WARP_AREA", "LARECOMP_STORY", "LARECOMP_SAVE_DIR"})
+        for (const char *v : {"LARECOMP_DATA_ROOT", "LARECOMP_MOD", "LARECOMP_WARP", "LARECOMP_WARP_AREA", "LARECOMP_STORY", "LARECOMP_FLAGS_FILE", "LARECOMP_SAVE_DIR"})
             if (const char *x = SDL_GetEnvironmentVariable(env, v)) line += std::string(" ") + v + "=" + x;
         for (const char **a = sh ? sh_args : exe_args; *a; a++) line += std::string(" ") + *a;
         SDL_Log("%s", line.c_str());

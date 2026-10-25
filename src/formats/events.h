@@ -193,6 +193,9 @@ public:
     int add_trigger(const EvTrigger &t, std::string &err);
     int add_phase(Game &g, int like, std::string &err);  // (a phase like phases()[like], numbered just after it)
     // removals (the entry taken out of its file's list; undone by restore_file with the bytes from before):
+    // the flags the story has set and cleared by the time it reaches story: every phase before it, in number order (the
+    // order the game goes through them), its flag_set / flag_reset actions - name -> 1 / 0, the last one winning
+    std::map<std::string, int> story_flags(Game &g, int story);
     bool remove_trigger(const EvTrigger &t, std::string &err);
     bool remove_phase(Game &g, int k, std::string &err);                                     // (phases()[k])
     bool remove_zone(Game &g, const std::string &area, const std::string &name, std::string &err);  // (its triggers stay: see triggers_at)

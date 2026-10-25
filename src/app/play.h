@@ -16,6 +16,7 @@ struct PlayOpts {
     const float *at = nullptr;
     std::string area, save_dir;
     int story = -1;
+    std::string flags_file;  // (Arceus, with a story: the flags the story has set by then, a file of name=value lines)
 };
 // (LS_PLAY_DRY set: the command and its LARECOMP_* environment logged, nothing started, true - for tests)
 bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err);

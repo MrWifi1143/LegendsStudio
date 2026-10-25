@@ -251,6 +251,18 @@ int EventData::add_trigger(const EvTrigger &t, std::string &err) {
     return (int)triggers_.size() - 1;
 }
 
+std::map<std::string, int> EventData::story_flags(Game &g, int story) {
+    std::vector<const EvPhase *> ps;
+    for (const EvPhase &p : phases(g)) if (p.phase < story) ps.push_back(&p);
+    std::stable_sort(ps.begin(), ps.end(), [](const EvPhase *a, const EvPhase *b) { return a->phase < b->phase; });
+    std::map<std::string, int> out;
+    for (const EvPhase *p : ps)
+        for (const EvAction &a : p->actions)
+            if ((a.kind == 0x2719cb6b0bcc8398ull || a.kind == 0x861ac906050fbc07ull) && !a.args.empty() && !a.args[0].empty())  // (flag_set / flag_reset)
+                out[a.args[0]] = a.kind == 0x2719cb6b0bcc8398ull;
+    return out;
+}
+
 bool EventData::remove_trigger(const EvTrigger &t, std::string &err) {
     auto it = trig_bytes_.find(t.path);
     if (it == trig_bytes_.end()) { err = "its file isn't read"; return false; }

@@ -78,7 +78,10 @@ Needs a recomp from 2026-10-24 on (LegendsZA 8f1cada; LegendsA 41cfb00 for other
 Arceus's WPHA_STORY, Z-A's story phase: the number the slider shows - so the game shows the NPCs, lines and events you
 were looking at. Arceus applies it at the map change into the open area (the area is always passed along with a story);
 it all happens on the save copy, so your own progress stays as it is. With the filter off, Play here is as above. Needs
-a recomp build that reads `LARECOMP_STORY`: LegendsA 0.5.1 / LegendsZA 0.4.0 or newer. (Z-A: the level's spawn
+a recomp build that reads `LARECOMP_STORY`: LegendsA 0.5.1 / LegendsZA 0.4.0 or newer. Arceus also gets the story's
+**flags** as of that point: every phase before it, in number order, its flags set and cleared (menus, warps, requests
+unlocked...), so the game is as if played that far (LegendsA 0.5.2 on: `LARECOMP_FLAGS_FILE`). Verified at story 80000:
+392 flags, the request menu enabled. (Z-A: the level's spawn
 conditions see that phase - the NPCs of that chapter appear - while the save's own story is left as it is.)
 
 ### Events (Arceus)

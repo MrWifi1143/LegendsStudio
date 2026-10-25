@@ -33,6 +33,7 @@
 #include "formats/gltf.h"
 #include "formats/texture.h"
 #include "texcache.h"
+#include "formats/arceus_tables.h"
 #include "formats/importer.h"
 #include "levelview.h"
 #include "npcpanel.h"
@@ -149,7 +150,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.23.0-alpha";
+static const char *kVersion = "0.23.1-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -227,6 +228,14 @@ void select_file(int i) {
             }
         }
     }
+    if (!g.sel_has_schema && g.game->kind() == GameKind::Arceus)  // (Arceus ships none: the editor's own, where it has one)
+        if (const fb::Schema *as = arceus_schema(f.path)) {
+            g.sel_schema = *as;
+            g.sel_edit = g.sel_data;
+            g.sel_value = fb::decode(g.sel_schema, g.sel_edit.data(), g.sel_edit.size());
+            g.sel_has_schema = true;
+            g.schema_note = "the editor's own schema for this table (Arceus ships none): fields named from the data";
+        }
     g.sel_tree = fb::inspect(g.sel_data.data(), g.sel_data.size());
     g.sel_is_fb = g.sel_tree.label == "root" && g.sel_tree.value.rfind("table", 0) == 0;
     // the file may name others: learn them
@@ -1045,6 +1054,16 @@ void play_game(const float *at, int story) {
     o.mod = mod, o.at = at, o.story = story;
     // Arceus: the open area, gone to first (the game's own map change), so the save can be anywhere (a story is set at that change: always with the area)
     if (!za && (at || story >= 0) && g.lv.is_open() && g.lv.level()->scene_path.rfind("ha_area", 0) == 0) o.area = g.lv.level()->scene_path;
+    if (!za && story >= 0) {  // (the flags the story's phases have set and cleared by then: as if played that far)
+        std::string e0;
+        event_data().load(*g.game, e0);
+        std::map<std::string, int> fl = event_data().story_flags(*g.game, story);
+        std::string txt;
+        for (auto &[n, v] : fl) txt += n + "=" + std::to_string(v) + "\n";
+        o.flags_file = Settings::dir() + "/play-story-flags.txt";
+        if (!write_file(o.flags_file, (const uint8_t *)txt.data(), txt.size())) o.flags_file.clear();
+        else logf("Story %d: %zu flags the phases before it set or clear go with it", story, fl.size());
+    }
     // a copy of the save, made again each time: what's done in the game isn't kept, and the player's own save is safe
     std::string copy = Settings::dir() + (za ? "/play-save-za" : "/play-save-pla");
     bool have_save = play_save_copy(root, copy, err);
