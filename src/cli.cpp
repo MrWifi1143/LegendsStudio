@@ -498,8 +498,11 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 compiled++;
-                bool ups_ok = true;  // (as the editor's replace: only r20 and _ENV)
-                for (size_t u = 0; u < chunk.protos[0].upnames.size(); u++) if (chunk.protos[0].upnames[u] != "r20" && chunk.protos[0].upnames[u] != "_ENV") ups_ok = false;
+                bool ups_ok = true;  // (as the editor's replace: r20, _ENV, and the chunk locals rN its methods capture)
+                std::set<std::string> cap;
+                if (m.path.size() == 1)
+                    for (const LuaProto &c : lp.protos) for (auto [st, ix] : c.upvals) if (st) cap.insert("r" + std::to_string(ix));
+                for (const std::string &un : chunk.protos[0].upnames) if (un != "r20" && un != "_ENV" && !cap.count(un)) ups_ok = false;
                 std::vector<std::string> c1 = calls_of(L.stmts[m.path]), c2 = calls_of(lua_listing(chunk).stmts[{0}]);
                 size_t d = 0;
                 while (d < c1.size() && d < c2.size() && c1[d] == c2[d]) d++;

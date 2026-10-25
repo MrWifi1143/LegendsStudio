@@ -977,6 +977,8 @@ LuaListing lua_listing(const LuaProto &main) {
 std::string lua_editable(const LuaProto &main, const std::vector<int> &path, std::string *notes) {
     // the upvalue names down the path, as the decompiler gives them (the register at each CLOSURE, else the enclosing one's)
     std::vector<std::string> ups = main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames;
+    std::set<std::string> reachable;  // (a method of the main function's: the chunk locals rN it reads, which the wrapper
+                                      // declares and the editor gives it - r21's PlannerCommandUtility and the like)
     const LuaProto *p = &main;
     for (int idx : path) {
         if (idx < 0 || idx >= (int)p->protos.size()) return "-- !! no such function\n";
@@ -988,6 +990,8 @@ std::string lua_editable(const LuaProto &main, const std::vector<int> &path, std
         for (size_t u = 0; u < c.upvals.size(); u++) {
             std::string nm = u < c.upnames.size() ? c.upnames[u] : "";
             if (nm.empty()) nm = c.upvals[u].first ? parent.reg(c.upvals[u].second, cpc) : (c.upvals[u].second < ups.size() ? ups[c.upvals[u].second] : "U?");
+            if (path.size() == 1 && c.upvals[u].first && nm == "r" + std::to_string(c.upvals[u].second) && c.upvals[u].second >= 10 && c.upvals[u].second <= 29)
+                reachable.insert(nm);
             nu.push_back(nm);
         }
         ups = nu, p = &c;
@@ -1016,6 +1020,7 @@ std::string lua_editable(const LuaProto &main, const std::vector<int> &path, std
         nl.push_back("the method takes " + std::to_string(p->params) + " parameters; the wrapper passes only a0");
     }
     for (auto &[nm, key] : foreign) {
+        if (reachable.count(nm) && nm != "r20") continue;
         head += "-- !! " + nm + " (read for " + key + ") is a local of the script's chunk the editor can't reach: only r20 and globals\n";
         nl.push_back("upvalue " + nm + " (" + key + ") isn't reachable from the wrapper");
     }

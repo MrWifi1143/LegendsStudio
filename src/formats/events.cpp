@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <regex>
 #include <set>
 
@@ -490,8 +491,11 @@ bool lua_compile(const std::string &src, LuaProto &out, std::string &err) {
     return ok && lua_read(b, out, err);
 }
 
+// (the wrapper's first line: r20 the command package, and the chunk's other locals a method may read - r21's
+// PlannerCommandUtility and the like - which replace_method gives it when the chunk's methods capture them)
+#define LS_CHUNK_LOCALS "local r20, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r21, r22, r23, r24, r25, r26, r27, r28, r29\n"
 std::string lua_method_chunk(const std::string &src) {
-    return "local r20\nreturn function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n" + src + "\nend\n";
+    return LS_CHUNK_LOCALS "return function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n" + src + "\nend\n";
 }
 
 namespace {
@@ -529,10 +533,13 @@ void strip_debug(LuaProto &f) {  // (like the game's: no source, lines, local or
     for (LuaProto &c : f.protos) strip_debug(c);
 }
 
-// a chunk "local r20\nreturn function(a0) ... end" compiled, and its function put in place of `into` (a method of a
-// script), its upvalues those of `into` (r20: the command package, _ENV). what: the script, for the error.
-// new_walk_event's and set_method_source's
-bool replace_method(LuaProto *into, const std::string &chunk_src, const std::string &what, std::string &err) {
+// a chunk "local r20 ...\nreturn function(a0) ... end" compiled, and its function put in place of `into` (a method of a
+// script), its upvalues those of `into` (r20: the command package, _ENV) - and, for a method made in the chunk's main
+// function (main given), any rN another of its methods captures: that chunk local. what: the script, for the error;
+// check: looks at the compiled function before it goes in (false: refused, err said why). new_walk_event's and
+// set_method_source's
+bool replace_method(LuaProto *into, const std::string &chunk_src, const std::string &what, std::string &err, const LuaProto *main = nullptr,
+                    const std::function<bool(const LuaProto &, std::string &)> &check = nullptr) {
     int up_pkg = upvalue_reading_deep(*into, "_FnvHash"), up_env = upvalue_reading_deep(*into, "FnvHash64");
     if (up_pkg < 0) up_pkg = upvalue_reading_deep(*into, "FieldObjectCommand");
     if (up_env < 0) up_env = upvalue_reading_deep(*into, "_G");
@@ -541,12 +548,23 @@ bool replace_method(LuaProto *into, const std::string &chunk_src, const std::str
     if (!lua_compile(chunk_src, chunk, err)) return false;
     if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
     LuaProto fn = chunk.protos[0];
+    if (check && !check(fn, err)) return false;
+    std::set<int> captured;  // (the main function's registers its methods keep: the chunk's locals)
+    if (main)
+        for (const LuaProto &c : main->protos)
+            for (auto [stack, idx] : c.upvals) if (stack) captured.insert(idx);
     std::vector<std::pair<uint8_t, uint8_t>> ups;
     for (size_t i = 0; i < fn.upvals.size(); i++) {
         std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
+        int reg = nm.size() > 1 && nm[0] == 'r' && std::all_of(nm.begin() + 1, nm.end(), ::isdigit) ? std::atoi(nm.c_str() + 1) : -1;
         if (nm == "r20") ups.push_back(into->upvals[(size_t)up_pkg]);
         else if (nm == "_ENV") ups.push_back(into->upvals[(size_t)up_env]);
-        else { err = "an upvalue it can't have: " + nm; return false; }
+        else if (reg >= 0 && captured.count(reg)) ups.push_back({1, (uint8_t)reg});
+        else {
+            err = reg >= 0 ? nm + " isn't one of this script's chunk locals (only the ones its methods use: r20 the commands, r21 PlannerCommandUtility...)"
+                           : "an upvalue it can't have: " + nm;
+            return false;
+        }
     }
     fn.upvals = ups;
     strip_debug(fn);
@@ -556,7 +574,7 @@ bool replace_method(LuaProto *into, const std::string &chunk_src, const std::str
 
 // the wrapper a method's source is compiled in: a0 / self the event, H("name") a name hash (the chunk's r20 the
 // command package, FnvHash64 through _ENV). The source's line 1 is the chunk's 5th
-const char *kSourcePrelude = "local r20\nreturn function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n";
+const char *kSourcePrelude = LS_CHUNK_LOCALS "return function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n";
 const int kPreludeLines = 4;
 }  // namespace
 
@@ -946,9 +964,46 @@ bool EventData::set_method_source(Game &g, const std::string &script, const std:
     EvScriptEdit *e = script_edit(g, script);
     if (!e) { err = "no script " + script; return false; }
     LuaProto *into = nullptr;
-    for (const LuaMethod &m : e->methods) if (m.name == method) into = proto_at(e->code, m.path);
+    bool top = false;  // (made in the chunk's main function: its locals reachable)
+    for (const LuaMethod &m : e->methods) if (m.name == method) into = proto_at(e->code, m.path), top = m.path.size() == 1;
     if (!into) { err = script_class(script) + " has no method " + method; return false; }
-    if (!replace_method(into, kSourcePrelude + source + "\nend\n", script, err)) {
+    // the commands it calls (r20.Cls.Name(...)) must be ones this chunk has: Haxe kept only those its own code uses, any
+    // other is nil in the game
+    std::set<std::string> have, classes;
+    for (const EvCommandInfo &c : script_commands(g, script)) have.insert(c.cls + "." + c.name), classes.insert(c.cls);
+    auto check = [&](const LuaProto &fn, std::string &why) {
+        std::function<bool(const LuaProto &)> walk = [&](const LuaProto &f) {
+            auto kstr = [&](uint32_t rk) -> const std::string * {
+                return (rk & 0x100) && (rk & 0xff) < f.k.size() && f.k[rk & 0xff].kind == LuaConst::Str ? &f.k[rk & 0xff].s : nullptr;
+            };
+            for (size_t pc = 0; pc < f.code.size(); pc++) {
+                uint32_t i = f.code[pc], a = (i >> 6) & 0xff, b = (i >> 23) & 0x1ff, c = (i >> 14) & 0x1ff;
+                const std::string *cls = (i & 0x3f) == 6 ? kstr(c) : nullptr;  // (GETTABUP r20[Cls])
+                if (!cls || b >= f.upnames.size() || f.upnames[b] != "r20" || (*cls)[0] == '_' || pc + 1 >= f.code.size()) continue;
+                uint32_t j = f.code[pc + 1], op = j & 0x3f;
+                const std::string *name = (op == 7 || op == 12) && ((j >> 23) & 0x1ff) == a ? kstr((j >> 14) & 0x1ff) : nullptr;  // (GETTABLE / SELF [Name])
+                if (!name) continue;
+                uint32_t r = (j >> 6) & 0xff;
+                bool called = op == 12;
+                for (size_t q = pc + 2; q < f.code.size() && !called; q++) {  // (its result called before it's written over)
+                    uint32_t k = f.code[q];
+                    if (((k >> 6) & 0xff) != r) continue;
+                    called = (k & 0x3f) == 36;  // (CALL)
+                    break;
+                }
+                if (!called || have.count(*cls + "." + *name)) continue;
+                int line = pc + 1 < f.lines.size() ? f.lines[pc + 1] - kPreludeLines : 0;
+                why = (line > 0 ? "line " + std::to_string(line) + ": " : std::string()) + "r20." + *cls + "." + *name + " isn't in this script: " +
+                      (classes.count(*cls) ? "its chunk has no such command" : "its chunk has no " + *cls) +
+                      " (each script carries only the commands its own code uses: make the event from one that uses it)";
+                return false;
+            }
+            for (const LuaProto &p : f.protos) if (!walk(p)) return false;
+            return true;
+        };
+        return walk(fn);
+    };
+    if (!replace_method(into, kSourcePrelude + source + "\nend\n", script, err, top ? &e->code : nullptr, check)) {
         // Lua's "legends_studio:7: ... near ..." -> "line 3: ..." (the wrapper's lines before the source's taken off; an
         // error at the wrapper's own end - a stray end in the source - told at the source's last line)
         static const std::regex at(R"(legends_studio:(\d+):)");
@@ -1061,6 +1116,10 @@ bool EventData::save(Game &g, std::string &err) {
         for (const auto &[method, src] : e.sources) {
             std::string f = dir + "/" + e.name + "." + method + ".lua";
             if (!dir.empty() && !write_file(f, (const uint8_t *)src.data(), src.size())) { err = "can't write " + f; return false; }
+        }
+        for (const LuaMethod &m : e.methods) {  // (a method back to the game's code - undone: no source of the user's left behind)
+            std::error_code ec;
+            if (!dir.empty() && !e.sources.count(m.name)) std::filesystem::remove(dir + "/" + e.name + "." + m.name + ".lua", ec);
         }
         e.dirty = false;
     }

@@ -39,6 +39,7 @@ struct State {
     std::string code_err;     // (the last Apply's compile error, "" none)
     std::vector<EvCommandInfo> cmds;  // (the commands the script's chunk has)
     std::string cmds_of;
+    bool cmd_helpers = false;
     char cmd_filter[64] = "";
     std::string copied;       // (the command just copied to the clipboard, and when)
     double copied_at = 0;
@@ -461,7 +462,7 @@ void code_editor(Game &g, const std::string &script) {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", g_ev.code_own ? "your code" : "a starter: what it does now, as comments");
+    ImGui::TextDisabled("%s", g_ev.code_own ? "your code" : "the game's code, as source (Apply to make it yours)");
     ImGui::InputTextMultiline("##code", g_ev.code_buf.data(), g_ev.code_buf.capacity() + 1, ImVec2(-1, box_h),
                               ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_AllowTabInput, grow_string, &g_ev.code_buf);
     if (ImGui::Button("Apply")) {
@@ -486,11 +487,16 @@ void code_editor(Game &g, const std::string &script) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
     ImGui::TextWrapped("Click one to copy its call. A script can only use the commands its own chunk has: make the event from a script that uses what you need.");
     ImGui::PopStyleColor();
+    ImGui::Checkbox("helpers too", &g_ev.cmd_helpers);
+    ImGui::SetItemTooltip("Also the package's own helpers (constructors, __ functions, the classes that aren't commands)");
     std::string want = lower(g_ev.cmd_filter);
     ImGui::BeginChild("##cmdl", ImVec2(0, 0), ImGuiChildFlags_Borders);
     int shown = 0;
     for (const EvCommandInfo &c : g_ev.cmds) {
         std::string full = c.cls + "." + c.name;
+        bool command = c.cls.size() > 7 && c.cls.compare(c.cls.size() - 7, 7, "Command") == 0 && c.name.rfind("__", 0) != 0 && c.name != "new" &&
+                       c.name != "super" && c.name != "Initialize";
+        if (!command && !g_ev.cmd_helpers) continue;  // (the commands an event calls: <...>Command's own functions)
         if (!want.empty() && lower(full).find(want) == std::string::npos) continue;
         std::string label = full + "  (" + std::to_string(c.nparams) + (c.varargs ? " + ..." : "") + ")";
         if (ImGui::Selectable(label.c_str(), g_ev.copied == full)) ImGui::SetClipboardText(("r20." + full + "(").c_str()), g_ev.copied = full, g_ev.copied_at = ImGui::GetTime();
