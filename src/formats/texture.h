@@ -50,6 +50,10 @@ uint16_t float_to_half(float f);
 bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w, uint32_t h, std::vector<uint8_t> &rgba,
                    std::string &err);
 
+// BC7 encoded, mode 6 (one subset, RGBA endpoints of 7 bits + a p-bit, 4-bit indices): a 4x4 block of RGBA8 pixels
+// (rows of 4) -> 16 bytes. Good for smooth data (splat weights); the decoder gives back within a few steps of each value
+void bc7_encode_block(const uint8_t rgba[64], uint8_t out[16]);
+
 // PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)
 bool png_read(const Bytes &file, std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, std::string &err);
 bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h);

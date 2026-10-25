@@ -22,7 +22,8 @@
     X(PFNGLUNIFORM1IPROC, glUniform1i) X(PFNGLUNIFORM1FPROC, glUniform1f) X(PFNGLUNIFORM4FVPROC, glUniform4fv)          \
     X(PFNGLGENERATEMIPMAPPROC, glGenerateMipmap) X(PFNGLGETSTRINGIPROC, glGetStringi)                                    \
     X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor) X(PFNGLDRAWELEMENTSINSTANCEDPROC, glDrawElementsInstanced)    \
-    X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray) X(PFNGLBUFFERSUBDATAPROC, glBufferSubData)
+    X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray) X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) \
+    X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, glCompressedTexSubImage2D)
 
 #define LS_GL_DECLARE(type, name) extern type ls_##name;
 LS_GL_FUNCS(LS_GL_DECLARE)

@@ -1488,6 +1488,90 @@ int main(int argc, char **argv) {
             std::printf("%-40s %-8s %ux%u mips %u\n", ti.name.c_str(), f.c_str(), ti.width, ti.height, ti.mips);
         }
         for (auto &[f, n] : fmts) std::printf("  %s: %d\n", f.c_str(), n);
+    } else if (cmd == "bc7test" && argc - a > 2) {  // bc7test <file.bntx> [layer]: every block re-encoded (bc7_encode_block), the error
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b, lin;
+        Bntx t;
+        uint32_t w, h;
+        int layer = argc - a > 3 ? std::atoi(argv[a + 3]) : 0;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !t.parse(b, err) || !t.mip_linear(0, 0, layer, lin, w, h, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        TexFormat f = tex_format(t.tex[0].format);
+        std::vector<uint8_t> px, px2;
+        if (!decode_blocks(f, lin.data(), lin.size(), w, h, px, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bytes enc(lin.size());
+        uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+        for (uint32_t by = 0; by < bh; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                uint8_t blk[64];
+                for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) std::memcpy(blk + (y * 4 + x) * 4, &px[((size_t)(by * 4 + y) * w + bx * 4 + x) * 4], 4);
+                bc7_encode_block(blk, &enc[((size_t)by * bw + bx) * 16]);
+            }
+        if (!decode_blocks(f, enc.data(), enc.size(), w, h, px2, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        double se = 0;
+        int worst = 0;
+        for (size_t i = 0; i < px.size(); i++) { int d = std::abs((int)px[i] - (int)px2[i]); se += d * d; worst = std::max(worst, d); }
+        size_t bad = 0;  // (blocks off by more than 24 somewhere)
+        for (uint32_t by = 0; by < bh; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                int m = 0;
+                for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) for (int c = 0; c < 4; c++) {
+                    size_t i = ((size_t)(by * 4 + y) * w + bx * 4 + x) * 4 + c;
+                    m = std::max(m, std::abs((int)px[i] - (int)px2[i]));
+                }
+                bad += m > 24;
+            }
+        std::printf("%zu of %u blocks off by more than 24\n", bad, bw * bh);
+        double rmse = std::sqrt(se / px.size());
+        std::printf("%ux%u layer %d: re-encoded, RMSE %.2f, PSNR %.1f dB, worst %d\n", w, h, layer, rmse, 20 * std::log10(255.0 / std::max(rmse, 1e-9)), worst);
+    } else if (cmd == "terrainpaint" && argc - a > 6) {  // --mod <dir> terrainpaint <area> x z radius <layer #|name> [strength 0..1]: painted, saved
+        TerrainEdit &te = terrain_edit();
+        if (!te.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        float x = (float)std::atof(argv[a + 3]), z = (float)std::atof(argv[a + 4]), r = (float)std::atof(argv[a + 5]);
+        std::string ln = argv[a + 6];
+        int layer = std::isdigit((unsigned char)ln[0]) ? std::atoi(ln.c_str()) : -1;
+        for (size_t i = 0; i < te.layers().size() && layer < 0; i++) if (te.layers()[i].find(ln) != std::string::npos) layer = (int)i;
+        float st = argc - a > 7 ? (float)std::atof(argv[a + 7]) : 1;
+        int before = te.layer_at(x, z);
+        auto ch = te.paint(x, z, r, st, layer);
+        if (ch.empty() || !te.save(g, err)) { std::fprintf(stderr, "not painted: %s\n", ch.empty() ? "nothing there (or no such layer)" : err.c_str()); return 1; }
+        std::printf("painted %s at %.1f %.1f (r %.0f m, %zu chunk(s)): the heaviest layer there %s -> %s; saved\n", te.layers()[(size_t)layer].c_str(), x, z, r, ch.size(),
+                    before >= 0 ? te.layers()[(size_t)before].c_str() : "-", te.layers()[(size_t)te.layer_at(x, z)].c_str());
+    } else if (cmd == "terraininfo" && argc - a > 2) {  // terraininfo <Arceus area>: its chunks, the first one's material (its layers)
+        TerrainEdit &te = terrain_edit();
+        if (!te.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const TerrainChunk &c : te.chunks()) std::printf("%s  %ux%u at %.0f %.0f, cell %.3f x %.1f\n", c.base.c_str(), c.nx, c.nz, c.ox, c.oz, c.cx, c.cy);
+        {  // (the splat map's rows: which way they run - its cliff weight against the slope, rows as z or as 1 - z)
+            const TerrainChunk &c = te.chunks()[0];
+            for (int flip = 0; flip < 4 && c.sw; flip++) {
+                double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+                int n = 0;
+                for (uint32_t r = 8; r + 8 < c.sh; r += 7)
+                    for (uint32_t col = 8; col + 8 < c.sw; col += 7) {
+                        float u = (col + 0.5f) / c.sw, v = (r + 0.5f) / c.sh;
+                        if (flip & 1) v = 1 - v;
+                        if (flip & 2) u = 1 - u;
+                        uint32_t x = (uint32_t)(u * (c.nx - 1)), z = (uint32_t)(v * (c.nz - 1));
+                        float dx = (c.height(x + 1, z) - c.height(x - 1, z)) / (2 * c.cx), dz = (c.height(x, z + 1) - c.height(x, z - 1)) / (2 * c.cz);
+                        double slope = std::sqrt(dx * dx + dz * dz), cl = c.sp[0][((size_t)r * c.sw + col) * 4];
+                        sx += slope, sy += cl, sxx += slope * slope, syy += cl * cl, sxy += slope * cl, n++;
+                    }
+                double cov = sxy / n - sx / n * sy / n, vx = sxx / n - sx / n * sx / n, vy = syy / n - sy / n * sy / n;
+                std::printf("splat rows as %s, columns as %s: the cliff weight's correlation with the slope %.3f\n", flip & 1 ? "1 - z" : "z", flip & 2 ? "1 - x" : "x", cov / std::sqrt(vx * vy));
+            }
+        }
+        std::string mp = te.chunks()[0].base + ".trmtr";
+        int mi = g.find(fnv1a64(mp));
+        Bytes mb;
+        std::vector<Material> ms;
+        if (mi < 0 || !g.read(g.files()[(size_t)mi], mb, err) || !parse_materials(mb, mp, ms, err)) { std::fprintf(stderr, "%s: %s\n", mp.c_str(), err.c_str()); return 1; }
+        for (const Material &m : ms) {
+            std::printf("%s: %s\n", m.name.c_str(), m.shader.c_str());
+            for (auto &[k, v] : m.options) std::printf("  opt %s = %s\n", k.c_str(), v.c_str());
+            for (auto &[k, v] : m.textures) std::printf("  tex %s = %s\n", k.c_str(), v.c_str());
+            for (auto &[k, v] : m.ints) std::printf("  int %s = %d\n", k.c_str(), v);
+            for (auto &[k, v] : m.floats) std::printf("  float %s = %g\n", k.c_str(), v);
+            for (auto &[k, v] : m.vec4s) std::printf("  vec4 %s = %g %g %g %g\n", k.c_str(), v[0], v[1], v[2], v[3]);
+        }
     } else if (cmd == "terraincheck" && argc - a > 2) {  // terraincheck <chunk base>: its heightfield against its heightmap and normal map
         std::string base = argv[a + 2];
         Bytes hf, hm, nm;
@@ -1739,7 +1823,13 @@ int main(int argc, char **argv) {
             uint32_t lw, lh;
             if (t.mip_linear(0, 0, 0, lin, lw, lh, err)) write_file(raw, lin.data(), lin.size());
         }
-        std::printf("%s: %ux%u %s%s, %u mips -> %s\n", t.tex[0].name.c_str(), w, h, tex_format(t.tex[0].format).name, tex_format(t.tex[0].format).srgb ? " sRGB" : "", t.tex[0].mips, argv[a + 3]);
+        std::printf("%s: %ux%u %s%s, %u mips, %u layers -> %s\n", t.tex[0].name.c_str(), w, h, tex_format(t.tex[0].format).name, tex_format(t.tex[0].format).srgb ? " sRGB" : "", t.tex[0].mips, t.tex[0].layers, argv[a + 3]);
+        for (size_t k = 1; k < t.tex.size(); k++) {  // (the file's other textures: beside it, "<out>.<k>.png")
+            if (!t.rgba((int)k, 0, px, w, h, err)) continue;
+            std::string o = std::string(argv[a + 3]) + "." + std::to_string(k) + ".png";
+            png_write(o.c_str(), px.data(), w, h);
+            std::printf("%s: %ux%u %s -> %s\n", t.tex[k].name.c_str(), w, h, tex_format(t.tex[k].format).name, o.c_str());
+        }
     } else if (cmd == "texput" && argc - a > 3) {  // --mod <dir> texput <file.bntx> <in.png>: a custom texture in its place
         int fi = g.find(fnv1a64(argv[a + 2]));
         Bytes b, png, out;

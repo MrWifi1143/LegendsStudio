@@ -198,11 +198,21 @@ private:
     bool sculpt_ = false, stroking_ = false;
     int sculpt_mode_ = 0;
     float sculpt_radius_ = 8, sculpt_strength_ = 3, sculpt_level_ = 0;
-    struct ChunkState { int chunk; Bytes hf, lh, ln; };
+    struct ChunkState { int chunk; Bytes hf, lh, ln, sl0, sl1; std::vector<uint8_t> sp0, sp1; };
+    int paint_layer_ = 1;  // (Paint: the ground layer brushed in)
+    void paint_refresh(int chunk, uint32_t bx0, uint32_t by0, uint32_t bx1, uint32_t by1);  // (its splat map's textures there)
     std::vector<ChunkState> stroke_before_;
     void sculpt_ui(Game &g);
 public:
     // (tests: one stroke of the brush at x z - raise by metres)
+    void paint_test(Game &g, float x, float z, int layer, float radius) {  // (tests: one full-strength stroke)
+        sculpt_ = true, sculpt_mode_ = 4, paint_layer_ = layer, sculpt_radius_ = radius;
+        float p[3] = {x, 0, z}, keep = sculpt_strength_;
+        sculpt_strength_ = 4;
+        sculpt_at(g, p, 1.0f);
+        sculpt_end();
+        sculpt_strength_ = keep;
+    }
     void sculpt_test(Game &g, float x, float z, float metres) { sculpt_ = true; float p[3] = {x, 0, z}; sculpt_at(g, p, metres / sculpt_strength_); sculpt_end(); }
 private:
     void sculpt_at(Game &g, const float p[3], float dt);

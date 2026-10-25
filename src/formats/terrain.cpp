@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "../fb/flatbuf.h"
+#include "material.h"
 
 namespace ls {
 
@@ -56,6 +57,30 @@ bool TerrainEdit::load(Game &g, const std::string &area, std::string &err) {
             if (c.nx < 2 || hv.count < c.nx * c.nz || c.hmap.tex[0].width != c.nx || c.hmap.tex[0].height != c.nz ||
                 c.nmap.tex[0].width != c.nx || c.nmap.tex[0].height != c.nz) { err = c.base + ": its maps aren't its heightfield's size"; continue; }
             c.ox = ci * (c.nx - 1) * c.cx, c.oz = ri * (c.nz - 1) * c.cz;
+            // its splat map (painting): both layers' blocks and their pixels
+            Bytes sb;
+            std::string e2;
+            if (read_path(g, c.base + "_splat_alpha.bntx", sb, e2) && c.splat.parse(sb, e2) && !c.splat.tex.empty() &&
+                tex_format(c.splat.tex[0].format).kind == TexFormat::BC7 && c.splat.tex[0].layers >= 2) {
+                uint32_t w2, h2;
+                bool ok = true;
+                for (int L = 0; L < 2 && ok; L++)
+                    ok = c.splat.mip_linear(0, 0, L, c.sl[L], w2, h2, e2) && decode_blocks(tex_format(c.splat.tex[0].format), c.sl[L].data(), c.sl[L].size(), w2, h2, c.sp[L], e2);
+                if (ok && w2 % 4 == 0 && h2 % 4 == 0) c.sw = w2, c.sh = h2;
+            }
+            if (layers_.empty()) {  // (the ground layers: the first chunk's material's)
+                Bytes mb;
+                std::vector<Material> ms;
+                if (read_path(g, c.base + ".trmtr", mb, e2) && parse_materials(mb, c.base + ".trmtr", ms, e2))
+                    for (const Material &m : ms)
+                        for (int i = 0; i < 8; i++) {
+                            auto it = m.textures.find("SplatColor" + std::to_string(i));
+                            if (it == m.textures.end()) break;
+                            std::string nm = it->second.substr(it->second.rfind('/') + 1);
+                            if (nm.size() > 9 && nm.compare(nm.size() - 9, 9, "_alb.bntx") == 0) nm.resize(nm.size() - 9);
+                            layers_.push_back(nm);
+                        }
+            }
             chunks_.push_back(std::move(c));
         }
     }
@@ -128,13 +153,81 @@ std::vector<TerrainEdit::Changed> TerrainEdit::brush(float x, float z, float rad
     return out;
 }
 
+std::vector<TerrainEdit::Painted> TerrainEdit::paint(float x, float z, float radius, float strength, int layer) {
+    std::vector<Painted> out;
+    int nl = std::max(1, (int)layers_.size());
+    if (layer < 0 || layer >= std::min(nl, 8)) return out;
+    for (size_t k = 0; k < chunks_.size(); k++) {
+        TerrainChunk &c = chunks_[k];
+        if (!c.sw) continue;
+        float W = (c.nx - 1) * c.cx, D = (c.nz - 1) * c.cz;
+        // (texel centres: column = u * width, row = v * height - as the heights run)
+        auto tx = [&](float wx) { return (wx - c.ox) / W * c.sw - 0.5f; };
+        auto ty = [&](float wz) { return (wz - c.oz) / D * c.sh - 0.5f; };
+        int x0 = (int)std::floor(tx(x - radius)), x1 = (int)std::ceil(tx(x + radius));
+        int y0 = (int)std::floor(ty(z - radius)), y1 = (int)std::ceil(ty(z + radius));
+        x0 = std::max(x0, 0), y0 = std::max(y0, 0), x1 = std::min(x1, (int)c.sw - 1), y1 = std::min(y1, (int)c.sh - 1);
+        if (x0 > x1 || y0 > y1) continue;
+        bool any = false;
+        for (int yy = y0; yy <= y1; yy++)
+            for (int xx = x0; xx <= x1; xx++) {
+                float wx = c.ox + (xx + 0.5f) / c.sw * W, wz = c.oz + (yy + 0.5f) / c.sh * D;
+                float d = std::sqrt((wx - x) * (wx - x) + (wz - z) * (wz - z));
+                if (d >= radius) continue;
+                float a = std::min(1.0f, strength * (0.5f + 0.5f * std::cos(3.14159265f * d / radius)));
+                uint8_t *p[8];
+                for (int ch = 0; ch < 8; ch++) p[ch] = &c.sp[ch / 4][((size_t)yy * c.sw + xx) * 4 + ch % 4];
+                float w[8], others = 0;
+                for (int ch = 0; ch < nl; ch++) w[ch] = *p[ch], others += ch == layer ? 0 : w[ch];
+                float nw = w[layer] + (255 - w[layer]) * a, scale = others > 0 ? (255 - nw) / others : 0;
+                int sum = 0, put[8];
+                for (int ch = 0; ch < nl; ch++) put[ch] = ch == layer ? 0 : (int)std::lround(w[ch] * scale), sum += put[ch];
+                put[layer] = std::clamp(255 - sum, 0, 255);  // (the rest: the sum stays 255)
+                for (int ch = 0; ch < nl; ch++) *p[ch] = (uint8_t)put[ch];
+                any = true;
+            }
+        if (!any) continue;
+        // the blocks it touched, encoded again (both layers: the others' weights moved too)
+        uint32_t bx0 = (uint32_t)x0 / 4, by0 = (uint32_t)y0 / 4, bx1 = (uint32_t)x1 / 4, by1 = (uint32_t)y1 / 4, bw = c.sw / 4;
+        for (int L = 0; L < 2; L++)
+            for (uint32_t by = by0; by <= by1; by++)
+                for (uint32_t bx = bx0; bx <= bx1; bx++) {
+                    uint8_t blk[64];
+                    for (int r = 0; r < 4; r++) std::memcpy(blk + r * 16, &c.sp[L][((size_t)(by * 4 + r) * c.sw + bx * 4) * 4], 16);
+                    bc7_encode_block(blk, &c.sl[L][((size_t)by * bw + bx) * 16]);
+                }
+        c.splat_dirty = true;
+        out.push_back(Painted{(int)k, bx0, by0, bx1, by1});
+    }
+    return out;
+}
+
+int TerrainEdit::layer_at(float x, float z) const {
+    for (const TerrainChunk &c : chunks_) {
+        if (!c.sw) continue;
+        float u = (x - c.ox) / ((c.nx - 1) * c.cx), v = (z - c.oz) / ((c.nz - 1) * c.cz);
+        if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
+        size_t i = (size_t)(v * c.sh) * c.sw + (size_t)(u * c.sw);
+        int best = -1, bw = -1, nl = std::max(1, (int)layers_.size());
+        for (int ch = 0; ch < std::min(nl, 8); ch++) if (c.sp[ch / 4][i * 4 + ch % 4] > bw) bw = c.sp[ch / 4][i * 4 + ch % 4], best = ch;
+        return best;
+    }
+    return -1;
+}
+
 bool TerrainEdit::dirty() const {
-    for (const TerrainChunk &c : chunks_) if (c.dirty) return true;
+    for (const TerrainChunk &c : chunks_) if (c.dirty || c.splat_dirty) return true;
     return false;
 }
 
 bool TerrainEdit::save(Game &g, std::string &err) {
     for (TerrainChunk &c : chunks_) {
+        if (c.splat_dirty) {  // (its splat map: both layers back into the file)
+            if (!c.splat.mip_store(0, 0, 0, c.sl[0], err) || !c.splat.mip_store(0, 0, 1, c.sl[1], err)) return false;
+            int i = g.find(fnv1a64(c.base + "_splat_alpha.bntx"));
+            if (i < 0 || !g.write_mod(g.files()[i], c.splat.file, err)) { if (err.empty()) err = "no " + c.base + "_splat_alpha.bntx"; return false; }
+            c.splat_dirty = false;
+        }
         if (!c.dirty) continue;
         if (!c.hmap.mip_store(0, 0, 0, c.lh, err) || !c.nmap.mip_store(0, 0, 0, c.ln, err)) return false;
         for (auto [path, bytes] : {std::make_pair(c.base + ".trhf", &c.hf), std::make_pair(c.base + "_heightmap.bntx", &c.hmap.file),

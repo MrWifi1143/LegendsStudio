@@ -426,6 +426,192 @@ static std::vector<uint8_t> half(const std::vector<uint8_t> &src, uint32_t w, ui
     return o;
 }
 
+namespace {
+// one subset of a block fitted as BC7 does: its pixels' colours as points on a line between two endpoints of cbits
+// bits + a p-bit each, at 2^ibits steps. The error, the endpoints (q: the bits, p: the p-bits), each member's index
+struct Bc7Fit { long err = -1; int q[2][4] = {}, p[2] = {0, 0}; int idx[16] = {}; };
+
+int bc7_expand(int q, int p, int cbits) {  // (the endpoint's 8-bit value, as the decoder makes it)
+    int v = q << 1 | p, n = cbits + 1;
+    return n >= 8 ? v : (v << (8 - n)) | (v >> (2 * n - 8));
+}
+
+// (chans: which of the pixel's channels, nch of them; pbit: each endpoint has a p-bit, else cbits are all its bits)
+Bc7Fit bc7_fit(const uint8_t px[64], const int *mem, int n, int cbits, int ibits, const int *chans = nullptr, int nch = 4, bool pbit = true) {
+    static const int kAll[4] = {0, 1, 2, 3};
+    if (!chans) chans = kAll;
+    const uint8_t *w = ibits == 2 ? bc7::w2 : bc7::w4;
+    int steps = 1 << ibits, qmax = (1 << cbits) - 1;
+    auto P = [&](int i, int c) { return (int)px[mem[i] * 4 + chans[c]]; };
+    auto expand = [&](int q, int pb) {
+        if (pbit) return bc7_expand(q, pb, cbits);
+        return cbits >= 8 ? q : (q << (8 - cbits)) | (q >> (2 * cbits - 8));
+    };
+    float mean[4] = {0, 0, 0, 0};
+    for (int i = 0; i < n; i++) for (int c = 0; c < nch; c++) mean[c] += P(i, c) / (float)n;
+    float cov[4][4] = {};
+    for (int i = 0; i < n; i++)
+        for (int a = 0; a < nch; a++)
+            for (int b = 0; b < nch; b++) cov[a][b] += (P(i, a) - mean[a]) * (P(i, b) - mean[b]);
+    // the main axis: power iteration, started from the covariance's widest column (splat weights add up to a
+    // constant: (1, 1, 1, 1) is often across their spread, not along it)
+    int wide = 0;
+    for (int a = 1; a < nch; a++) if (cov[a][a] > cov[wide][wide]) wide = a;
+    float axis[4] = {cov[0][wide], cov[1][wide], cov[2][wide], cov[3][wide]};
+    if (cov[wide][wide] < 1e-6f) axis[0] = axis[1] = axis[2] = axis[3] = 0.5f;
+    for (int it = 0; it < 12; it++) {
+        float nx[4] = {0, 0, 0, 0}, l = 0;
+        for (int a = 0; a < nch; a++) for (int b = 0; b < nch; b++) nx[a] += cov[a][b] * axis[b];
+        for (int a = 0; a < nch; a++) l += nx[a] * nx[a];
+        if (l < 1e-12f) break;
+        l = std::sqrt(l);
+        for (int a = 0; a < nch; a++) axis[a] = nx[a] / l;
+    }
+    float tmin = 1e9f, tmax = -1e9f;
+    for (int i = 0; i < n; i++) {
+        float t = 0;
+        for (int c = 0; c < nch; c++) t += (P(i, c) - mean[c]) * axis[c];
+        tmin = std::min(tmin, t), tmax = std::max(tmax, t);
+    }
+    float e[2][4];
+    for (int c = 0; c < nch; c++) e[0][c] = std::clamp(mean[c] + tmin * axis[c], 0.0f, 255.0f), e[1][c] = std::clamp(mean[c] + tmax * axis[c], 0.0f, 255.0f);
+    Bc7Fit best;
+    for (int round = 0; round < 3; round++) {
+        for (int p0 = 0; p0 < (pbit ? 2 : 1); p0++)
+            for (int p1 = 0; p1 < (pbit ? 2 : 1); p1++) {
+                Bc7Fit f;
+                f.p[0] = p0, f.p[1] = p1;
+                int v[2][4];
+                for (int k = 0; k < 2; k++)
+                    for (int c = 0; c < nch; c++) {  // (the nearest the bits can make)
+                        int pk = f.p[k], q = pbit ? (int)std::lround((e[k][c] / 255.0f * ((2 << cbits) - 1) - pk) / 2) : (int)std::lround(e[k][c] / 255.0f * qmax), bq = 0, bd = 1 << 30;
+                        for (int t = q - 1; t <= q + 1; t++) {
+                            int tq = std::clamp(t, 0, qmax), d = std::abs(expand(tq, pk) - (int)std::lround(e[k][c]));
+                            if (d < bd) bd = d, bq = tq;
+                        }
+                        f.q[k][c] = bq, v[k][c] = expand(bq, pk);
+                    }
+                int pal[16][4];
+                for (int k = 0; k < steps; k++)
+                    for (int c = 0; c < nch; c++) pal[k][c] = (v[0][c] * (64 - w[k]) + v[1][c] * w[k] + 32) >> 6;
+                f.err = 0;
+                for (int i = 0; i < n; i++) {
+                    long bd = -1;
+                    for (int k = 0; k < steps; k++) {
+                        long d = 0;
+                        for (int c = 0; c < nch; c++) { long x = P(i, c) - pal[k][c]; d += x * x; }
+                        if (bd < 0 || d < bd) bd = d, f.idx[i] = k;
+                    }
+                    f.err += bd;
+                }
+                if (best.err < 0 || f.err < best.err) best = f;
+            }
+        if (best.err == 0) break;
+        // the endpoints again by least squares for these indices: px = (1 - t) e0 + t e1
+        float aa = 0, ab = 0, bb = 0, ax[4] = {0, 0, 0, 0}, bx[4] = {0, 0, 0, 0};
+        for (int i = 0; i < n; i++) {
+            float t = w[best.idx[i]] / 64.0f, s0 = 1 - t;
+            aa += s0 * s0, ab += s0 * t, bb += t * t;
+            for (int c = 0; c < nch; c++) ax[c] += s0 * P(i, c), bx[c] += t * P(i, c);
+        }
+        float det = aa * bb - ab * ab;
+        if (std::fabs(det) < 1e-6f) break;
+        for (int c = 0; c < nch; c++) {
+            e[0][c] = std::clamp((ax[c] * bb - bx[c] * ab) / det, 0.0f, 255.0f);
+            e[1][c] = std::clamp((bx[c] * aa - ax[c] * ab) / det, 0.0f, 255.0f);
+        }
+    }
+    return best;
+}
+
+struct Bc7Out {
+    uint8_t *o;
+    int pos = 0;
+    void put(uint32_t v, int n) { for (int i = 0; i < n; i++, pos++) if (v >> i & 1) o[pos >> 3] |= (uint8_t)(1 << (pos & 7)); }
+};
+}  // namespace
+
+void bc7_encode_block(const uint8_t px[64], uint8_t out[16]) {
+    // mode 6: the whole block on one line (7-bit endpoints, 16 steps)
+    int all[16];
+    for (int i = 0; i < 16; i++) all[i] = i;
+    Bc7Fit m6 = bc7_fit(px, all, 16, 7, 4);
+    // mode 7: two lines, the block split by one of BC7's 64 partitions (5-bit endpoints, 4 steps) - where layers meet
+    long best7 = -1;
+    int bpart = 0;
+    Bc7Fit b7[2];
+    if (m6.err > 16 * 4 * 4)  // (worth it only where one line is off by more than about 2 a channel)
+        for (int part = 0; part < 64; part++) {
+            int mem[2][16], cnt[2] = {0, 0};
+            for (int i = 0; i < 16; i++) { int sub = (bc7::part2[part] >> i) & 1; mem[sub][cnt[sub]++] = i; }
+            Bc7Fit f0 = bc7_fit(px, mem[0], cnt[0], 5, 2), f1 = bc7_fit(px, mem[1], cnt[1], 5, 2);
+            long e = f0.err + f1.err;
+            if (best7 < 0 || e < best7) best7 = e, bpart = part, b7[0] = f0, b7[1] = f1;
+        }
+    // mode 5: one channel on a line of its own (rotated into the alpha's place: 8-bit ends), the other three on
+    // another (7-bit), 4 steps each - where one layer comes and goes against the rest
+    long best5 = -1;
+    int brot = 0;
+    Bc7Fit b5c, b5a;
+    if (m6.err > 16 * 4 * 4)
+        for (int rot = 0; rot < 4; rot++) {
+            int sep = rot ? rot - 1 : 3, col[3], nc = 0;
+            for (int c = 0; c < 4; c++) if (c != sep) col[nc++] = c;
+            Bc7Fit fc = bc7_fit(px, all, 16, 7, 2, col, 3, false), fa = bc7_fit(px, all, 16, 8, 2, &sep, 1, false);
+            if (best5 < 0 || fc.err + fa.err < best5) best5 = fc.err + fa.err, brot = rot, b5c = fc, b5a = fa;
+        }
+    std::memset(out, 0, 16);
+    Bc7Out w{out};
+    if (best5 >= 0 && best5 < m6.err && (best7 < 0 || best5 <= best7)) {
+        // (stored: the colour channels in order with the separate one's place taken by alpha - the decoder swaps them back)
+        int sep = brot ? brot - 1 : 3, cslot[3], nc = 0;
+        for (int c = 0; c < 4; c++) if (c != sep) cslot[nc++] = c;
+        int q3[2][3];  // (R, G, B as stored: channel sep's place holds the original alpha)
+        for (int k = 0; k < 2; k++)
+            for (int c = 0; c < 3; c++) {
+                int orig = c == sep ? 3 : c;  // (stored channel c holds original channel orig)
+                for (int j = 0; j < 3; j++) if (cslot[j] == orig) q3[k][c] = b5c.q[k][j];
+            }
+        if (b5c.idx[0] >= 2) { for (int c = 0; c < 3; c++) std::swap(q3[0][c], q3[1][c]); for (int &i : b5c.idx) i = 3 - i; }
+        if (b5a.idx[0] >= 2) { std::swap(b5a.q[0][0], b5a.q[1][0]); for (int &i : b5a.idx) i = 3 - i; }
+        w.put(1u << 5, 6);
+        w.put((uint32_t)brot, 2);
+        for (int c = 0; c < 3; c++) w.put((uint32_t)q3[0][c], 7), w.put((uint32_t)q3[1][c], 7);
+        w.put((uint32_t)b5a.q[0][0], 8), w.put((uint32_t)b5a.q[1][0], 8);
+        for (int i = 0; i < 16; i++) w.put((uint32_t)b5c.idx[i], i ? 2 : 1);
+        for (int i = 0; i < 16; i++) w.put((uint32_t)b5a.idx[i], i ? 2 : 1);
+        return;
+    }
+    if (best7 < 0 || m6.err <= best7) {
+        if (m6.idx[0] >= 8) {  // (the anchor's index has its top bit implied 0: swap the ends)
+            for (int c = 0; c < 4; c++) std::swap(m6.q[0][c], m6.q[1][c]);
+            std::swap(m6.p[0], m6.p[1]);
+            for (int &i : m6.idx) i = 15 - i;
+        }
+        w.put(1u << 6, 7);
+        for (int c = 0; c < 4; c++) w.put((uint32_t)m6.q[0][c], 7), w.put((uint32_t)m6.q[1][c], 7);
+        w.put((uint32_t)m6.p[0], 1), w.put((uint32_t)m6.p[1], 1);
+        for (int i = 0; i < 16; i++) w.put((uint32_t)m6.idx[i], i ? 4 : 3);
+        return;
+    }
+    // (each subset's anchor - pixel 0, and anchor2[part] - has its index's top bit implied 0)
+    int idx[16], k[2] = {0, 0};
+    for (int i = 0; i < 16; i++) { int sub = (bc7::part2[bpart] >> i) & 1; idx[i] = b7[sub].idx[k[sub]++]; }
+    for (int sub = 0; sub < 2; sub++) {
+        int anchor = sub ? bc7::anchor2[bpart] : 0;
+        if (idx[anchor] < 2) continue;
+        for (int c = 0; c < 4; c++) std::swap(b7[sub].q[0][c], b7[sub].q[1][c]);
+        std::swap(b7[sub].p[0], b7[sub].p[1]);
+        for (int i = 0; i < 16; i++) if (((bc7::part2[bpart] >> i) & 1) == sub) idx[i] = 3 - idx[i];
+    }
+    w.put(1u << 7, 8);
+    w.put((uint32_t)bpart, 6);
+    for (int c = 0; c < 4; c++)
+        for (int sub = 0; sub < 2; sub++) w.put((uint32_t)b7[sub].q[0][c], 5), w.put((uint32_t)b7[sub].q[1][c], 5);
+    for (int sub = 0; sub < 2; sub++) w.put((uint32_t)b7[sub].p[0], 1), w.put((uint32_t)b7[sub].p[1], 1);
+    for (int i = 0; i < 16; i++) w.put((uint32_t)idx[i], i == 0 || i == bc7::anchor2[bpart] ? 1 : 2);
+}
+
 bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes &out, std::string &err) const {
     if (t < 0 || t >= (int)tex.size()) { err = "no such texture"; return false; }
     if (tex.size() != 1) { err = "only single-texture BNTX files can be replaced"; return false; }

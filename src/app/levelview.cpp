@@ -789,17 +789,30 @@ void LevelView::sculpt_ui(Game &g) {
         if (terrain_edit().area() != level_->scene_path && !terrain_edit().load(g, level_->scene_path, err)) sculpt_ = false, status = "Can't sculpt: " + err;
         else status = "Sculpt: hold the left button on the terrain (its heights, as drawn and as walked on, and its normal map)";
     }
-    ImGui::SetItemTooltip("Raise, lower, smooth or flatten the terrain with the mouse (Ctrl+S saves it into the mod)");
+    ImGui::SetItemTooltip("Raise, lower, smooth or flatten the terrain with the mouse, or paint what covers it (Ctrl+S saves it into the mod)");
     if (!sculpt_) return;
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90);
-    ImGui::Combo("##sm", &sculpt_mode_, "Raise\0Lower\0Smooth\0Flatten\0");
+    ImGui::Combo("##sm", &sculpt_mode_, "Raise\0Lower\0Smooth\0Flatten\0Paint\0");
+    ImGui::SetItemTooltip("Paint: brush a ground layer (grass, sand, gravel, cliff...) over the terrain; Alt+click picks the one under the mouse");
+    if (sculpt_mode_ == 4) {
+        const std::vector<std::string> &ls = terrain_edit().layers();
+        if (paint_layer_ >= (int)ls.size()) paint_layer_ = 0;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(170);
+        if (ImGui::BeginCombo("##pl", ls.empty() ? "(no layers)" : ls[(size_t)paint_layer_].c_str())) {
+            for (size_t i = 0; i < ls.size(); i++)
+                if (ImGui::Selectable((ls[i] + (i == 0 ? "  (cliff: on slopes)" : "")).c_str(), (int)i == paint_layer_)) paint_layer_ = (int)i;
+            ImGui::EndCombo();
+        }
+    }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
     ImGui::SliderFloat("##sr", &sculpt_radius_, 1, 60, "radius %.0f m");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(130);
-    ImGui::SliderFloat("##ss", &sculpt_strength_, 0.2f, 20, sculpt_mode_ >= 2 ? "strength %.1f" : "%.1f m/s");
+    if (sculpt_mode_ == 4) ImGui::SliderFloat("##sp", &sculpt_strength_, 0.2f, 20, "strength %.1f");
+    else ImGui::SliderFloat("##ss", &sculpt_strength_, 0.2f, 20, sculpt_mode_ >= 2 ? "strength %.1f" : "%.1f m/s");
 }
 
 void LevelView::sculpt_at(Game &g, const float p[3], float dt) {
@@ -819,9 +832,36 @@ void LevelView::sculpt_at(Game &g, const float p[3], float dt) {
         if (p[0] + sculpt_radius_ < c.ox || p[2] + sculpt_radius_ < c.oz || p[0] - sculpt_radius_ > c.ox + (c.nx - 1) * c.cx ||
             p[2] - sculpt_radius_ > c.oz + (c.nz - 1) * c.cz) continue;
         if (std::none_of(stroke_before_.begin(), stroke_before_.end(), [&](const ChunkState &s) { return s.chunk == (int)k; }))
-            stroke_before_.push_back(ChunkState{(int)k, c.hf, c.lh, c.ln});
+            stroke_before_.push_back(ChunkState{(int)k, c.hf, c.lh, c.ln, c.sl[0], c.sl[1], c.sp[0], c.sp[1]});
+    }
+    if (sculpt_mode_ == 4) {  // (painting: strength a second, as weight)
+        if (ImGui::GetIO().KeyAlt) {  // (Alt: the layer under the mouse picked)
+            int l = te.layer_at(p[0], p[2]);
+            if (l >= 0) paint_layer_ = l, status = "Paint layer: " + te.layers()[(size_t)l];
+            return;
+        }
+        for (const TerrainEdit::Painted &pa : te.paint(p[0], p[2], sculpt_radius_, std::min(1.0f, sculpt_strength_ * dt * 0.25f), paint_layer_))
+            paint_refresh(pa.chunk, pa.bx0, pa.by0, pa.bx1, pa.by1);
+        return;
     }
     for (const TerrainEdit::Changed &ch : te.brush(p[0], p[2], sculpt_radius_, st, mode, sculpt_level_)) sculpt_refresh(ch.chunk, ch.x0, ch.z0, ch.x1, ch.z1);
+}
+
+void LevelView::paint_refresh(int chunk, uint32_t bx0, uint32_t by0, uint32_t bx1, uint32_t by1) {
+    TerrainEdit &te = terrain_edit();
+    if (chunk < 0 || chunk >= (int)te.chunks().size()) return;
+    const TerrainChunk &c = te.chunks()[(size_t)chunk];
+    if (!c.sw) return;
+    uint32_t bw = bx1 - bx0 + 1, bh = by1 - by0 + 1, cols = c.sw / 4;
+    std::vector<uint8_t> blocks((size_t)bw * bh * 16), px((size_t)bw * bh * 64);
+    for (int L = 0; L < 2; L++) {
+        for (uint32_t by = 0; by < bh; by++) {
+            std::memcpy(&blocks[(size_t)by * bw * 16], &c.sl[L][((size_t)(by0 + by) * cols + bx0) * 16], (size_t)bw * 16);
+            for (int r = 0; r < 4; r++)
+                std::memcpy(&px[((size_t)(by * 4 + r) * bw * 4) * 4], &c.sp[L][((size_t)((by0 + by) * 4 + r) * c.sw + bx0 * 4) * 4], (size_t)bw * 16);
+        }
+        textures().update_bc7(c.base + "_splat_alpha.bntx#" + std::to_string(L), bx0, by0, bw, bh, blocks.data(), px.data());
+    }
 }
 
 void LevelView::sculpt_refresh(int chunk, uint32_t x0, uint32_t z0, uint32_t x1, uint32_t z1) {
@@ -855,19 +895,25 @@ void LevelView::sculpt_end() {
     std::vector<ChunkState> before = std::move(stroke_before_), after;
     for (const ChunkState &s : before) {
         const TerrainChunk &c = te.chunks()[(size_t)s.chunk];
-        after.push_back(ChunkState{s.chunk, c.hf, c.lh, c.ln});
+        after.push_back(ChunkState{s.chunk, c.hf, c.lh, c.ln, c.sl[0], c.sl[1], c.sp[0], c.sp[1]});
     }
     if (before.empty()) return;
-    auto put = [this](const std::vector<ChunkState> &v) {
+    bool painted = sculpt_mode_ == 4;
+    auto put = [this, painted](const std::vector<ChunkState> &v) {
         TerrainEdit &t = terrain_edit();
         for (const ChunkState &s : v) {
             if (s.chunk >= (int)t.chunks().size()) continue;
             TerrainChunk &c = t.chunks()[(size_t)s.chunk];
+            if (painted) {
+                c.sl[0] = s.sl0, c.sl[1] = s.sl1, c.sp[0] = s.sp0, c.sp[1] = s.sp1, c.splat_dirty = true;
+                if (c.sw) paint_refresh(s.chunk, 0, 0, c.sw / 4 - 1, c.sh / 4 - 1);
+                continue;
+            }
             c.hf = s.hf, c.lh = s.lh, c.ln = s.ln, c.dirty = true;
             sculpt_refresh(s.chunk, 0, 0, c.nx - 1, c.nz - 1);
         }
     };
-    undo_stack().push({"sculpt the terrain", UndoOwner::Level, [put, before] { put(before); }, [put, after] { put(after); }});
+    undo_stack().push({painted ? "paint the terrain" : "sculpt the terrain", UndoOwner::Level, [put, before] { put(before); }, [put, after] { put(after); }});
 }
 
 // (an addition to the event files: undone by putting their bytes back)

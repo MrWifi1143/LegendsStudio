@@ -253,6 +253,11 @@ or **Flatten** (to the height where the stroke began), with a radius and a stren
 writes the changed chunks into the mod - all three copies the game keeps of the ground: its heightfield (`.trhf`, what
 you walk on), its height map (what's drawn) and its normal map (its lighting, worked out again from the new slopes).
 Checked in game: the player walks on the new hill. The CLI has `terrainbump <area> <x> <z> <radius> <metres> [mode]`.
+**Paint** (the same tool's last mode, v0.38) brushes a ground layer over the terrain - the area's own: cliff, grasses,
+sands, gravels (Alt+click picks the one under the mouse); the others fade to make room. It edits each chunk's splat map
+(`<chunk>_splat_alpha.bntx`: BC7, two layers of four weights), re-encoding only the blocks it touches with the editor's
+own BC7 encoder (modes 5 / 6 / 7: within about 1 of the game's values on average). Checked in game: a sand disc where
+the grass was, the grass blades gone with it. CLI `terrainpaint <area> <x> <z> <radius> <layer> [strength]`.
 
 ### Navmeshes
 The level toolbar's **Navmesh** draws the game's navigation mesh over the level: where characters and Pokémon can walk

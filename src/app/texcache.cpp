@@ -1,5 +1,7 @@
 #include "texcache.h"
 
+#include "../formats/terrain.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -99,6 +101,17 @@ void TexCache::pump(Game &g, double budget_ms) {
     }
 }
 
+void TexCache::update_bc7(const std::string &path, uint32_t bx, uint32_t by, uint32_t bw, uint32_t bh, const uint8_t *blocks, const uint8_t *rgba) {
+    auto it = map_.find(path);
+    if (it == map_.end() || !it->second.id) return;  // (not loaded yet: it will be read from the edited data... or the game's)
+    glBindTexture(GL_TEXTURE_2D, it->second.id);
+    if (it->second.compressed)
+        ls_glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, (int)bx * 4, (int)by * 4, (int)bw * 4, (int)bh * 4, GL_COMPRESSED_RGBA_BPTC_UNORM, (int)(bw * bh * 16), blocks);
+    else
+        glTexSubImage2D(GL_TEXTURE_2D, 0, (int)bx * 4, (int)by * 4, (int)bw * 4, (int)bh * 4, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 void TexCache::load(Game &g, const std::string &path, Entry &e) {
     e.done = true;
     gen_++;
@@ -139,13 +152,20 @@ void TexCache::load(Game &g, const std::string &path, Entry &e) {
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
     uint32_t mips = 0;
+    // (a terrain splat map being painted: its edited blocks, not the file's)
+    const TerrainChunk *painted = nullptr;
+    if (layer < 2)
+        for (const TerrainChunk &c : terrain_edit().chunks())
+            if (c.splat_dirty && c.sw && file == c.base + "_splat_alpha.bntx") painted = &c;
     for (uint32_t m = 0; m < ti.mips; m++) {
         Bytes lin;
         uint32_t w, h;
         std::string err;
-        if (layer >= (int)ti.layers || !t.mip_linear(0, (int)m, layer, lin, w, h, err)) break;
+        if (painted && m == 0) lin = painted->sl[layer], w = painted->sw, h = painted->sh;
+        else if (layer >= (int)ti.layers || !t.mip_linear(0, (int)m, layer, lin, w, h, err)) break;
         if (glf) {
             ls_glCompressedTexImage2D(GL_TEXTURE_2D, (int)m, glf, (int)w, (int)h, 0, (int)lin.size(), lin.data());
+            e.compressed = true;
         } else {
             std::vector<uint8_t> px;
             if (!decode_blocks(f, lin.data(), lin.size(), w, h, px, err)) { if (!m) e.err = err; break; }
@@ -316,8 +336,8 @@ void main() {
         o = vec4(pow(c, vec3(1.0 / 2.2)), 1.0);
         return;
     }
-    if (u_mode == 4) {  // terrain: the layers by the splat map (its v as the height grid's z), each tiled in metres
-        vec2 su = vec2(v_uv.x, 1.0 - v_uv.y);
+    if (u_mode == 4) {  // terrain: the layers by the splat map (its rows along the height grid's z), each tiled in metres
+        vec2 su = v_uv;
         vec4 a = texture(u_s0, su), b = texture(u_s1, su);
         float w[8] = float[8](a.r, a.g, a.b, a.a, b.r, b.g, b.b, b.a);
         vec3 c = vec3(0.0);

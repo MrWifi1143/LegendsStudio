@@ -157,7 +157,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.37.0-alpha";
+static const char *kVersion = "0.38.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1989,6 +1989,17 @@ int main(int argc, char **argv) {
         import_window();
         undo_stack().settle(!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
         ImGui::Render();
+        if (const char *tp = std::getenv("LS_TEST_PAINT"); tp && g.lv.is_open()) {  // (tests: "frame x z layer radius": painted then, textures loaded)
+            static int pf = 0;
+            int at = 0, layer = 0;
+            float x = 0, z = 0, r = 10;
+            std::sscanf(tp, "%d %f %f %d %f", &at, &x, &z, &layer, &r);
+            if (++pf == at) {
+                if (x == 0 && z == 0) x = g.lv.camera_target()[0], z = g.lv.camera_target()[2];  // ("0 0": where the camera looks)
+                g.lv.paint_test(*g.game, x, z, layer, r);
+                logf("paint test: the layer at %.1f %.1f now %d (dirty %d)", x, z, terrain_edit().layer_at(x, z), terrain_edit().dirty());
+            }
+        }
         if (const char *shot = std::getenv("LS_SHOT")) {  // (tests: "<frame>:<file.png>" saves the window then quits)
             static int frame = 0;
             int at = std::atoi(shot);

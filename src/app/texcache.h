@@ -18,12 +18,15 @@ public:
         unsigned id = 0;
         uint32_t w = 0, h = 0, mips = 0;
         std::string format, err;
-        bool done = false, srgb = false;  // (sRGB data is uploaded as plain UNORM: the shader converts, thumbnails show right)
+        bool done = false, srgb = false, compressed = false;  // (compressed: uploaded as BC blocks)  // (sRGB data is uploaded as plain UNORM: the shader converts, thumbnails show right)
     };
     unsigned get(const std::string &path);  // the GL texture, 0 while it loads (or failed); asks for it ("x.bntx#1": layer 1 of an array)
     const Entry *entry(const std::string &path) const;
     void pump(Game &g, double budget_ms);   // loads what was asked for, for up to budget_ms
     void forget(const std::string &path);   // (read again: a custom texture went into the mod)
+    // a BC7 texture's top mip changed in place, a rectangle of whole blocks (bx, by, bw, bh in blocks): blocks there
+    // as BC7 (rows of 16-byte blocks), rgba the same pixels decoded - whichever the texture was uploaded as
+    void update_bc7(const std::string &path, uint32_t bx, uint32_t by, uint32_t bw, uint32_t bh, const uint8_t *blocks, const uint8_t *rgba);
     void clear();
     size_t pending() const { return queue_.size(); }
     uint64_t generation() const { return gen_ * 2 + enabled; }  // (changes when any texture's id may have: loaded, forgotten)
