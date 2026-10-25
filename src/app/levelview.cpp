@@ -613,6 +613,25 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
     ImGui::BeginChild("##route", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
     ImGui::Text("Walk route for %s: %zu point(s)", o.name.c_str(), route_pts_.size());
     ImGui::TextDisabled(nav_on_ && !nav_cpu_.empty() ? "Click the ground: points snap onto the navmesh." : "Click the ground (turn on Navmesh to snap onto it).");
+    route_lines_.resize(route_pts_.size());
+    for (size_t i = 0; i < route_pts_.size() && route_follow_; i++) {  // (what it says setting off for each point)
+        ImGui::PushID((int)i);
+        char b[256];
+        std::snprintf(b, sizeof b, "%s", route_lines_[i].c_str());
+        ImGui::SetNextItemWidth(300);
+        if (ImGui::InputTextWithHint("##l", ("point " + std::to_string(i + 1) + ": a line on the way (none)").c_str(), b, sizeof b)) route_lines_[i] = b;
+        ImGui::PopID();
+    }
+    if (route_follow_) {
+        const char *warns[] = {"none", "the intro's (Laventon's)", "your own"};
+        ImGui::SetNextItemWidth(170);
+        ImGui::Combo("come-back lines", &route_warn_, warns, 3);
+        ImGui::SetItemTooltip("What it calls when you stray: nothing, the intro's lines, or your own (below)");
+        if (route_warn_ == 2) ImGui::SetNextItemWidth(300), ImGui::InputText("##back", route_back_, sizeof route_back_);
+        const char *styles[] = {"dark box", "speech bubble", "shout"};
+        ImGui::SetNextItemWidth(130);
+        ImGui::Combo("lines' look", &route_style_, styles, 3);
+    }
     ImGui::Checkbox("Run", &route_run_);
     ImGui::SameLine();
     ImGui::Checkbox("You follow", &route_follow_);
@@ -643,7 +662,11 @@ void LevelView::finish_route(Game &g) {
     const std::string file = EventData::own_trigger_path();
     std::vector<std::pair<std::string, Bytes>> before;
     if (const Bytes *b = ed.file_bytes(file)) before.push_back({file, *b});
-    if (!ed.new_walk_event(g, name, npc, route_pts_, route_run_, err, route_follow_)) { status = add_status = "Not made: " + err; return; }
+    EvWalkOptions wo;
+    wo.run = route_run_, wo.realtime = route_follow_, wo.warn = route_warn_, wo.style = route_style_;
+    if (route_follow_) wo.lines = route_lines_;
+    wo.warn_text[0] = route_back_;
+    if (!ed.new_walk_event(g, name, npc, route_pts_, wo, err)) { status = add_status = "Not made: " + err; return; }
     EvTriggerDef d;
     d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;  // (npc_talk)
     if (route_follow_)  // (call_real_time_event, then finish_real_time_event: as the intro's trigger does)
@@ -653,7 +676,7 @@ void LevelView::finish_route(Game &g) {
     event_files_step("walk route for " + npc, before);
     status = add_status = "Talking to " + npc + (route_follow_ ? " has them lead you along the route (" : " has them walk the route (") + name +
                           ": its points in the Events panel's Edit values)";
-    route_npc_ = -1, route_pts_.clear();
+    route_npc_ = -1, route_pts_.clear(), route_lines_.clear();
 }
 
 // "Add model": a searchable list of the game's models; the one picked goes where the menu was opened

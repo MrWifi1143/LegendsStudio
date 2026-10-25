@@ -90,6 +90,17 @@ struct EvScriptEdit {
 };
 
 // a trigger to write: what starts it, its conditions (kind, comparison, work / from / to), its actions (kind, arguments)
+// a walk route's options: lines said on the way (per point: said as the NPC sets off for it, an auto-advancing bubble
+// while walking on; "" none), and the lines the NPC calls the player back with when they stray (real-time only):
+// warn 0 none, 1 the intro's (Laventon's), 2 warn_text (4: going off, keep following, running ahead, stick close)
+struct EvWalkOptions {
+    bool run = false, realtime = true;
+    std::vector<std::string> lines;
+    int warn = 1;
+    std::array<std::string, 4> warn_text;
+    int style = 1;  // (the lines' window: 0 a dark box, 1 a speech bubble, 2 a shout)
+};
+
 struct EvTriggerDef {
     uint64_t where_kind = 0;
     std::string where;
@@ -176,6 +187,8 @@ public:
     // start it with call_real_time_event (then finish_real_time_event), not call_event
     bool new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
                         bool run, std::string &err, bool realtime = false);
+    bool new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
+                        const EvWalkOptions &o, std::string &err);
     // a whole event file's bytes put back (undoing an addition): its triggers / phases read again
     void restore_file(const std::string &file, const Bytes &b);
     void note_line(const std::string &label, const std::string &file, size_t line) { lines_[fnv1a64(label)] = {file, line}; }  // (a line added)

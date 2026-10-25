@@ -505,58 +505,96 @@ int upvalue_reading(const LuaProto &f, const std::string &key) {
 
 bool EventData::new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
                                bool run, std::string &err, bool realtime) {
+    EvWalkOptions o;
+    o.run = run, o.realtime = realtime;
+    return new_walk_event(g, name, npc, pts, o, err);
+}
+
+bool EventData::new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
+                               const EvWalkOptions &opt, std::string &err) {
     if (pts.empty()) { err = "no points to walk"; return false; }
     // the template: a story event's script (an event proper: the player held, the characters ready) whose code has
-    // FObjMove and FObjMoveWait - Haxe leaves out what a script doesn't use, so EmptyEvent's has neither
-    // (real-time: the intro's walk to Jubilife, whose code has the RealTimeEventCommand ones and FObjMove)
-    std::vector<const char *> like = realtime ? std::vector<const char *>{"ev_main_001225"} : std::vector<const char *>{"ev_main_012610", "ev_main_012800"};
+    // FObjMove and FObjMoveWait - Haxe leaves out what a script doesn't use, so EmptyEvent's has neither.
+    // Real-time: the intro's walk to Jubilife, whose code has the RealTimeEventCommand ones, FObjMove and ChrMsgAuto
+    std::vector<const char *> like = opt.realtime ? std::vector<const char *>{"ev_main_001225"} : std::vector<const char *>{"ev_main_012610", "ev_main_012800"};
     std::string from;
     for (const char *l : like) for (const EvScript &sc : scripts_) if (sc.name == l && from.empty()) from = l;
     if (from.empty()) { err = "no event script to make it from"; return false; }
+    bool says = std::any_of(opt.lines.begin(), opt.lines.end(), [](const std::string &x) { return !x.empty(); });
+    if (says && !opt.realtime) { err = "lines on the way need You follow (a real-time event)"; return false; }
     if (!new_script(g, from, name, err)) return false;
     EvScriptEdit &e = edits_[lower(name)];
-    if (realtime) {  // (its PreBody names the NPC leading: the template's, Laventon, made this one)
-        std::vector<LuaProto *> st{&e.code};
-        while (!st.empty()) {
-            LuaProto *q = st.back();
-            st.pop_back();
-            for (LuaConst &k : q->k) if (k.kind == LuaConst::Str && k.s == "area00_npc_doctor") k.s = npc;
-            for (LuaProto &c : q->protos) st.push_back(&c);
-        }
+    LuaProto *body = nullptr, *pre = nullptr;
+    for (const LuaMethod &m : e.methods) {
+        if (m.name == "Body") body = proto_at(e.code, m.path);
+        if (m.name == "PreBody") pre = proto_at(e.code, m.path);
     }
-    LuaProto *body = nullptr;
-    for (const LuaMethod &m : e.methods) if (m.name == "Body") body = proto_at(e.code, m.path);
     if (!body) { err = from + " has no Body"; return false; }
-    int up_pkg = upvalue_reading(*body, "FieldObjectCommand"), up_env = upvalue_reading(*body, "FnvHash64");
-    if (up_env < 0) up_env = upvalue_reading(*body, "_G");
-    if (up_pkg < 0 || up_env < 0) { err = from + "'s Body isn't as expected"; return false; }
-    // the new Body: r20 is the command package (an upvalue: the game's own, as EmptyEvent's Body has it)
-    std::string src = "local r20\nreturn function(a0)\n";
-    char line[256];
-    std::snprintf(line, sizeof line, "  local o = r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(\"%s\"))\n", npc.c_str());
-    src += line;
-    for (const auto &p : pts) {  // (FObjMove's order: x, z, y; real-time: waiting for the player to catch up too)
-        std::snprintf(line, sizeof line, "  r20.FieldObjectCommand.FObjMove(o, %.3f, %.3f, %.3f, %s)\n  %s\n", p[0], p[2], p[1], run ? "true" : "false",
-                      realtime ? "r20.RealTimeEventCommand.RTEvMovePointWait(o, true)" : "r20.FieldObjectCommand.FObjMoveWait(o)");
-        src += line;
+    // the lines: new ones in the message file the script's record names (chap_01.dat for these)
+    std::string dat = "bin/message/English/script/chap_01.dat";
+    auto line = [&](const std::string &label, const std::string &text) {
+        MsgFile *mf = messages().get(g, dat);
+        if (!mf || !messages().add_line(g, dat, label, text + "[VAR 0114 0005]")) return false;  // (the intro's lines end so)
+        note_line(label, dat, mf->lines.size() - 1);
+        return true;
+    };
+    std::string cls = script_class(name), base = "msg_" + lower(name) + "_";
+    auto hash = [](const std::string &s) { return "r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(\"" + s + "\"))"; };
+    // compiles fn's source and puts it in place of `into`, its upvalues those of `into` (r20: the command package, _ENV)
+    auto replace = [&](LuaProto *into, const std::string &body_src) {
+        int up_pkg = upvalue_reading(*into, "_FnvHash"), up_env = upvalue_reading(*into, "FnvHash64");
+        if (up_pkg < 0) up_pkg = upvalue_reading(*into, "FieldObjectCommand");
+        if (up_env < 0) up_env = upvalue_reading(*into, "_G");
+        if (up_pkg < 0 || up_env < 0) { err = from + "'s code isn't as expected"; return false; }
+        LuaProto chunk;
+        if (!lua_compile("local r20\nreturn function(a0)\n" + body_src + "end\n", chunk, err)) return false;
+        if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
+        LuaProto fn = chunk.protos[0];
+        std::vector<std::pair<uint8_t, uint8_t>> ups;
+        for (size_t i = 0; i < fn.upvals.size(); i++) {
+            std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
+            if (nm == "r20") ups.push_back(into->upvals[(size_t)up_pkg]);
+            else if (nm == "_ENV") ups.push_back(into->upvals[(size_t)up_env]);
+            else { err = "an upvalue it can't have: " + nm; return false; }
+        }
+        fn.upvals = ups;
+        fn.upnames = std::vector<std::string>(ups.size());  // (stripped like the game's)
+        fn.source.clear(), fn.lines.clear(), fn.locals.clear();
+        *into = std::move(fn);
+        return true;
+    };
+    char buf[512];
+    if (opt.realtime) {  // (PreBody: the NPC leading, and its come-back lines or none)
+        if (!pre) { err = from + " has no PreBody"; return false; }
+        std::string src = "  r20.RealTimeEventCommand.RTEvInitialize(" + hash(cls) + ", " + hash(npc) + ")\n";
+        std::array<std::string, 4> w = {"msg_ev001220_talk_05", "msg_ev001220_talk_04", "msg_ev001220_talk_07", "msg_ev001220_talk_06"};
+        if (opt.warn == 2)
+            for (int i = 0; i < 4; i++) {
+                std::string t = opt.warn_text[(size_t)i].empty() ? opt.warn_text[0] : opt.warn_text[(size_t)i];
+                if (t.empty()) t = "Wait for me!";
+                w[(size_t)i] = base + "back_" + std::to_string(i + 1);
+                if (!line(w[(size_t)i], "[VAR BD06 0000]" + t)) { err = "no " + dat; return false; }
+            }
+        if (opt.warn)
+            src += "  r20.RealTimeEventCommand.RTEvWarningInitialize(" + hash(npc) + ", " + hash(w[0]) + ", " + hash(w[1]) + ", " + hash(w[2]) + ", " +
+                   hash(w[3]) + ", 60)\n";
+        if (!replace(pre, src)) return false;
     }
-    src += "  return 0\nend\n";
-    LuaProto chunk;
-    if (!lua_compile(src, chunk, err)) return false;
-    if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
-    LuaProto fn = chunk.protos[0];
-    // its upvalues taken from EmptyEvent's Body: r20 -> the command package, _ENV -> the globals
-    std::vector<std::pair<uint8_t, uint8_t>> ups;
-    for (size_t i = 0; i < fn.upvals.size(); i++) {
-        std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
-        if (nm == "r20") ups.push_back(body->upvals[(size_t)up_pkg]);
-        else if (nm == "_ENV") ups.push_back(body->upvals[(size_t)up_env]);
-        else { err = "an upvalue it can't have: " + nm; return false; }
+    std::string src = "  local o = " + hash(npc) + "\n";
+    for (size_t i = 0; i < pts.size(); i++) {  // (FObjMove's order: x, z, y)
+        const auto &p = pts[i];
+        std::snprintf(buf, sizeof buf, "  r20.FieldObjectCommand.FObjMove(o, %.3f, %.3f, %.3f, %s)\n", p[0], p[2], p[1], opt.run ? "true" : "false");
+        src += buf;
+        if (i < opt.lines.size() && !opt.lines[i].empty()) {  // (said as it walks on: an auto-advancing bubble)
+            std::string label = base + "line_" + std::to_string(i + 1);
+            if (!line(label, opt.lines[i])) { err = "no " + dat; return false; }
+            std::string extra = opt.style == 1 ? "" : ", 0, true, 0, " + std::to_string(opt.style);  // (ChrMsgAuto's 7th: the window's look)
+            src += "  r20.MessageCommand.ChrMsgAuto(o, " + hash(label) + ", 90" + extra + ")\n  r20.MessageCommand.ChrMsgAutoWait()\n";
+        }
+        src += opt.realtime ? "  r20.RealTimeEventCommand.RTEvMovePointWait(o, true)\n" : "  r20.FieldObjectCommand.FObjMoveWait(o)\n";
     }
-    fn.upvals = ups;
-    fn.upnames = std::vector<std::string>(ups.size());  // (stripped like the game's)
-    fn.source.clear(), fn.lines.clear(), fn.locals.clear();
-    *body = std::move(fn);
+    src += "  return 0\n";
+    if (!replace(body, src)) return false;
     e.listing = lua_listing(e.code);
     e.methods.clear();
     for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == lower(script_class(name))) e.methods.push_back(m);

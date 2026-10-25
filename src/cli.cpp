@@ -588,13 +588,25 @@ int main(int argc, char **argv) {
             std::vector<std::array<float, 3>> pts;
             for (int i = a + 6; i + 2 < argc; i += 3) pts.push_back({(float)std::atof(argv[i]), (float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2])});
             bool rt = std::getenv("LS_REALTIME") != nullptr;  // (a real-time event: the player keeps control and follows)
-            if (!ed.new_walk_event(g, name, npc, pts, std::atoi(argv[a + 5]) != 0, err, rt)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            EvWalkOptions wo;  // (LS_LINES="a|b|": lines per point; LS_WARN=0|1|<text>: no come-back lines, Laventon's, that one)
+            wo.run = std::atoi(argv[a + 5]) != 0, wo.realtime = rt;
+            if (const char *ls = std::getenv("LS_LINES")) {
+                std::string x = ls, cur;
+                for (char ch : x + "|") { if (ch == '|') wo.lines.push_back(cur), cur.clear(); else cur += ch; }
+            }
+            if (const char *st = std::getenv("LS_STYLE")) wo.style = std::atoi(st);
+            if (const char *w = std::getenv("LS_WARN")) {
+                std::string x = w;
+                if (x == "0") wo.warn = 0;
+                else if (x != "1") wo.warn = 2, wo.warn_text[0] = x;
+            }
+            if (!ed.new_walk_event(g, name, npc, pts, wo, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             EvTriggerDef d;
             d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;
             if (rt) d.actions.push_back({0x1608695374913ba9ull, {script_class(name), "TRUE"}}), d.actions.push_back({0x6c0a8d2940d8f34aull, {}});  // (call_ / finish_real_time_event)
             else d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});  // (call_event)
             int k = ed.add_own_trigger(g, d, err);
-            if (k < 0 || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s - saved\n%s", ed.describe(ed.triggers()[(size_t)k]).c_str(), ed.script_text(g, name).c_str());
         } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "newscript") {
             // --mod <dir> events newscript <from> <name>: a new event script, a copy of from's (its class renamed)

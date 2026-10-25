@@ -74,7 +74,7 @@ public:
     std::string add_status;  // (the last addition: what was made)
     // a walk route for an NPC (Arceus): points clicked in the view (on the navmesh when it's shown), then made an event
     // that walks it through them, run when you talk to it
-    void start_route(int npc) { route_npc_ = npc, route_pts_.clear(); }
+    void start_route(int npc) { route_npc_ = npc, route_pts_.clear(), route_lines_.clear(); }
     bool route_active() const { return route_npc_ >= 0; }
     bool route_add(float p[3]) { if (route_npc_ < 0) return false; bool on = snap_to_nav(p); route_pts_.push_back({p[0], p[1], p[2]}); return on; }  // (tests)
     void route_done(Game &g) { finish_route(g); }  // (tests)
@@ -169,6 +169,9 @@ private:
     int route_npc_ = -1;
     std::vector<std::array<float, 3>> route_pts_;
     bool route_run_ = false, route_follow_ = true;  // (follow: a real-time event, the player keeping control)
+    std::vector<std::string> route_lines_;           // (per point: said as the NPC sets off for it)
+    int route_warn_ = 0, route_style_ = 1;           // (come-back lines: none, the intro's, own; the lines' window)
+    char route_back_[160] = "Hey, wait up! Follow me!";
     void route_ui(Game &g, float at_x, float at_y, int w, int h);
     void finish_route(Game &g);
     std::vector<std::string> nav_files_;  // (this level's first)

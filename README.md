@@ -147,7 +147,10 @@ game's navigator finds the way between the points over the navmesh. Checked in t
 gate, across, and back. **You follow** (on by default): a real-time event, as the intro's walk to Jubilife with Laventon
 (Ev_main_001225) - started by call_real_time_event, you keep control and follow; the NPC waits for you to catch up
 (RTEvMovePointWait) and calls you back if you stray (Laventon's lines, for now). Checked in the game: the player walked
-behind the new villager the whole way. Off: a cutscene. (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
+behind the new villager the whole way. Off: a cutscene. With You follow, each point can have a **line on the way**: said as the NPC sets off
+for it, an auto-advancing bubble while it walks on (ChrMsgAuto, as Laventon talks on the way into Jubilife) - in a speech
+bubble, a dark box or a shout; and the **come-back lines** (what it calls if you stray) are none, the intro's, or your
+own. Checked in the game: lines said on the way while following, and no come-back lines when straying (none). (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
 routes - no NPC uses one - so NPCs walk in events, as the game's own do.)
 
 **New events.** Everything is made from a copy, then changed:
