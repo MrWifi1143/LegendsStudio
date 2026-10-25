@@ -700,6 +700,14 @@ struct Fn {
                 any = neg(none);
             }
             int cpc = cs.back().pc;
+            {  // (r = <condition>: the conditions jumping to LOADTRUE r, falling into LFALSESKIP r before it)
+                int f0 = cpc + 2;
+                if (t == f0 + 1 && f0 + 1 < n && ins[f0].op == LFALSESKIP && ins[f0 + 1].op == LOADTRUE && ins[f0].a == ins[f0 + 1].a &&
+                    !entered(f0, f0 + 2, false, pc, cpc + 1)) {
+                    def(ins[f0].a, f0 + 1, Expr{any, 2, false}, false, false);
+                    return f0 + 2;
+                }
+            }
             int body = cpc + 2, last = t - 1;
             if (t > body && t <= e && ins[last].op == JMP && last > cpc + 1 && !is_cond(last - 1)) {  // (else: the block's last instruction jumps over it)
                 int et = last + 1 + ins[last].sj;
