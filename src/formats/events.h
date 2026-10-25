@@ -250,6 +250,10 @@ private:
 
 EventData &event_data();
 std::string haxe_pretty(const std::string &decompiled, const std::string &cls);  // (class cls's methods out of a whole decompiled script)
+bool lua_compile(const std::string &src, LuaProto &out, std::string &err);  // (Lua source to bytecode, read back: the editor's Lua 5.3)
+// a method's source (lua_editable's, or the user's) in the chunk the editor compiles it in: r20 the command package,
+// self an alias of a0, H("x") a name hash - the compiled function is chunk.protos[0], its upvalues r20 / _ENV
+std::string lua_method_chunk(const std::string &src);
 std::string script_class(const std::string &name);        // "ev_main_014200" -> "Ev_main_014200"
 std::string haxe_pretty_line(const std::string &line);    // (one decompiled line, readable: names for hashes, no module prefixes)
 std::vector<std::pair<uint64_t, std::string>> where_kinds();

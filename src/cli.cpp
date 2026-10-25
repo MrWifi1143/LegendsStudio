@@ -430,6 +430,103 @@ int main(int argc, char **argv) {
             };
             dis(f, "main");
         } else std::fputs(lua_decompile(f).c_str(), stdout);
+    } else if (cmd == "editable" && argc - a > 3) {  // editable <path.blua | local file> <method>: the method as Lua the editor can compile (lua_editable)
+        Bytes b;
+        std::string p = argv[a + 2], want = argv[a + 3];
+        int fi = g.find(fnv1a64(p));
+        if (!(fi >= 0 ? g.read(g.files()[fi], b, err) : read_file(p, b))) { std::fprintf(stderr, "can't read %s\n", p.c_str()); return 1; }
+        LuaProto f;
+        if (!lua_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string base = p.substr(p.rfind('/') + 1), cls = lower_copy(script_class(base.substr(0, base.find('.'))));  // (the script's own class first)
+        LuaListing L = lua_listing(f);
+        const LuaMethod *m = nullptr;
+        for (const LuaMethod &x : L.methods) if (x.name == want && (!m || lower_copy(x.cls) == cls)) m = &x;
+        if (!m) { std::fprintf(stderr, "no method %s (methods: ", want.c_str()); for (const LuaMethod &x : L.methods) std::fprintf(stderr, "%s.%s ", x.cls.c_str(), x.name.c_str()); std::fprintf(stderr, ")\n"); return 1; }
+        std::string notes, src = lua_editable(f, m->path, &notes);
+        std::fputs(src.c_str(), stdout);
+        if (!notes.empty()) std::fprintf(stderr, "-- notes (%s.%s):\n%s", m->cls.c_str(), m->name.c_str(), notes.c_str());
+        if (argc - a > 4 && !std::strcmp(argv[a + 4], "check")) {  // (check: compiled as the editor would, decompiled again)
+            LuaProto chunk;
+            if (!lua_compile(lua_method_chunk(src), chunk, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("-- compiled back:\n%s", lua_decompile(chunk).c_str());
+        }
+    } else if (cmd == "roundtrip") {  // roundtrip [max scripts]: every event script's methods through lua_editable, compiled as the editor would, their command calls compared
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        int max = argc - a > 2 ? std::atoi(argv[a + 2]) : 0;
+        // the command calls of a function's statements, in order: rN.<Class>.<Name>( (N: the package's register in that chunk)
+        auto calls_of = [](const std::vector<LuaStmt> &st) {
+            std::vector<std::string> v;
+            for (const LuaStmt &s : st)
+                for (size_t i = s.text.find("r"); i != std::string::npos; i = s.text.find("r", i + 1)) {
+                    if (i > 0 && (std::isalnum((unsigned char)s.text[i - 1]) || s.text[i - 1] == '_')) continue;
+                    size_t d = i + 1;
+                    while (d < s.text.size() && std::isdigit((unsigned char)s.text[d])) d++;
+                    if (d == i + 1 || d >= s.text.size() || s.text[d] != '.') continue;
+                    size_t e0 = d + 1;
+                    while (e0 < s.text.size() && (std::isalnum((unsigned char)s.text[e0]) || s.text[e0] == '_' || s.text[e0] == '.')) e0++;
+                    if (e0 < s.text.size() && s.text[e0] == '(' && std::count(s.text.begin() + (long)d, s.text.begin() + (long)e0, '.') == 2) v.push_back(s.text.substr(d + 1, e0 - d - 1));
+                }
+            return v;
+        };
+        size_t scripts = 0, methods = 0, compiled = 0, same = 0, noted = 0, bodies = 0, bodies_same = 0;  // (bodies: Body / PreBody, what the editor edits)
+        std::map<std::string, int> fails, notes_by;
+        for (const FileRef &f : g.files()) {
+            if (f.path.rfind("bin/haxe/release/event/", 0) != 0 || f.path.size() < 5 || f.path.compare(f.path.size() - 5, 5, ".blua") != 0) continue;
+            if (max && (int)scripts >= max) break;
+            Bytes b;
+            LuaProto lp;
+            if (!g.read(f, b, err) || !lua_read(b, lp, err)) continue;
+            scripts++;
+            std::string base = f.path.substr(f.path.rfind('/') + 1), cls = lower_copy(script_class(base.substr(0, base.find('.'))));
+            LuaListing L = lua_listing(lp);
+            std::string verdict;
+            size_t own = 0;  // (its class's methods found - none: nothing was checked)
+            for (const LuaMethod &m : L.methods) {
+                if (lower_copy(m.cls) != cls) continue;
+                methods++, own++;
+                bool body = m.name == "Body" || m.name == "PreBody";
+                bodies += body;
+                std::string notes, src = lua_editable(lp, m.path, &notes);
+                if (!notes.empty()) { noted++; for (size_t i = 0, e0; i < notes.size(); i = e0 + 1) { e0 = notes.find('\n', i); if (e0 == std::string::npos) e0 = notes.size(); std::string n = notes.substr(i, e0 - i); notes_by[n.substr(0, n.find(" (") == std::string::npos ? n.size() : n.find(" ("))]++; } }
+                LuaProto chunk;
+                std::string cerr;
+                if (!lua_compile(lua_method_chunk(src), chunk, cerr) || chunk.protos.empty()) {
+                    if (cerr.rfind("[string", 0) == 0 || cerr.rfind("legends_studio:", 0) == 0) cerr = cerr.substr(cerr.find(':') + 1);
+                    fails[cerr.substr(cerr.find(": ") == std::string::npos ? 0 : cerr.find(": ") + 2).substr(0, 40)]++;
+                    if (verdict.empty()) verdict = "COMPILE-FAIL " + m.name + ": " + cerr;
+                    continue;
+                }
+                compiled++;
+                bool ups_ok = true;  // (as the editor's replace: only r20 and _ENV)
+                for (size_t u = 0; u < chunk.protos[0].upnames.size(); u++) if (chunk.protos[0].upnames[u] != "r20" && chunk.protos[0].upnames[u] != "_ENV") ups_ok = false;
+                std::vector<std::string> c1 = calls_of(L.stmts[m.path]), c2 = calls_of(lua_listing(chunk).stmts[{0}]);
+                size_t d = 0;
+                while (d < c1.size() && d < c2.size() && c1[d] == c2[d]) d++;
+                if (!ups_ok) { fails["an upvalue the wrapper lacks"]++; if (verdict.empty()) verdict = "DIFFERENT " + m.name + ": an upvalue the wrapper lacks"; continue; }
+                if (d < c1.size() || d < c2.size()) {
+                    fails["call sequence differs"]++;
+                    if (verdict.empty()) verdict = "DIFFERENT " + m.name + ": call " + std::to_string(d + 1) + " " + (d < c1.size() ? c1[d] : "(none)") + " -> " + (d < c2.size() ? c2[d] : "(none)");
+                    continue;
+                }
+                if (!notes.empty()) { fails["notes: " + notes.substr(0, notes.find('\n')).substr(0, 50)]++; if (verdict.empty()) verdict = "DIFFERENT " + m.name + ": " + notes.substr(0, notes.find('\n')); continue; }
+                same++, bodies_same += body;
+            }
+            if (!own) { fails["no method of its class found"]++; verdict = "NO-METHODS"; }
+            std::printf("%-28s %s\n", base.c_str(), verdict.empty() ? "OK" : verdict.c_str());
+        }
+        std::printf("%zu scripts, %zu methods: %zu compiled (%.1f%%), %zu same calls and nothing unexpressed (%.1f%%), %zu with notes; Body / PreBody: %zu, %zu same (%.1f%%)\n",
+                    scripts, methods, compiled, methods ? 100.0 * compiled / methods : 0, same, methods ? 100.0 * same / methods : 0, noted, bodies, bodies_same,
+                    bodies ? 100.0 * bodies_same / bodies : 0);
+        std::vector<std::pair<int, std::string>> v;
+        for (auto &[k, n] : fails) v.push_back({n, k});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t i = 0; i < v.size() && i < 12; i++) std::printf("%5d  %s\n", v[i].first, v[i].second.c_str());
+        std::printf("notes:\n");
+        v.clear();
+        for (auto &[k, n] : notes_by) v.push_back({n, k});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t i = 0; i < v.size() && i < 12; i++) std::printf("%5d  %s\n", v[i].first, v[i].second.c_str());
     } else if (cmd == "luastats") {  // luastats [out dir]: every event script decompiled; the commands they call, by use (out dir: each one's .lua)
         g.names().load_list(names_default_pla());
         g.refresh_names();

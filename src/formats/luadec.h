@@ -46,6 +46,11 @@ struct LuaListing {
     std::map<std::vector<int>, std::vector<LuaStmt>> stmts;  // (each function's statements, by path)
 };
 LuaListing lua_listing(const LuaProto &main);
+// the method at path as Lua 5.3 source that compiles in the editor's wrapper ("local r20 / return function(a0) / local
+// self = a0 / local function H(s) ..."): its registers locals declared at the top, name hashes as H("x"), the command
+// package as r20, loops as while, gotos only where no block form was found; what it can't express is marked "-- !!"
+// (notes: a line about each)
+std::string lua_editable(const LuaProto &main, const std::vector<int> &path, std::string *notes = nullptr);
 const LuaProto *lua_proto(const LuaProto &main, const std::vector<int> &path);
 // the constant that instruction uses changed to v: in place when it's the only use; else a new constant for this use
 // alone (shared = true: it could only change every use - an RK operand past constant 255)
