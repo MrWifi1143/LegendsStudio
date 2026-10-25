@@ -239,7 +239,8 @@ zones that are there then and whose triggers can fire then, each labelled with w
 "at the story point" lists only the events that can start then. Pick the story point from its list (v0.37): every
 point the story goes through, each with what you're doing then - the quest / request and its objective ("10350 Escape
 from the Battle Zone!: Head to the safe spot...", "11600 In an Unfamiliar Land: Head to the Survey Corps quarters...")
-and the event it waits for. Type to search it (an event, a quest, a place, a flag), step with the arrows, or type the
+and the event it waits for; Z-A's DLC story follows the main story's end ("DLC 10200 Hyperspace Lumiose Survey No. 1:
+...", v0.42: its own phase, SYS_WORK_DLC_PHASE, with its flags and quests). Type to search it (an event, a quest, a place, a flag), step with the arrows, or type the
 number itself. Then day or night (Z-A): only the NPCs the game would place then are drawn. Besides the story value it follows what the story has done by
 then (v0.39): the event-end flags and the flags and works the story's phases set, Z-A's main-quest steps, each NPC
 variant's own comparison (Arceus: "= 1220" only then, "<=", "between"); side quests and requests count as not taken

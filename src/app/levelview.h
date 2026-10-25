@@ -66,13 +66,14 @@ public:
     // the story point everything's shown at (NPCs, Pokemon, trigger zones, the Events panel's "at the story point"):
     // nullptr when Story point is off
     const StoryState *story_point(Game &g) { if (!story_on_) return nullptr; story_state(g); return &story_; }
+    void set_dlc(int dlc) { story_.dlc = dlc; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     int story_point() const { return story_on_ ? story_.phase : -1; }  // (the story filter's phase while it's on: Play here plays there; -1 off)
     void add_npcs(Game &g, Level &lv);
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)
     void duplicate_selected(Game &g);
-    struct StoryPoint { int value = 0; std::string label, search; };  // (a point of the story to show the level at)
+    struct StoryPoint { int value = 0; std::string label, search; int dlc = 0; };  // (a point of the story to show the level at; dlc: Z-A's DLC phase)
     void copy_selected();                        // (Ctrl+C: remembered for paste)
     void paste(Game &g, const float at[3]);      // (Ctrl+V: a copy of what was copied, placed at `at`)
     bool can_paste() const { return clip_.ok; }
@@ -177,7 +178,7 @@ private:
     bool story_on_ = false, has_npcs_ = false;
     StoryState story_;
     std::map<std::string, int> story_flags_, story_works_;  // (story_.flags / works: the story's at story_.phase)
-    int story_state_of_ = -1;
+    long long story_state_of_ = -1;
     void story_state(Game &g);
     int ev_story_ = -2;  // (the story point the event overlay was built for: -1 off)
     float npc_radius_ = 0;  // (metres; 0: all)

@@ -306,7 +306,10 @@ const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
                 fb::Vec vs = t.vec(2);
                 for (uint32_t k = 0; vs.fits(4) && k < vs.count; k++) {
                     fb::Table vt = vs.table(k), c = vt.table(1).table(1);
-                    z.when.push_back(ZaCond{sv(c.string(0)), c.scalar<uint32_t>(1), strs(c, 2)});
+                    // (a zone's comparison counts one up from a trigger's: 2 ==, 3 !=, ... 7 >=, 9 between - its own
+                    // 0 / 1: always)
+                    uint32_t op = c.scalar<uint32_t>(1);
+                    z.when.push_back(ZaCond{sv(c.string(0)), op >= 2 && op <= 9 ? op - 1 : 0, strs(c, 2)});
                     z.places.push_back(sv(vt.string(0)));
                     z.rot.push_back({0, 0, 0}), z.pos.push_back({NAN, NAN, NAN}), z.at_pos.push_back(0);
                     at[sv(vt.string(0)) + "#" + std::to_string(zones_.size())] = k;
@@ -579,7 +582,10 @@ std::string ZaEvents::describe(const std::vector<ZaGroup> &gs) const {
             if (n.size() > 10 && n.compare(n.size() - 10, 10, "_condition") == 0) n.resize(n.size() - 10);
             std::string ps, op = c.op < 9 ? ops[c.op] : c.op == 100 ? " in " : " ? ", one;
             for (const std::string &p : c.params) if (!p.empty()) ps += (ps.empty() ? "" : ", ") + p;
-            if ((n == "work" || n == "flag") && c.params.size() >= 2 && c.op >= 1 && c.op <= 6)
+            bool one_flag = n == "flag" && !c.params.empty() && std::all_of(c.params.begin() + 1, c.params.end(), [](const std::string &x) { return x.empty(); });
+            if (n == "flag" && one_flag && (c.op == 1 || c.op == 2))  // (a zone's: its other values empty)
+                one = c.params[0] + (c.op == 1 ? " set" : " not set");
+            else if ((n == "work" || n == "flag") && c.params.size() >= 2 && c.op >= 1 && c.op <= 6)
                 one = c.params[0] + op + c.params[1];  // ("SYS_WORK_QUEST_1 == 10")
             else if (n == "flag" && c.params.size() == 1 && (c.op == 1 || c.op == 2))
                 one = c.params[0] + (c.op == 1 ? " set" : " not set");

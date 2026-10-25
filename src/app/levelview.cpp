@@ -158,7 +158,7 @@ uint64_t LevelView::shown_key() const {
     auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x100000001b3ull; h ^= h >> 29; };
     mix((uint64_t)(uintptr_t)level_.get()), mix((uint64_t)(uintptr_t)level_->objects.data()), mix(level_->objects.size());
     for (const LevelLayer &l : level_->layers) mix(l.visible);
-    mix(story_on_), mix((uint64_t)story_.phase), mix(story_.day), mix(shown_rev_);
+    mix(story_on_), mix((uint64_t)story_.phase), mix((uint64_t)story_.dlc), mix(story_.day), mix(shown_rev_);
     uint32_t r;
     std::memcpy(&r, &npc_radius_, 4);
     mix(r);
@@ -176,37 +176,49 @@ uint64_t LevelView::shown_key() const {
 // flag_reset; Z-A the event-end flags its phases wait on (set once passed) and the flags and works their commands
 // set. The rest aren't in the maps (unknown: conditions on them count as met)
 void LevelView::story_state(Game &g) {
-    if (story_state_of_ == story_.phase && story_.flags) return;
-    story_state_of_ = story_.phase;
+    long long key = (long long)story_.phase * 1000003 + story_.dlc;
+    if (story_state_of_ == key && story_.flags) return;
+    story_state_of_ = key;
     story_flags_.clear(), story_works_.clear();
     std::string err;
     if (g.kind() == GameKind::ZA) {
         ZaEvents &ze = za_events();
         if (ze.load(g, err)) {
-            std::vector<const ZaPhase *> ps;
-            for (const ZaPhase &p : ze.phases()) if (!p.dlc) ps.push_back(&p);
-            std::stable_sort(ps.begin(), ps.end(), [](const ZaPhase *a, const ZaPhase *b) { return a->number < b->number; });
-            for (const ZaPhase *p : ps) {  // (every one the story knows of: off to begin with)
-                for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params) if (x.rfind("flag_", 0) == 0) story_flags_[x] = 0;
-                for (const ZaCmd &c : p->cmds)
-                    if (c.params.size() > 1 && (c.id == 8 || c.id == 9)) (c.id == 8 ? story_flags_ : story_works_)[c.params[0]] = 0;
-            }
-            for (const ZaPhase *p : ps) {
-                if ((int)p->number >= story_.phase) break;
-                for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params) if (x.rfind("flag_", 0) == 0) story_flags_[x] = 1;
-                for (const ZaCmd &c : p->cmds) {
-                    if (c.params.size() < 2) continue;
-                    if (c.id == 8) story_flags_[c.params[0]] = c.params[1] == "TRUE" || c.params[1] == "true" || c.params[1] == "1";
-                    if (c.id == 9) story_works_[c.params[0]] = std::atoi(c.params[1].c_str());
+            // (the main story's phases up to story_.phase, then the DLC's up to story_.dlc - its own count)
+            for (int dlc = 0; dlc < 2; dlc++) {
+                std::vector<const ZaPhase *> ps;
+                for (const ZaPhase &p : ze.phases()) if (p.dlc == (dlc == 1)) ps.push_back(&p);
+                std::stable_sort(ps.begin(), ps.end(), [](const ZaPhase *a, const ZaPhase *b) { return a->number < b->number; });
+                for (const ZaPhase *p : ps) {  // (every one the story knows of: off to begin with)
+                    for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params)
+                        if (x.rfind("flag_", 0) == 0 && !story_flags_.count(x)) story_flags_[x] = 0;
+                    for (const ZaCmd &c : p->cmds)
+                        if (c.params.size() > 1 && (c.id == 8 || c.id == 9) && !(c.id == 8 ? story_flags_ : story_works_).count(c.params[0]))
+                            (c.id == 8 ? story_flags_ : story_works_)[c.params[0]] = 0;
+                }
+                int upto = dlc ? story_.dlc : story_.phase;
+                for (const ZaPhase *p : ps) {
+                    if ((int)p->number >= upto) break;
+                    for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params) if (x.rfind("flag_", 0) == 0) story_flags_[x] = 1;
+                    for (const ZaCmd &c : p->cmds) {
+                        if (c.params.size() < 2) continue;
+                        if (c.id == 8) story_flags_[c.params[0]] = c.params[1] == "TRUE" || c.params[1] == "true" || c.params[1] == "1";
+                        if (c.id == 9) story_works_[c.params[0]] = std::atoi(c.params[1].c_str());
+                    }
                 }
             }
-            // the quests' progress works: the main ones followed through their steps (a step is done once the
-            // event-end flags it waits for are set), the others not taken yet (0) - the story as a new player has it
+            story_works_["SYS_WORK_DLC_PHASE"] = story_.dlc;
+            // the quests' progress works: the main ones - and any whose steps wait on flags the story sets (the DLC's)
+            // - followed through their steps (a step is done once the event-end flags it waits for are set), the
+            // others not taken yet (0): the story as a new player has it
             story_.flags = &story_flags_, story_.works = &story_works_;
             for (const ZaQuest &q : ze.quests()) {
                 if (q.work.empty()) continue;
                 int v = 0;
-                if (q.id.rfind("main", 0) == 0) {
+                bool timed = false;  // (a quest whose steps the story finishes - the main ones, the DLC's: followed too)
+                for (const ZaQuestStage &st : q.stages)
+                    for (const ZaGroup &grp : st.done) for (const ZaCond &c : grp) for (const std::string &x : c.params) timed |= story_flags_.count(x) > 0;
+                if (q.id.rfind("main", 0) == 0 || timed) {
                     bool open = true;
                     for (const ZaGroup &grp : q.opens) {
                         bool any = grp.empty();
@@ -558,8 +570,9 @@ static const std::vector<LevelView::StoryPoint> &story_points(Game &g) {
                                 std::string t = line(q.title), pu = line(st.purpose);
                                 if (!t.empty() || !pu.empty()) step[x] = t + (t.empty() || pu.empty() ? "" : ": ") + pu;
                             }
+        int last = 0;  // (the main story's end: where the DLC's points stand)
+        for (const ZaPhase &p : ze.phases()) if (!p.dlc) last = std::max(last, (int)p.number);
         for (const ZaPhase &p : ze.phases()) {
-            if (p.dlc) continue;  // (the DLC's phases count apart: not this number)
             std::string until, doing;
             for (const ZaGroup &grp : p.groups)
                 for (const ZaCond &c : grp)
@@ -570,8 +583,8 @@ static const std::vector<LevelView::StoryPoint> &story_points(Game &g) {
                         }
             std::string does;
             for (const ZaCmd &c : p.cmds) does += (does.empty() ? "" : "; ") + ze.describe(c);
-            LevelView::StoryPoint sp{(int)p.number, std::to_string(p.number) + (doing.empty() ? "" : "  " + doing) + (until.empty() ? "" : "  (until " + until + ")"), ""};
-            sp.search = lower(sp.label + " " + ze.describe(p.groups) + " " + does);
+            LevelView::StoryPoint sp{p.dlc ? last : (int)p.number, (p.dlc ? "DLC " : "") + std::to_string(p.number) + (doing.empty() ? "" : "  " + doing) + (until.empty() ? "" : "  (until " + until + ")"), "", p.dlc ? (int)p.number : 0};
+            sp.search = lower(sp.label + " " + ze.describe(p.groups) + " " + does + (p.dlc ? " dlc mega dimension" : ""));
             pts.push_back(std::move(sp));
         }
     } else {
@@ -650,9 +663,9 @@ static const std::vector<LevelView::StoryPoint> &story_points(Game &g) {
             pts.push_back(std::move(sp));
         }
     }
-    std::stable_sort(pts.begin(), pts.end(), [](const LevelView::StoryPoint &x, const LevelView::StoryPoint &y) { return x.value < y.value; });
+    std::stable_sort(pts.begin(), pts.end(), [](const LevelView::StoryPoint &x, const LevelView::StoryPoint &y) { return x.value != y.value ? x.value < y.value : x.dlc < y.dlc; });
     if (std::getenv("LS_TEST_STORYPOINTS"))  // (tests: the list printed)
-        for (size_t i = 0; i < pts.size(); i++) if (i < 12 || i % 40 == 0) std::printf("story point %zu/%zu: %s\n", i, pts.size(), pts[i].label.c_str());
+        for (size_t i = 0; i < pts.size(); i++) if (i < 12 || i % 40 == 0 || i + 4 > pts.size() || (pts[i].dlc && (i == 0 || !pts[i - 1].dlc))) std::printf("story point %zu/%zu: %s\n", i, pts.size(), pts[i].label.c_str());
     return pts;
 }
 
@@ -664,15 +677,20 @@ void LevelView::story_picker(Game &g) {
         if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
     };
     const std::vector<StoryPoint> &pts = story_points(g);
-    auto at = std::upper_bound(pts.begin(), pts.end(), story_.phase, [](int v, const StoryPoint &p) { return v < p.value; });
+    // (points ordered by the main story, then - at its end - the DLC's own: (value, dlc))
+    auto before = [](int v, int d, const StoryPoint &p) { return v != p.value ? v < p.value : d < p.dlc; };
+    auto at = std::upper_bound(pts.begin(), pts.end(), 0, [&](int, const StoryPoint &p) { return before(story_.phase, story_.dlc, p); });
     const StoryPoint *cur = at == pts.begin() ? nullptr : &*(at - 1);  // (the point it's in: the last one at or below)
+    auto go = [&](const StoryPoint &p) { story_.phase = p.value, story_.dlc = p.dlc; };
     flow(ImGui::GetFrameHeight() + 2);
     if (ImGui::ArrowButton("##sp", ImGuiDir_Left) && cur) {
-        if (cur->value < story_.phase) story_.phase = cur->value;
-        else if (cur != &pts.front()) story_.phase = (cur - 1)->value;
+        if (cur->value != story_.phase || cur->dlc != story_.dlc) go(*cur);
+        else if (cur != &pts.front()) go(*(cur - 1));
     }
     ImGui::SetItemTooltip("The story point before");
-    std::string shown = cur ? (cur->value == story_.phase ? cur->label : std::to_string(story_.phase) + "  (in " + cur->label + ")") : "story " + std::to_string(story_.phase);
+    bool exact = cur && cur->value == story_.phase && cur->dlc == story_.dlc;
+    std::string here = story_.dlc ? "DLC " + std::to_string(story_.dlc) : std::to_string(story_.phase);
+    std::string shown = cur ? (exact ? cur->label : here + "  (in " + cur->label + ")") : "story " + here;
     flow(360);
     ImGui::SetNextItemWidth(360);
     ImGui::SetNextWindowSizeConstraints(ImVec2(520, 0), ImVec2(900, 520));
@@ -693,7 +711,7 @@ void LevelView::story_picker(Game &g) {
         for (const StoryPoint &p : pts) {
             if (!want.empty() && p.search.find(want) == std::string::npos && std::to_string(p.value).find(want) == std::string::npos) continue;
             bool sel = cur == &p;
-            if (ImGui::Selectable(p.label.c_str(), sel)) story_.phase = p.value, ImGui::CloseCurrentPopup();
+            if (ImGui::Selectable(p.label.c_str(), sel)) go(p), ImGui::CloseCurrentPopup();
             if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(0.4f);
         }
         if (pts.empty()) ImGui::TextDisabled("The story's phases couldn't be read.");
@@ -704,15 +722,15 @@ void LevelView::story_picker(Game &g) {
                                                    : "Arceus's story value (WPHA_STORY): the level as it is while the story waits for that event (pick one, or search)");
     flow(ImGui::GetFrameHeight() + 2);
     if (ImGui::ArrowButton("##sn", ImGuiDir_Right)) {
-        auto nx = std::upper_bound(pts.begin(), pts.end(), story_.phase, [](int v, const StoryPoint &p) { return v < p.value; });
-        if (nx != pts.end()) story_.phase = nx->value;
+        auto nx = std::upper_bound(pts.begin(), pts.end(), 0, [&](int, const StoryPoint &p) { return before(story_.phase, story_.dlc, p); });
+        if (nx != pts.end()) go(*nx);
     }
     ImGui::SetItemTooltip("The next story point");
     flow(90);
     ImGui::SetNextItemWidth(90);
-    ImGui::InputInt("##spn", &story_.phase, 0, 0);
-    ImGui::SetItemTooltip("The number itself");
-    story_.phase = std::max(0, story_.phase);
+    ImGui::InputInt("##spn", story_.dlc ? &story_.dlc : &story_.phase, 0, 0);
+    ImGui::SetItemTooltip(story_.dlc ? "The DLC's phase itself (SYS_WORK_DLC_PHASE; 0: back to the main story)" : "The number itself");
+    story_.phase = std::max(0, story_.phase), story_.dlc = std::max(0, story_.dlc);
 }
 
 void LevelView::copy_selected() {
@@ -1317,7 +1335,7 @@ void LevelView::load_navmesh(Game &g) {
 // lines; zones some story event starts from orange, the others blue, the selected one bright
 void LevelView::build_events(Game &g) {
     ev_built_ = true;
-    ev_story_ = story_on_ ? story_.phase * 2 + story_.day : -1;
+    ev_story_ = story_on_ ? (story_.phase * 2 + story_.day) * 31 + story_.dlc : -1;
     const StoryState *at = story_point(g);  // (Story point on: only the zones there then, and what starts there then)
     ev_boxes_.clear(), ev_labels_.clear();
     std::vector<float> tv, lv;
@@ -1432,7 +1450,11 @@ void LevelView::build_events(Game &g) {
         }
         ls_glBindVertexArray(0);
     };
-    if (std::getenv("LS_TEST_STORYCOUNT")) std::printf("events overlay: %zu zone boxes (story %s)\n", ev_boxes_.size(), at ? std::to_string(story_.phase).c_str() : "off");
+    if (std::getenv("LS_TEST_STORYCOUNT")) {
+        std::string dz;  // (the DLC's: shown by name)
+        for (const EvBox &b : ev_boxes_) if (b.name.find("_d0") != std::string::npos || b.name.find("dlc") != std::string::npos) dz += " " + b.name;
+        std::printf("events overlay: %zu zone boxes (story %s, DLC %d):%s\n", ev_boxes_.size(), at ? std::to_string(story_.phase).c_str() : "off", story_.dlc, dz.c_str());
+    }
     upload(ev_vao_, ev_vbo_, tv);
     upload(ev_lvao_, ev_lvbo_, lv);
     ev_tris_ = (int)(tv.size() / 9), ev_lines_ = (int)(lv.size() / 9);
@@ -2061,7 +2083,8 @@ bool LevelView::window(Game &g) {
         story_picker(g);
         if (g.kind() == GameKind::ZA) {
             flow(ImGui::CalcTextSize("chapter 00").x);
-            ImGui::TextDisabled("chapter %d", story_.phase / 10000);
+            if (story_.dlc) ImGui::TextDisabled("DLC");
+            else ImGui::TextDisabled("chapter %d", story_.phase / 10000);
             flow(tick_w("Day"));
             if (ImGui::RadioButton("Day", story_.day)) story_.day = true;
             flow(tick_w("Night"));
@@ -2092,7 +2115,7 @@ bool LevelView::window(Game &g) {
         } else if (!play_->has_run()) play_.reset();
     }
     if (ev_on_) {  // (the zones' and paths' names, near the camera)
-        if (ev_story_ != (story_on_ ? story_.phase * 2 + story_.day : -1)) ev_built_ = false;  // (the story point moved: its zones again)
+        if (ev_story_ != (story_on_ ? (story_.phase * 2 + story_.day) * 31 + story_.dlc : -1)) ev_built_ = false;  // (the story point moved: its zones again)
         if (!ev_built_) build_events(g);
         float view[16], proj[16], vp[16];
         view_proj(w, h, view, proj);
@@ -2258,7 +2281,8 @@ void LevelView::context_menu(Game &g) {
     if (int sp = story_point(); sp >= 0) {
         const char *word = g.kind() == GameKind::ZA ? "phase" : "story";
         std::snprintf(play, sizeof play, "Play here (%s %d)", word, sp);
-        std::snprintf(at_story, sizeof at_story, "\nThe game's story is set to %s %d first (NPCs by story is on; needs a recomp with LARECOMP_STORY: LegendsA 0.5.1 on).", word, sp);
+        std::snprintf(at_story, sizeof at_story, "\nThe game's story is set to %s %d first (Story point is on; needs a recomp with LARECOMP_STORY: LegendsA 0.5.1 on)%s.", word, sp,
+                      story_.dlc ? " - the DLC's phase isn't: only the main story is set" : "");
     }
     if (ImGui::MenuItem(play, nullptr, false, menu_point_ok_)) ask = Ask::PlayHere, std::memcpy(ask_point, menu_point_, 12);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Start the game with the mod (saved first) and put the player here once the level has loaded.\nYour save has to be in this level: the game starts where you last saved.%s", at_story);

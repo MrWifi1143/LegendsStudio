@@ -2006,6 +2006,15 @@ int main(int argc, char **argv) {
             std::printf("%s (%s, %zu variant(s), places", z.name.c_str(), z.shape.c_str(), z.when.size());
             for (size_t k = 0; k < z.places.size(); k++) std::printf(" %s at %.1f %.1f %.1f", z.places[k].c_str(), z.pos[k][0], z.pos[k][1], z.pos[k][2]);
             std::printf(") - saved\n");
+        } else if (what == "zonewhen") {  // (the zones' conditions by form: subject kind, operator, values)
+            std::map<std::string, std::pair<int, std::string>> seen;
+            for (const ZaZone &z : ze.zones(g))
+                for (const ZaCond &c : z.when) {
+                    std::string kind = c.name.rfind("flag_", 0) == 0 || c.name.rfind("FLAG_", 0) == 0 ? "flag" : c.name.rfind("SYS_WORK", 0) == 0 ? "work" : c.name;
+                    auto &e = seen[kind + " op " + std::to_string(c.op) + " (" + std::to_string(c.params.size()) + " values)"];
+                    if (!e.first++) { e.second = c.name; for (auto &p2 : c.params) e.second += " " + p2; }
+                }
+            for (auto &[k, v] : seen) std::printf("%5d  %-40s e.g. %s\n", v.first, k.c_str(), v.second.c_str());
         } else if (what == "zones") {
             size_t n = 0, placed = 0;
             for (const ZaZone &z : ze.zones(g)) {

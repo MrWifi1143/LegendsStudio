@@ -157,7 +157,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.41.0-alpha";
+static const char *kVersion = "0.42.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1711,6 +1711,8 @@ int main(int argc, char **argv) {
         }
     for (int i = 1; i + 3 < argc; i++)  // --story <phase> <day 1/0> <radius>: the NPC filter on (before LS_TEST_PLAY: Play here plays there)
         if (!std::strcmp(argv[i], "--story")) g.lv.set_story(true, std::atoi(argv[i + 1]), std::atoi(argv[i + 2]) != 0, (float)std::atof(argv[i + 3]));
+    for (int i = 1; i + 1 < argc; i++)
+        if (!std::strcmp(argv[i], "--dlc")) g.lv.set_dlc(std::atoi(argv[i + 1]));  // (tests: Z-A's DLC phase, after --story)
     if (const char *tp = std::getenv("LS_TEST_PLAY")) {  // (tests: "x y z" - Play here at that spot (at the story filter's point when on), "-" Play)
         float at[3];
         if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at, g.lv.story_point());

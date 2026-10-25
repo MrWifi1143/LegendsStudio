@@ -49,6 +49,7 @@ struct SpawnWhen {
 // can't know (flags, quests) count as met.
 struct StoryState {
     int phase = 10000;
+    int dlc = 0;  // (Z-A: the DLC's story - SYS_WORK_DLC_PHASE; 0 not begun)
     bool day = true;
     // (what the story has set by then, where its data says: flags 0 / 1, works their value - the flags and works
     // the story's phases move or wait on. One not in these: the editor can't know, so it counts as met)
