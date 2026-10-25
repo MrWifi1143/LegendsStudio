@@ -137,7 +137,8 @@ equal, not_equal, greater_than_equal, less_than_equal and between.
   editable there, each trigger editable (run an event instead, a condition...).
 - **Trigger zone** - a 3 m zone there and a trigger: walking in shows a new line (the Events panel shows the zone, its
   trigger and its line, all editable).
-- **Pokemon spawner** - a copy of the nearest wild spawner, moved there (what it spawns: its panel).
+- **Pokemon spawner** - a copy of the nearest wild spawner, moved there (what it spawns: its panel). Checked in the
+  game: a Snorlax spawner copied into the Obsidian Fieldlands next to the Bidoof meadow - the Snorlax stood there.
 - **Model** - a prop / building there (the model picker).
 Everything is one undo step. Checked in the game: an added NPC with Laventon's look saying its new line, an added zone
 showing its line when walked into. (Its name prompt still shows the copied villager's name.)
