@@ -187,16 +187,20 @@ struct Fn {
                 n++;
             }
         }
-        if (r < f.params) return r < (int)pnames.size() ? pnames[r] : "a" + std::to_string(r);
-        return "r" + std::to_string(r);
+        std::string nm = r < f.params ? (r < (int)pnames.size() ? pnames[r] : "a" + std::to_string(r)) : "r" + std::to_string(r);
+        if (locals && r >= f.params) used.insert(r);
+        if (std::find(upname.begin(), upname.end(), nm) != upname.end()) nm += "_";  // (not an upvalue's name: the enclosing function's register)
+        return nm;
     }
+    bool locals = false;           // (the registers declared local at the top: Lua that runs as the bytecode did)
+    mutable std::set<int> used;
     std::string up(int i) const { return i < (int)upname.size() ? upname[i] : "U" + std::to_string(i); }
     std::string kstr(int i) const { return i < (int)f.k.size() ? lua54_const_text(f.k[i]) : "K" + std::to_string(i); }
     const LuaConst *kc(int i) const { return i >= 0 && i < (int)f.k.size() ? &f.k[i] : nullptr; }
     Expr kexpr(int i) const { Expr e{kstr(i)}; e.kconst = i; return e; }
 
     // per register: the expression waiting to be used (folded into its one reader), or none (then the register's name)
-    struct Pend { bool has = false; Expr e; std::vector<std::string> items; bool table = false, sticky = false; };
+    struct Pend { bool has = false; Expr e; std::vector<std::string> items; bool table = false, sticky = false, keep = false; };  // (keep: a table read more than once - written out at its first read)
     std::vector<Pend> pend;
     std::vector<int> uses_at;  // (instruction defining a register -> how many times it is read before redefined, same block)
     std::string open_multi;    // (the last call / vararg left open: CALL B=0 / RETURN B=0 take everything from it)
@@ -366,6 +370,11 @@ struct Fn {
                 std::string t = "{";
                 for (size_t k = 0; k < p.items.size(); k++) t += (k ? ", " : "") + p.items[k];
                 p.e.s = t + "}";
+                if (p.keep) {
+                    p.has = false;
+                    line(reg(r, pc) + " = " + p.e.s);
+                    return Expr{reg(r, pc)};
+                }
             }
             Expr e = p.e;
             if (!p.sticky) p.has = false;
@@ -378,8 +387,9 @@ struct Fn {
         for (int r = 0; r < (int)pend.size(); r++)
             if (pend[r].has && pend[r].sticky) pend[r].has = false;
             else if (pend[r].has && r != except) {
+                bool kept = pend[r].table && pend[r].keep;
                 Expr e = use(r, pc);
-                line(reg(r, pc) + " = " + e.s);
+                if (!kept) line(reg(r, pc) + " = " + e.s);
             }
     }
     void flush_calls(int pc) {
@@ -398,9 +408,9 @@ struct Fn {
             pend[r].has = true, pend[r].e = e, pend[r].table = false, pend[r].sticky = true;
             return;
         }
-        pend[r].sticky = false;
-        if (uses_at[pc] == 1 || (table && uses_at[pc] <= 1)) {
-            pend[r].has = true, pend[r].e = e, pend[r].table = table, pend[r].items.clear();
+        pend[r].sticky = false, pend[r].keep = false;
+        if (uses_at[pc] == 1 || table) {
+            pend[r].has = true, pend[r].e = e, pend[r].table = table, pend[r].items.clear(), pend[r].keep = table && uses_at[pc] > 1;
             if (table) pend[r].e.prec = 10;
             return;
         }
@@ -420,8 +430,9 @@ struct Fn {
         return true;
     }
     void flush_one(int r, int pc) {
+        bool kept = pend[r].table && pend[r].keep;
         Expr e = use(r, pc);
-        line(reg(r, pc) + " = " + e.s);
+        if (!kept) line(reg(r, pc) + " = " + e.s);
     }
     std::string index(const Expr &t, const Expr &k, int kidx) const {  // t.k / t[k]
         const LuaConst *c = kidx >= 0 ? kc(kidx) : nullptr;
@@ -450,7 +461,12 @@ struct Fn {
         auto cmp = [&](const Expr &l, const char *yes, const char *no, const std::string &r) { return paren(l, 5) + " " + (i.k ? yes : no) + " " + r; };
         switch (i.op) {
         case TEST: { Expr e = use(i.a, pc); return i.k ? e.s : "not " + paren(e, 8); }
-        case TESTSET: { Expr e = use(i.b, pc); return i.k ? e.s : "not " + paren(e, 8); }
+        case TESTSET: {  // (the value kept in A when the jump is taken: a or b, a and b)
+            Expr e = use(i.b, pc);
+            flush(pc);
+            line(reg(i.a, pc) + " = " + e.s);
+            return i.k ? reg(i.a, pc) : "not " + reg(i.a, pc);
+        }
         case EQ: case LT: case LE: {
             Expr l = use(i.a, pc), r = use(i.b, pc);
             if (i.op == EQ) return cmp(l, "==", "~=", paren(r, 5));
@@ -779,12 +795,16 @@ struct Fn {
             int lp = pc + 1 + i.bx;  // (the FORLOOP)
             Expr a0 = use(i.a, pc), a1 = use(i.a + 1, pc), a2 = use(i.a + 2, pc);
             flush(pc);
+            int save_b = break_to, save_h = loop_head, save_j = loop_jmp;
+            break_to = lp + 1, loop_head = loop_jmp = -1;  // (a jump past the loop: break)
             if (lp < e && lp > pc && ins[lp].op == FORLOOP && jumps_within(pc + 1, lp)) {
                 line("for " + reg(i.a + 3, pc + 1) + " = " + a0.s + ", " + a1.s + (a2.s == "1" ? "" : ", " + a2.s) + " do");
                 lvl++, range(pc + 1, lp), end_label(lp), lvl--;
+                break_to = save_b, loop_head = save_h, loop_jmp = save_j;
                 line("end");
                 return lp + 1;
             }
+            break_to = save_b, loop_head = save_h, loop_jmp = save_j;
             line("-- for prep " + a0.s + ", " + a1.s + ", " + a2.s + "; goto L" + std::to_string(lp + 1) + " when it doesn't run");
             needed.insert(lp + 1);
             break;
@@ -794,14 +814,18 @@ struct Fn {
             int t = pc + 1 + i.bx;  // (the TFORCALL, then the TFORLOOP back to pc + 1)
             Expr a0 = use(i.a, pc), a1 = use(i.a + 1, pc), a2 = use(i.a + 2, pc);
             flush(pc);
+            int save_b = break_to, save_h = loop_head, save_j = loop_jmp;
+            break_to = t + 2, loop_head = loop_jmp = -1;
             if (t + 1 < e && t > pc && ins[t].op == TFORCALL && ins[t + 1].op == TFORLOOP && jump_target(t + 1) == pc + 1 && jumps_within(pc + 1, t)) {
                 std::string vars;
                 for (int r = i.a + 4; r <= i.a + 3 + ins[t].c; r++) vars += (r > i.a + 4 ? ", " : "") + reg(r, pc + 1);
                 line("for " + vars + " in " + a0.s + ", " + a1.s + ", " + a2.s + " do");
                 lvl++, range(pc + 1, t), end_label(t), lvl--;
+                break_to = save_b, loop_head = save_h, loop_jmp = save_j;
                 line("end");
                 return t + 2;
             }
+            break_to = save_b, loop_head = save_h, loop_jmp = save_j;
             line("-- for in " + a0.s + ", " + a1.s + ", " + a2.s + "; goto L" + std::to_string(t));
             needed.insert(t);
             break;
@@ -838,7 +862,7 @@ struct Fn {
             if (i.bx >= (int)f.protos.size()) break;
             const Lua54Proto &p = f.protos[i.bx];
             for (const auto &u : p.upvals)  // (what it captures written out first: it may run at once)
-                if (u.instack && u.idx < pend.size() && pend[u.idx].has && !pend[u.idx].sticky) flush_one(u.idx, pc);
+                if (u.instack && u.idx < pend.size() && pend[u.idx].has) pend[u.idx].sticky = false, flush_one(u.idx, pc);
             std::vector<std::string> ups;
             for (size_t u = 0; u < p.upvals.size(); u++) {
                 std::string nm = u < p.upnames.size() && !p.upnames[u].empty() ? p.upnames[u] : "";
@@ -846,6 +870,7 @@ struct Fn {
                 ups.push_back(nm);
             }
             Fn inner(p, ups, depth + lvl + 1);
+            inner.locals = locals;
             std::string params;
             for (int a = 0; a < p.params; a++) params += (a ? ", " : "") + inner.reg(a, 0);
             if (p.vararg) params += std::string(p.params ? ", " : "") + "...";
@@ -856,7 +881,13 @@ struct Fn {
         }
         case VARARG:
             if (i.c == 0) { flush_calls(pc); open_multi = "...", open_reg = i.a; }
-            else for (int r = i.a; r < i.a + i.c - 1; r++) def(r, pc, Expr{"..."});
+            else if (i.c == 2) def(i.a, pc, Expr{"..."});
+            else {  // (several: one assignment)
+                flush(pc);
+                std::string l;
+                for (int r = i.a; r < i.a + i.c - 1; r++) l += (r > i.a ? ", " : "") + reg(r, pc);
+                line(l + " = ...");
+            }
             break;
         default: flush(pc); line("-- " + std::string(i.op < NOPS ? kOpName[i.op] : "?")); break;
         }
@@ -904,6 +935,11 @@ struct Fn {
             range(0, (int)ins.size());
         }
         return_last();
+        if (locals && !used.empty()) {
+            std::string d = ind(0) + "local";
+            for (int r : used) d += (r == *used.begin() ? " " : ", ") + reg(r, 0);
+            out = d + "\n" + out;
+        }
         return out;
     }
     // a return with more after it in its block (dead code, labels) as do return end: Lua wants it last
@@ -1006,9 +1042,10 @@ std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> 
     return lua54_rename(fn.run(), rename);
 }
 
-std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename) {
-    std::vector<std::string> ups = main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames;
-    return lua54_decompile(main, ups, 0, {}, rename);
+std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename, bool locals) {
+    Fn fn(main, main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames, 0);
+    fn.locals = locals;
+    return lua54_rename(fn.run(), rename);
 }
 
 Lua54Ins lua54_decode(uint32_t i) { return decode(i); }

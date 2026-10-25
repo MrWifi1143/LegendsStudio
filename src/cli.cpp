@@ -415,7 +415,7 @@ int main(int argc, char **argv) {
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
         }
-    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
+    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
         Bytes b;
         std::string p = argv[a + 2], what = argc - a > 3 ? argv[a + 3] : "";
         int fi = g.find(fnv1a64(p));
@@ -437,7 +437,7 @@ int main(int argc, char **argv) {
             std::vector<std::string> ups;
             for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
             std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
-        } else std::fputs(lua54_decompile_chunk(f).c_str(), stdout);
+        } else std::fputs(lua54_decompile_chunk(f, {}, what == "locals").c_str(), stdout);  // (locals: Lua that runs)
     } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats: Z-A's event scripts with their names recovered
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

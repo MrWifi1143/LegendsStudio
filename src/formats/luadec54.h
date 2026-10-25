@@ -44,7 +44,8 @@ const Lua54Proto *lua54_proto(const Lua54Proto &main, const std::vector<int> &pa
 using Lua54Rename = std::function<std::string(const std::string &)>;
 std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> &upnames, int depth = 0,
                             const std::vector<std::string> &params = {}, const Lua54Rename &rename = {});
-std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename = {});  // (the whole chunk)
+// the whole chunk (locals: every function's registers declared local - Lua that runs, for checking the decompiler)
+std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename = {}, bool locals = false);
 std::string lua54_disassemble(const Lua54Proto &f);  // (one function's instructions, luac -l's names)
 std::string lua54_const_text(const LuaConst &c);     // as a Lua literal (floats as luac prints them)
 std::string lua54_rename(const std::string &text, const Lua54Rename &rename);  // (the identifiers replaced)
