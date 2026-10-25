@@ -802,6 +802,15 @@ void za_events_window(Game &g, LevelView &lv) {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##zaf", g_za.group == 6 ? "an NPC / zone name (npc_main_..., pos_t1_...)" : "filter", g_za.filter, sizeof g_za.filter);
+    static bool at_story = false;
+    const StoryState *sp = lv.story_point(g);
+    ImGui::BeginDisabled(!sp);
+    ImGui::Checkbox("at the story point", &at_story);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip(sp ? "Only the events that can start at the level view's story point (a trigger's rule that holds then runs them, or the phase does)"
+                             : "Turn on Story point in the level view's toolbar first");
+    if (!sp) at_story = false;
+    ImGui::SameLine();
     ImGui::TextDisabled("%zu triggers, %zu events, %zu phases, %zu quests - edit one under its Edit tree (Enter applies; Ctrl+S saves)",
                         ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
     if (!g_status.empty()) ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.55f, 1), "%s", g_status.c_str());
@@ -817,7 +826,17 @@ void za_events_window(Game &g, LevelView &lv) {
     } else if (g_za.group <= 4) {
         ImGuiListClipper clip;
         std::vector<std::string> evs;
-        for (const std::string &e : ze.events()) if (group_of(e) == g_za.group && has_ci(e, g_za.filter)) evs.push_back(e);
+        std::set<std::string> live;  // (at the story point: the events a trigger's holding rule runs, or the phase does)
+        if (at_story && sp) {
+            for (const ZaTrigger &t : ze.triggers()) {
+                int r = za_trigger_rule(t, *sp);
+                if (r >= 0) for (const ZaCmd &c : t.rules[(size_t)r].cmds) if (c.id == 22 && !c.params.empty()) live.insert(c.params[0]);
+            }
+            for (const ZaPhase &p : ze.phases())
+                if (!p.dlc && (int)p.number <= sp->phase) for (const ZaCmd &c : p.cmds) if (c.id == 22 && !c.params.empty() && (int)p.number == sp->phase) live.insert(c.params[0]);
+        }
+        for (const std::string &e : ze.events())
+            if (group_of(e) == g_za.group && has_ci(e, g_za.filter) && (!at_story || live.count(e))) evs.push_back(e);
         clip.Begin((int)evs.size());
         while (clip.Step())
             for (int r = clip.DisplayStart; r < clip.DisplayEnd; r++)

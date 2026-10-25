@@ -772,6 +772,20 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
                           "This level's: the events that start in the open level.\n"
                           "Story phases: the story's progress (WPHA_STORY), phase by phase - when each moves on and what it does.");
 
+    static bool at_story = false;
+    const StoryState *sp = lv.story_point(g);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!sp);
+    ImGui::Checkbox("at the story point", &at_story);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip(sp ? "Only the events that can start at the level view's story point (a trigger whose conditions hold then runs them)"
+                             : "Turn on Story point in the level view's toolbar first");
+    if (!sp) at_story = false;
+    std::set<std::string> live;  // (at the story point: the scripts a trigger whose conditions hold runs)
+    if (at_story && sp)
+        for (const EvTrigger &t : ed.triggers())
+            if (std::all_of(t.conds.begin(), t.conds.end(), [&](const EvCond &c) { return ev_cond_holds(c, *sp); }))
+                for (const EvAction &a : t.actions) if (!a.script().empty()) live.insert(lower(a.script()));
     float list_w = std::max(260.0f, ImGui::GetContentRegionAvail().x * 0.34f);
     ImGui::BeginChild("##evlist", ImVec2(list_w, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     std::string want = lower(g_ev.filter), chapter;
@@ -796,7 +810,7 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
     for (const EvScript &s : ed.scripts()) {
         if (g_ev.group == 4) break;
         bool mine = g_ev.group == 3 ? (!level.empty() && ed.area_of(s.name) == level) : s.group == groups[g_ev.group];
-        if (!mine) continue;
+        if (!mine || (at_story && !live.count(lower(s.name)))) continue;
         std::string area = ed.area_of(s.name), label = s.name + (area.empty() ? "" : "   " + area_label(g, area));
         if (!want.empty() && lower(label).find(want) == std::string::npos) continue;
         if (s.group == "Story" && g_ev.group != 3) {

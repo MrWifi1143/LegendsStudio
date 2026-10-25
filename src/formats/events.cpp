@@ -775,6 +775,28 @@ std::string EvAction::script() const {
     return "";
 }
 
+bool ev_cond_holds(const EvCond &c, const StoryState &s) {
+    if (c.work.empty() && c.args.empty()) return true;
+    const char *op = EventData::compare_op(c.value);
+    auto cmp = [&](int v) {
+        int a = std::atoi(c.from.c_str()), b = c.to.empty() ? -1 : std::atoi(c.to.c_str());
+        if (!std::strcmp(op, "=")) return v == a;
+        if (!std::strcmp(op, "!=")) return v != a;
+        if (!std::strcmp(op, ">=")) return v >= a;
+        if (!std::strcmp(op, "<=")) return v <= a;
+        return v >= a && (b < 0 || v <= b);  // (between, or none given)
+    };
+    if (c.work == "WPHA_STORY") return cmp(s.phase);
+    if (c.work.rfind("sub_", 0) == 0) return cmp(0);  // (a side request's progress: not taken yet)
+    if (c.kind == 0x3ddd5feb4a68a149ull && s.flags) {  // (a flag: the story's, where it times it)
+        auto it = s.flags->find(c.work);
+        if (it == s.flags->end()) return true;
+        bool want = !(c.from == "FALSE" || c.from == "false" || c.from == "0"), set = it->second != 0;
+        return !std::strcmp(op, "!=") ? set != want : set == want;
+    }
+    return true;
+}
+
 std::string script_class(const std::string &name) {
     std::string s = name;
     if (!s.empty()) s[0] = (char)std::toupper((unsigned char)s[0]);

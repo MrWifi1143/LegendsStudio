@@ -233,7 +233,10 @@ operator and values; "+ and" for presets: always, a flag set or not, a story pha
 lines it says (edit the text in any language, "+ line" for a new one, "+ Add a rule" for a new rule). Move NPCs with
 the gizmo like any object. Ctrl+S saves the NPC tables, the talk data and the text into the mod.
 
-**Which NPCs show**: the level toolbar's second row. Tick "NPCs by story" and pick the story point from its list (v0.37): every
+**The story point**: the level toolbar's second row. Tick "Story point" (v0.41: it was "NPCs by story") and the whole
+level is shown as it is at that moment of the story - its NPCs and Pokemon, and in the Events overlay only the trigger
+zones that are there then and whose triggers can fire then, each labelled with what it starts then; the Events panel's
+"at the story point" lists only the events that can start then. Pick the story point from its list (v0.37): every
 point the story goes through, each with what you're doing then - the quest / request and its objective ("10350 Escape
 from the Battle Zone!: Head to the safe spot...", "11600 In an Unfamiliar Land: Head to the Survey Corps quarters...")
 and the event it waits for. Type to search it (an event, a quest, a place, a flag), step with the arrows, or type the

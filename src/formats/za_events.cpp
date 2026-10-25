@@ -618,3 +618,21 @@ ZaEvents &za_events() {
 }
 
 }  // namespace ls
+
+namespace ls {
+
+bool za_holds(const std::vector<ZaGroup> &groups, const StoryState &s) {
+    for (const ZaGroup &grp : groups) {
+        bool any = grp.empty();
+        for (const ZaCond &c : grp) any |= cond_holds(NpcCond{c.name, (int)c.op, c.params}, s);
+        if (!any) return false;
+    }
+    return true;
+}
+
+int za_trigger_rule(const ZaTrigger &t, const StoryState &s) {
+    for (size_t r = 0; r < t.rules.size(); r++) if (za_holds(t.rules[r].groups, s)) return (int)r;
+    return -1;
+}
+
+}  // namespace ls

@@ -63,6 +63,9 @@ public:
     uint64_t hidden_key() const { return hidden_key_; }  // (changes when the story / distance filter was redone)
     void shown_changed() { hidden_key_ = obj_key_ = 0, shown_rev_++; }  // (something else it depends on changed: spawns, types)
     bool has_npcs() const { return has_npcs_; }
+    // the story point everything's shown at (NPCs, Pokemon, trigger zones, the Events panel's "at the story point"):
+    // nullptr when Story point is off
+    const StoryState *story_point(Game &g) { if (!story_on_) return nullptr; story_state(g); return &story_; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     int story_point() const { return story_on_ ? story_.phase : -1; }  // (the story filter's phase while it's on: Play here plays there; -1 off)
     void add_npcs(Game &g, Level &lv);
@@ -176,6 +179,7 @@ private:
     std::map<std::string, int> story_flags_, story_works_;  // (story_.flags / works: the story's at story_.phase)
     int story_state_of_ = -1;
     void story_state(Game &g);
+    int ev_story_ = -2;  // (the story point the event overlay was built for: -1 off)
     float npc_radius_ = 0;  // (metres; 0: all)
     std::vector<char> hidden_;
     uint64_t hidden_key_ = 0, shown_rev_ = 0;

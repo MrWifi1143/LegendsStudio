@@ -1317,6 +1317,8 @@ void LevelView::load_navmesh(Game &g) {
 // lines; zones some story event starts from orange, the others blue, the selected one bright
 void LevelView::build_events(Game &g) {
     ev_built_ = true;
+    ev_story_ = story_on_ ? story_.phase * 2 + story_.day : -1;
+    const StoryState *at = story_point(g);  // (Story point on: only the zones there then, and what starts there then)
     ev_boxes_.clear(), ev_labels_.clear();
     std::vector<float> tv, lv;
     std::string err;
@@ -1342,14 +1344,23 @@ void LevelView::build_events(Game &g) {
         std::string map = e0 == std::string::npos ? "" : sp.substr(a0 + 6, e0 - a0 - 6);
         for (const ZaZone &z : ze.zones(g)) {
             if (z.map != map) continue;
-            bool story = false;
+            bool story = false, live = false;
             std::string runs;
-            for (const ZaTrigger *t : ze.triggers_at(z.name))
-                for (const ZaRule &r : t->rules)
-                    for (const ZaCmd &c : r.cmds)
+            std::vector<const ZaTrigger *> ts = ze.triggers_at(z.name);
+            for (const ZaTrigger *t : ts) {
+                int only = at ? za_trigger_rule(*t, *at) : -1;  // (at the story point: the rule it takes then)
+                if (at && only < 0) continue;
+                live = true;
+                for (size_t ri = 0; ri < t->rules.size(); ri++) {
+                    if (at && (int)ri != only) continue;
+                    for (const ZaCmd &c : t->rules[ri].cmds)
                         if (c.id == 22 && !c.params.empty()) { story |= c.params[0].rfind("Ev_m", 0) == 0; if (runs.empty()) runs = c.params[0]; }
+                }
+            }
+            if (at && !ts.empty() && !live) continue;  // (nothing starts here then)
             for (size_t k = 0; k < z.pos.size(); k++) {
                 if (std::isnan(z.pos[k][0])) continue;
+                if (at && k < z.when.size() && !cond_holds(NpcCond{z.when[k].name, (int)z.when[k].op, z.when[k].params}, *at)) continue;
                 EvBox b{z.name, {z.pos[k][0], z.pos[k][1] + z.size / 2, z.pos[k][2]}, {z.size, z.size / 2, z.size}, z.rot[k][1], story};
                 ev_boxes_.push_back(b);
                 bool sel = z.name == ev_sel_;
@@ -1363,9 +1374,14 @@ void LevelView::build_events(Game &g) {
     ed.load(g, err);
     for (const EvZone &z : ed.zones(g, level_->scene_path)) {
         bool story = false;
+        std::vector<const EvTrigger *> ts;  // (the triggers here - at the story point: the ones whose conditions hold then)
         for (const EvTrigger *t : ed.triggers_at(z.name))
+            if (!at || std::all_of(t->conds.begin(), t->conds.end(), [&](const EvCond &c) { return ev_cond_holds(c, *at); })) ts.push_back(t);
+        if (at && ts.empty() && !ed.triggers_at(z.name).empty()) continue;
+        for (const EvTrigger *t : ts)
             for (const EvAction &a : t->actions) story |= a.script().rfind("Ev_main", 0) == 0;
         for (const EvZone::Variant &v : z.variants) {
+            if (at && !ev_cond_holds(v.when, *at)) continue;
             EvBox b{z.name, {v.pos[0], v.pos[1] + z.size[1] / 2, v.pos[2]}, {z.size[0] / 2, z.size[1] / 2, z.size[2] / 2}, v.rot[1] * 0.0174533f, story};
             ev_boxes_.push_back(b);
             bool sel = z.name == ev_sel_;
@@ -1382,9 +1398,11 @@ void LevelView::build_events(Game &g) {
                 for (int e = 0; e < 4; e++) put(lv, corner[f[e]], col), put(lv, corner[f[(e + 1) % 4]], col);
             }
             std::string label = z.name;
-            for (const EvTrigger *t : ed.triggers_at(z.name))
+            for (const EvTrigger *t : ts) {
                 for (const EvAction &a : t->actions)
                     if (!a.script().empty()) { label += "  -> " + a.script(); break; }
+                if (label != z.name) break;
+            }
             ev_labels_.push_back(EvLabel{{b.c[0], b.c[1] + b.half[1] + 0.3f, b.c[2]}, label});
         }
     }
@@ -1414,6 +1432,7 @@ void LevelView::build_events(Game &g) {
         }
         ls_glBindVertexArray(0);
     };
+    if (std::getenv("LS_TEST_STORYCOUNT")) std::printf("events overlay: %zu zone boxes (story %s)\n", ev_boxes_.size(), at ? std::to_string(story_.phase).c_str() : "off");
     upload(ev_vao_, ev_vbo_, tv);
     upload(ev_lvao_, ev_lvbo_, lv);
     ev_tris_ = (int)(tv.size() / 9), ev_lines_ = (int)(lv.size() / 9);
@@ -2032,9 +2051,10 @@ bool LevelView::window(Game &g) {
         ImGui::TextWrapped("%s", line.c_str());
         ImGui::PopStyleColor();
     }
-    if (has_npcs_) {  // which NPCs show
-        ImGui::Checkbox("NPCs by story", &story_on_);
-        ImGui::SetItemTooltip("Only the NPCs the story would show: at this phase, at this time of day (flags and quests count as met).\n"
+    if (has_npcs_ || ev_on_) {  // the story point (which NPCs show, which zones)
+        ImGui::Checkbox("Story point", &story_on_);
+        ImGui::SetItemTooltip("The level as it is at this point of the story: its NPCs and Pokemon, its trigger zones and what they start then\n"
+                              "(the Events overlay, and the Events panel's \"at the story point\"), at this time of day.\n"
                               "While it's on, Play here also plays the game at this story point (a recomp with LARECOMP_STORY: LegendsA 0.5.1 on).");
         flow(260);
         ImGui::BeginDisabled(!story_on_);
@@ -2072,6 +2092,7 @@ bool LevelView::window(Game &g) {
         } else if (!play_->has_run()) play_.reset();
     }
     if (ev_on_) {  // (the zones' and paths' names, near the camera)
+        if (ev_story_ != (story_on_ ? story_.phase * 2 + story_.day : -1)) ev_built_ = false;  // (the story point moved: its zones again)
         if (!ev_built_) build_events(g);
         float view[16], proj[16], vp[16];
         view_proj(w, h, view, proj);

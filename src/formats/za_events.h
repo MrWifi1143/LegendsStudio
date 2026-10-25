@@ -19,6 +19,7 @@
 
 #include "../core/bytes.h"
 #include "../vfs/game.h"
+#include "npc.h"
 
 namespace ls {
 
@@ -119,6 +120,11 @@ private:
 };
 
 ZaEvents &za_events();  // (the open game's)
+// at a story point (NPCs' StoryState: its phase, the flags and works it has set): whether conditions hold - every group,
+// a group when any of its conditions does; a trigger can start then when one of its rules' groups hold (and the rule
+// it would take: -1 none)
+bool za_holds(const std::vector<ZaGroup> &groups, const StoryState &s);
+int za_trigger_rule(const ZaTrigger &t, const StoryState &s);
 const char *za_kind_name(uint32_t kind);  // (nullptr: not worked out)
 const char *za_cmd_name(uint32_t id);
 
