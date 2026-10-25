@@ -43,6 +43,7 @@
 #include "formats/za_events.h"
 #include "formats/evrun.h"
 #include "formats/luadec.h"
+#include "formats/lua54c.h"
 #include "formats/luadec54.h"
 #include "formats/za_lua.h"
 #include "formats/scene.h"
@@ -494,6 +495,69 @@ int main(int argc, char **argv) {
         } else if (w == "chunk" && argc - a > 3) {  // (chunk main | events: the whole chunk decompiled, names resolved)
             bool ev = std::string(argv[a + 3]) == "events";
             std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);
+        } else if (w == "code" && argc - a > 4) {  // (code <event> <method>: the method's body as Lua to edit)
+            std::string head, c = z.method_code(argv[a + 3], argv[a + 4], &head);
+            if (c.empty()) { std::fprintf(stderr, "no method %s in %s\n", argv[a + 4], argv[a + 3]); return 1; }
+            std::printf("-- %s\n%s", head.c_str(), c.c_str());
+        } else if (w == "setcode" && argc - a > 5) {  // (--mod <dir> setcode <event> <method> <file.lua>: the body replaced, saved)
+            Bytes src;
+            if (!read_file(argv[a + 5], src)) { std::fprintf(stderr, "can't read %s\n", argv[a + 5]); return 1; }
+            if (!z.set_method_code(argv[a + 3], argv[a + 4], std::string(src.begin(), src.end()), err) || !z.save(g, err)) {
+                std::fprintf(stderr, "not set: %s\n", err.c_str());
+                return 1;
+            }
+            std::printf("%s:%s compiled and saved into the mod; now:\n%s", argv[a + 3], argv[a + 4], z.method_code(argv[a + 3], argv[a + 4]).c_str());
+        } else if (w == "codecheck") {  // (every event's methods: their code compiled back in their place - how many, how alike)
+            // alike: the same fields read and called, in the same order, and as many calls
+            auto keys = [](const Lua54Proto &f) {
+                std::string o;
+                std::function<void(const Lua54Proto &)> go = [&](const Lua54Proto &p) {
+                    for (uint32_t ins : p.code) {
+                        Lua54Ins d = lua54_decode(ins);
+                        const char *op = lua54_op_name(d.op);
+                        if (!op) continue;
+                        int k = !std::strcmp(op, "GETFIELD") || !std::strcmp(op, "GETTABUP") || (!std::strcmp(op, "SELF") && d.k) ? d.c
+                                : !std::strcmp(op, "SETFIELD") || !std::strcmp(op, "SETTABUP") ? d.b : -1;
+                        if (k >= 0 && k < (int)p.k.size() && p.k[(size_t)k].kind == LuaConst::Str) o += p.k[(size_t)k].s + " ";
+                        if (!std::strcmp(op, "CALL") || !std::strcmp(op, "TAILCALL")) o += "() ";
+                    }
+                    for (const Lua54Proto &c : p.protos) go(c);
+                };
+                go(f);
+                return o;
+            };
+            size_t n = 0, compiled = 0, alike = 0;
+            std::map<std::string, size_t> why;
+            std::string show = argc - a > 3 ? argv[a + 3] : "";
+            for (const ZaLuaEvent &e : z.events()) {
+                std::string cls = e.cls;
+                for (const Lua54Member &m : z.members_of(cls)) {
+                    if (m.fn < 0) continue;
+                    std::string mn = z.name(m.key).empty() ? m.key : z.name(m.key);
+                    std::string code = z.method_code(e.name, mn);
+                    if (code.empty()) continue;
+                    n++;
+                    std::string before = keys(*z.function(m.fn));
+                    std::string e2;
+                    if (!z.set_method_code(e.name, mn, code, e2)) {
+                        std::string k = e2.substr(e2.find(':') == std::string::npos ? 0 : e2.find(':', e2.find(':') + 1) + 1);
+                        why[k.substr(0, 60)]++;
+                        if (show == "fail" && why[k.substr(0, 60)] == 1) std::printf("%s:%s: %s\n", e.name.c_str(), mn.c_str(), e2.c_str());
+                        continue;
+                    }
+                    compiled++;
+                    if (keys(*z.function(m.fn)) == before) alike++;
+                    else if (show == "diff") {
+                        std::printf("%s:%s differs\n", e.name.c_str(), mn.c_str());
+                        if (argc - a > 4 && e.name == argv[a + 4]) std::printf("  before: %s\n  after:  %s\n", before.c_str(), keys(*z.function(m.fn)).c_str());
+                    }
+                }
+            }
+            std::printf("%zu methods: %zu compiled back (%.1f%%), %zu alike (%.1f%%)\n", n, compiled, 100.0 * compiled / std::max<size_t>(n, 1), alike, 100.0 * alike / std::max<size_t>(n, 1));
+            std::vector<std::pair<size_t, std::string>> w2;
+            for (auto &[k, c] : why) w2.push_back({c, k});
+            std::sort(w2.rbegin(), w2.rend());
+            for (size_t i = 0; i < w2.size() && i < 12; i++) std::printf("  %5zu  %s\n", w2[i].first, w2[i].second.c_str());
         } else if (w == "setk" && argc - a > 6) {
             // --mod <dir> zalua setk <event> <statement #> <value #> <value>: a value of the event's script changed (the
             // numbers: zalua <event> ks), saved into the mod; checked: every other event's text the same, the chunk read back
@@ -600,6 +664,13 @@ int main(int argc, char **argv) {
             return 1;
         }
         std::printf("compiled into %s\n", argv[a + 3]);
+    } else if (cmd == "luac54" && argc - a > 3) {  // luac54 <source.lua> <out.blua>: compiled by the editor's Lua 5.4 (stripped)
+        Bytes src, out;
+        if (!read_file(argv[a + 2], src) || !lua54_compile(std::string(src.begin(), src.end()), argv[a + 2], out, err) || !write_file(argv[a + 3], out.data(), out.size())) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        std::printf("compiled into %s (%zu bytes)\n", argv[a + 3], out.size());
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

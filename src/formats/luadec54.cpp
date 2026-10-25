@@ -1264,9 +1264,10 @@ std::string lua54_rename(const std::string &text, const Lua54Rename &rename) {
 }
 
 std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> &upnames, int depth,
-                            const std::vector<std::string> &params, const Lua54Rename &rename) {
+                            const std::vector<std::string> &params, const Lua54Rename &rename, bool locals) {
     Fn fn(f, upnames, depth);
     fn.pnames = params;
+    fn.locals = locals;
     return lua54_rename(fn.run(), rename);
 }
 

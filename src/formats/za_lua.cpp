@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <set>
 #include <thread>
 #include <unordered_map>
+
+#include "lua54c.h"
 
 namespace ls {
 
@@ -552,6 +555,233 @@ ZaLuaStats ZaLua::stats() const {
 ZaLua &za_lua() {
     static ZaLua z;
     return z;
+}
+
+namespace {
+bool lua_keyword(const std::string &w) {
+    static const std::set<std::string> kw = {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+                                             "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"};
+    return kw.count(w) > 0;
+}
+bool lua_name(const std::string &w) {
+    if (w.empty() || std::isdigit((unsigned char)w[0])) return false;
+    return std::all_of(w.begin(), w.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '_'; }) && !lua_keyword(w);
+}
+// Lua source's names (outside strings and comments) passed through fn
+std::string lua_map_names(const std::string &src, const std::function<std::string(const std::string &)> &fn) {
+    std::string o;
+    o.reserve(src.size());
+    auto longbracket = [&](size_t i) -> int {  // ([[ / [==[: its level; -1 none)
+        if (src[i] != '[') return -1;
+        size_t j = i + 1;
+        while (j < src.size() && src[j] == '=') j++;
+        return j < src.size() && src[j] == '[' ? (int)(j - i - 1) : -1;
+    };
+    auto skip_long = [&](size_t i, int lvl) {  // (past the closing ]==])
+        std::string close = "]" + std::string((size_t)lvl, '=') + "]";
+        size_t e = src.find(close, i);
+        return e == std::string::npos ? src.size() : e + close.size();
+    };
+    for (size_t i = 0; i < src.size();) {
+        char c = src[i];
+        if (c == '-' && i + 1 < src.size() && src[i + 1] == '-') {  // (a comment)
+            int lvl = i + 2 < src.size() ? longbracket(i + 2) : -1;
+            size_t e = lvl >= 0 ? skip_long(i + 2, lvl) : src.find('\n', i);
+            if (e == std::string::npos) e = src.size();
+            o.append(src, i, e - i), i = e;
+        } else if (c == '"' || c == '\'') {
+            size_t j = i + 1;
+            while (j < src.size() && src[j] != c && src[j] != '\n') j += src[j] == '\\' ? 2 : 1;
+            j = std::min(j + 1, src.size());
+            o.append(src, i, j - i), i = j;
+        } else if (int lvl = longbracket(i); lvl >= 0) {
+            size_t e = skip_long(i, lvl);
+            o.append(src, i, e - i), i = e;
+        } else if (std::isalpha((unsigned char)c) || c == '_') {
+            size_t j = i;
+            while (j < src.size() && (std::isalnum((unsigned char)src[j]) || src[j] == '_')) j++;
+            o += fn(src.substr(i, j - i)), i = j;
+        } else if (std::isdigit((unsigned char)c)) {  // (a number: its letters aren't names - 0x1F, 1e5)
+            size_t j = i;
+            while (j < src.size() && (std::isalnum((unsigned char)src[j]) || src[j] == '.' || ((src[j] == '+' || src[j] == '-') && (src[j - 1] == 'e' || src[j - 1] == 'E' || src[j - 1] == 'p' || src[j - 1] == 'P')))) j++;
+            o.append(src, i, j - i), i = j;
+        } else o += c, i++;
+    }
+    return o;
+}
+const std::pair<const char *, const char *> kAliases[] = {{"C0C062DE5AED06885", "Commands"}, {"C8B9E8071BDDC08BB", "Sound"}, {"CF74EC46ADA8DC783", "Message"}};
+void strip_debug(Lua54Proto &p) {
+    p.source.clear(), p.lineinfo.clear(), p.abslines.clear(), p.locals.clear(), p.upnames.clear();
+    for (Lua54Proto &c : p.protos) strip_debug(c);
+}
+}  // namespace
+
+void ZaLua::code_names(std::map<std::string, std::string> &to_name, std::map<std::string, std::string> &to_id, std::set<std::string> &lits) const {
+    if (!code_to_name_.empty()) { to_name = code_to_name_, to_id = code_to_id_, lits = code_lits_; return; }  // (made once)
+    lits.clear(), to_name.clear(), to_id.clear();
+    each_fn(ev_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str && !is_id(c.s) && lua_name(c.s)) lits.insert(c.s); });
+    std::map<std::string, std::vector<std::string>> by;  // (a name -> the ids shown by it)
+    for (auto &[id, full] : names_) {
+        std::string nm = name(id);
+        if (lua_name(nm)) by[nm].push_back(id);
+    }
+    for (auto &[id, nm] : kAliases) by[nm].push_back(id);
+    for (auto &[nm, ids] : by) {
+        if (ids.size() != 1 || lits.count(nm)) continue;  // (shown by its id: the name would be read back as another)
+        to_name[ids[0]] = nm, to_id[nm] = ids[0];
+    }
+    code_to_name_ = to_name, code_to_id_ = to_id, code_lits_ = lits;
+}
+
+std::map<std::string, int> ZaLua::chunk_locals() const {
+    std::map<std::string, int> out;
+    for (const Lua54Proto &c : ev_.protos)
+        for (const auto &u : c.upvals)
+            if (u.instack) {
+                auto rn = reg_names_.find(u.idx);
+                out[rn != reg_names_.end() ? rn->second : "r" + std::to_string(u.idx)] = u.idx;
+            }
+    return out;
+}
+
+int ZaLua::method_fn(const std::string &event, const std::string &method) const {
+    std::string cls = class_of(*this, event);
+    for (const Lua54Member &m : shown_members(*this, cls, true))
+        if (m.key == method || name(m.key) == method) return m.fn;
+    return -1;
+}
+
+std::vector<std::string> ZaLua::methods(const std::string &event) const {
+    std::vector<std::string> v;
+    for (const Lua54Member &m : shown_members(*this, class_of(*this, event), true)) v.push_back(name(m.key).empty() ? m.key : name(m.key));
+    return v;
+}
+
+std::vector<std::pair<std::string, int>> ZaLua::commands() const {
+    std::map<std::string, std::string> to_name, to_id;
+    std::set<std::string> lits;
+    code_names(to_name, to_id, lits);
+    auto shown = [&](const std::string &id) { auto it = to_name.find(id); return it == to_name.end() ? id : it->second; };
+    std::map<std::string, int> n;
+    each_fn(ev_, [&](const Lua54Proto &f) {  // (a class read from _ENV into a register, then a field of it read)
+        std::map<int, std::string> cls;
+        for (uint32_t ins : f.code) {
+            Lua54Ins d = lua54_decode(ins);
+            const char *op = lua54_op_name(d.op);
+            if (!op) continue;
+            auto key = [&](int k) -> const std::string * { return k >= 0 && k < (int)f.k.size() && f.k[(size_t)k].kind == LuaConst::Str ? &f.k[(size_t)k].s : nullptr; };
+            if (!std::strcmp(op, "GETTABUP")) {
+                const std::string *k = key(d.c);
+                if (k && k->size() == 17 && (*k)[0] == 'C' && is_id(*k)) cls[d.a] = *k;
+                else cls.erase(d.a);
+            } else if (!std::strcmp(op, "GETFIELD") && cls.count(d.b)) {
+                const std::string *k = key(d.c);
+                if (k) n[shown(cls[d.b]) + "." + shown(*k)]++;
+                cls.erase(d.a);
+            } else cls.erase(d.a);
+        }
+    });
+    std::vector<std::pair<std::string, int>> v(n.begin(), n.end());
+    std::sort(v.begin(), v.end(), [](auto &a, auto &b) { return a.second > b.second; });
+    return v;
+}
+
+std::string ZaLua::method_code(const std::string &event, const std::string &method, std::string *head) const {
+    std::string cls = class_of(*this, event);
+    std::map<std::string, std::string> to_name, to_id;
+    std::set<std::string> lits;
+    code_names(to_name, to_id, lits);
+    for (const Lua54Member &m : shown_members(*this, cls, true)) {
+        if (m.key != method && name(m.key) != method) continue;
+        std::vector<std::string> ups, params;
+        std::string cn = name(cls).empty() ? cls : name(cls), h = method_head(cn, m, ups, params);
+        if (head) *head = h;
+        Lua54Rename rename = [&](const std::string &id) { auto it = to_name.find(id); return it == to_name.end() ? std::string() : it->second; };
+        return lua54_decompile(ev_.protos[(size_t)m.fn], ups, 0, params, rename, true);
+    }
+    return "";
+}
+
+bool ZaLua::set_method_code(const std::string &event, const std::string &method, const std::string &source, std::string &err) {
+    if (!loaded_) { err = "the event scripts aren't read"; return false; }
+    std::string cls = class_of(*this, event);
+    const Lua54Member *mm = nullptr;
+    std::vector<Lua54Member> ms = shown_members(*this, cls, true);
+    for (const Lua54Member &m : ms) if (m.key == method || name(m.key) == method) mm = &m;
+    if (!mm) { err = "no method " + method + " in " + event; return false; }
+    std::vector<std::string> ups, params;
+    std::string cn = name(cls).empty() ? cls : name(cls);
+    method_head(cn, *mm, ups, params);
+    const Lua54Proto &old = ev_.protos[(size_t)mm->fn];
+    // the names back to ids
+    std::map<std::string, std::string> to_name, to_id;
+    std::set<std::string> lits;
+    code_names(to_name, to_id, lits);
+    std::map<std::string, int> locals = chunk_locals();
+    std::string body = lua_map_names(source, [&](const std::string &w) {
+        if (locals.count(w) || w == "self" || w == "_ENV") return w;
+        auto it = to_id.find(w);
+        return it == to_id.end() ? w : it->second;
+    });
+    // the wrapper: the chunk's locals (upvalues to be), the function with the method's parameters
+    std::string pre = "local _ls_none";
+    for (auto &[nm, r] : locals) pre += ", " + nm;
+    std::string ps;
+    for (const std::string &p : params) ps += (ps.empty() ? "" : ", ") + p;
+    if (old.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
+    std::string src = pre + "\nreturn function(" + ps + ")\n" + body + "\nend\n";
+    Bytes out;
+    if (!lua54_compile(src, method, out, err, false)) {  // (not stripped: the upvalues' names say whose they are)  // ("method:12: ..." - the wrapper's two lines off)
+        size_t c = err.find(':');
+        int line = c == std::string::npos ? 0 : std::atoi(err.c_str() + c + 1);
+        for (size_t at = err.find("at line "); at != std::string::npos; at = err.find("at line ", at + 8)) {  // (lines it names: the source's)
+            int n = std::atoi(err.c_str() + at + 8);
+            size_t e = err.find_first_not_of("0123456789", at + 8);
+            if (n > 2) err.replace(at + 8, (e == std::string::npos ? err.size() : e) - (at + 8), std::to_string(n - 2));
+        }
+        int lines = (int)std::count(source.begin(), source.end(), '\n') + 1;
+        if (line > 2 + lines) err = method + " (at its end)" + err.substr(err.find(':', c + 1));  // (an unclosed block / call)
+        else if (line > 2) err = method + ":" + std::to_string(line - 2) + err.substr(err.find(':', c + 1));
+        return false;
+    }
+    Lua54Proto chunk;
+    if (!lua54_read(out, chunk, err) || chunk.protos.empty()) { if (err.empty()) err = "nothing compiled"; return false; }
+    Lua54Proto fn = chunk.protos[0];
+    // its upvalues: the method's own (_ENV: the chunk's), or the chunk's main function's registers
+    std::vector<Lua54Proto::Up> nu;
+    for (size_t i = 0; i < fn.upvals.size(); i++) {
+        std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
+        auto own = std::find(ups.begin(), ups.end(), nm);
+        if (own != ups.end()) nu.push_back(old.upvals[(size_t)(own - ups.begin())]);
+        else if (nm == "_ENV") nu.push_back(Lua54Proto::Up{0, 0, 0});
+        else if (locals.count(nm)) nu.push_back(Lua54Proto::Up{1, (uint8_t)locals[nm], 0});
+        else { err = "it reads " + nm + ", which isn't one of the chunk's locals"; return false; }
+    }
+    fn.upvals = nu;
+    // every field it reads, sets or calls a name the game has (an id, or a key the chunk already uses)
+    std::string bad;
+    std::function<void(const Lua54Proto &)> check = [&](const Lua54Proto &p) {
+        for (uint32_t ins : p.code) {
+            Lua54Ins d = lua54_decode(ins);
+            const char *op = lua54_op_name(d.op);
+            int k = -1;
+            if (!op) continue;
+            if (!std::strcmp(op, "GETFIELD") || !std::strcmp(op, "GETTABUP")) k = d.c;
+            else if (!std::strcmp(op, "SETFIELD") || !std::strcmp(op, "SETTABUP")) k = d.b;
+            else if (!std::strcmp(op, "SELF") && d.k) k = d.c;
+            if (k < 0 || k >= (int)p.k.size() || p.k[(size_t)k].kind != LuaConst::Str) continue;
+            const std::string &key = p.k[(size_t)k].s;
+            if (!is_id(key) && !lits.count(key) && bad.empty()) bad = key;
+        }
+        for (const Lua54Proto &c : p.protos) check(c);
+    };
+    check(fn);
+    if (!bad.empty()) { err = bad + ": not a name the game's scripts have (a command or field misspelt?)"; return false; }
+    strip_debug(fn);
+    fn.line = old.line, fn.last_line = old.last_line;
+    ev_.protos[(size_t)mm->fn] = std::move(fn);
+    dirty_ = true;
+    return true;
 }
 
 std::string za_event_script(Game &g, const std::string &event) {

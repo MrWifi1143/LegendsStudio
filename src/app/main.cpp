@@ -157,7 +157,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.34.0-alpha";
+static const char *kVersion = "0.35.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1691,6 +1691,7 @@ int main(int argc, char **argv) {
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
     if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
     if (std::getenv("LS_TEST_ZAVALUE") && g.game) za_events_test_value(*g.game);  // ("<event>|<statement>|<value #>|<value>")
+    if (std::getenv("LS_TEST_ZACODE") && g.game) za_events_test_code(*g.game);
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
@@ -1915,7 +1916,7 @@ int main(int argc, char **argv) {
                     ImGui::SetWindowFocus("Level");
                 }
                 if (g.lv.zone_clicked) g.lv.zone_clicked = false, ImGui::SetWindowFocus("Events");
-                static int test_focus = std::getenv("LS_TEST_ZAVALUE") ? 5 : 0;  // (tests: the Events window shown)
+                static int test_focus = std::getenv("LS_TEST_ZAVALUE") || std::getenv("LS_TEST_ZACODE") ? 5 : 0;  // (tests: the Events window shown)
                 if (test_focus && !--test_focus) ImGui::SetWindowFocus("Events");
                 if (!ea.play.empty() && g.lv.is_open()) {
                     std::string err;

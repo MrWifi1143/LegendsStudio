@@ -59,6 +59,17 @@ public:
     bool dirty() const { return dirty_; }
     bool save(Game &g, std::string &err);  // (event_ik.blua written into the mod)
     // an event_ik function as it is / put back (undo: a method's function before and after an edit)
+    // code editing: a method's body as Lua to edit (its registers declared local; ids shown by name only where the
+    // name leads back to that one id - the rest stay ids), head its title; "" when the event has no such method
+    std::string method_code(const std::string &event, const std::string &method, std::string *head = nullptr) const;
+    int method_fn(const std::string &event, const std::string &method) const;  // (its event_ik function; -1 none)
+    std::vector<std::string> methods(const std::string &event) const;  // (their names as method_code takes them: mainBody first)
+    // the framework's functions the events call (Commands.ShowMessage...), as code writes them, and how many calls each
+    std::vector<std::pair<std::string, int>> commands() const;
+    // the method's body replaced by source, compiled by Lua 5.4: names turned back into their ids, the chunk's locals
+    // it reads (the method's upvalues, any register of the chunk's main function its methods keep) found again, every
+    // field it reads or calls checked to be one the game has. False (err: the compiler's message, the line in source)
+    bool set_method_code(const std::string &event, const std::string &method, const std::string &source, std::string &err);
     const Lua54Proto *function(int fn) const { return fn >= 0 && fn < (int)ev_.protos.size() ? &ev_.protos[(size_t)fn] : nullptr; }
     void restore_function(int fn, const Lua54Proto &p);
     void reset() { *this = ZaLua(); }  // (another mod opened: read again on next use)
@@ -85,6 +96,12 @@ private:
     std::vector<Lua54Member> ev_members_, main_members_;
     std::map<std::string, std::vector<size_t>> by_class_;  // (class id -> ev_members_)
     std::map<int, std::string> reg_names_;                 // (event_ik's main function: registers holding Haxe's classes)
+    // code editing's names: an id's name where it maps back to that id alone (not a literal key too); and back
+    void code_names(std::map<std::string, std::string> &to_name, std::map<std::string, std::string> &to_id, std::set<std::string> &lits) const;
+    // the chunk's main function's registers its methods keep, by the name a method's code calls them (rN, or reg_names_)
+    std::map<std::string, int> chunk_locals() const;
+    mutable std::map<std::string, std::string> code_to_name_, code_to_id_;
+    mutable std::set<std::string> code_lits_;
 };
 
 ZaLua &za_lua();  // (the open game's)
