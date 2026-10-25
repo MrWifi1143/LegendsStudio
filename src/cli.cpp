@@ -446,7 +446,7 @@ int main(int argc, char **argv) {
             for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
             std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
         } else std::fputs(lua54_decompile_chunk(f, {}, what == "locals").c_str(), stdout);  // (locals: Lua that runs)
-    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all | ks] | setk <event> <statement> <value #> <value> | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
+    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all | ks] | setk <event> <statement> <value #> <value> | kcheck [n] | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::string w = argv[a + 2];
@@ -537,6 +537,42 @@ int main(int argc, char **argv) {
             ok = ok && z.load(g, err) && z.script(ev, true) == after_text;
             std::printf("  saved into the mod (%s); read back from it: %s\n", g.mod_path(g.files()[(size_t)fi]).c_str(), ok ? "the same chunk and script" : ("FAILED " + err).c_str());
             return ok && changed >= 1 ? 0 : 1;
+        } else if (w == "kcheck") {  // (every event's values read; every n-th changed alone, the others checked unchanged - tests)
+            size_t step = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 50, refs = 0, bad = 0, tried = 0, done = 0, refused = 0, leaks = 0;
+            std::map<std::string, size_t> why;
+            for (const ZaLuaEvent &e : z.events()) {
+                ZaScriptListing L = z.listing(e.name, true);
+                std::vector<LuaKRef> all;
+                for (auto &[p, sts] : L.stmts) for (const LuaStmt &st : sts) for (const LuaKRef &r : st.ks) all.push_back(r);
+                std::vector<LuaConst> vals(all.size());
+                for (size_t k = 0; k < all.size(); k++) refs++, bad += !z.value(all[k], vals[k]);
+                for (size_t k = 0; k < all.size(); k++) {
+                    if ((refs - all.size() + k) % step) continue;
+                    LuaConst nv = vals[k];
+                    if (nv.kind == LuaConst::Str) nv.s += "_x";
+                    else if (nv.kind == LuaConst::Int) nv.i += 1;
+                    else if (nv.kind == LuaConst::Num) nv.n += 0.5;
+                    else if (nv.kind == LuaConst::Bool) nv.b = !nv.b;
+                    else continue;
+                    tried++;
+                    const Lua54Proto *fp = z.function(all[k].path[0]);
+                    Lua54Proto keep = *fp;
+                    std::string e2;
+                    if (!z.set_value(all[k], nv, e2)) { refused++, why[std::string(all[k].key ? "(a key) " : "(a value) ") + e2]++; continue; }
+                    done++;
+                    LuaConst got;
+                    for (size_t q = 0; q < all.size(); q++) {
+                        bool same_use = all[q].path == all[k].path && all[q].pc == all[k].pc && all[q].field == all[k].field;
+                        if (!z.value(all[q], got)) { leaks++; continue; }
+                        std::string want = lua54_const_text(same_use ? nv : vals[q]);
+                        if (lua54_const_text(got) != want) leaks++;
+                    }
+                    z.restore_function(all[k].path[0], keep);
+                }
+            }
+            std::printf("%zu values, %zu unreadable; %zu changed one at a time: %zu done, %zu refused, %zu other values that changed too\n", refs, bad, tried, done, refused, leaks);
+            for (auto &[m, n] : why) std::printf("  refused %zu: %s\n", n, m.c_str());
+            return bad || leaks ? 1 : 0;
         } else if (argc - a > 3 && std::string(argv[a + 3]) == "ks") {  // (zalua <event> ks: its statements, each value numbered for setk)
             ZaScriptListing L = z.listing(w, true);
             if (L.fns.empty()) { std::fprintf(stderr, "no event %s\n", w.c_str()); return 1; }
