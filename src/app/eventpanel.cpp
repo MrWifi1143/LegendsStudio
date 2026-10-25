@@ -21,6 +21,7 @@ namespace {
 void trigger_editor(Game &g, EvTrigger &t);
 void phase_editor(Game &g, EvPhase &p);
 void value_editor(Game &g, const std::string &script);
+void code_editor(Game &g, const std::string &script);
 
 struct State {
     std::string sel;          // the event shown
@@ -31,7 +32,28 @@ struct State {
     std::string buf_of;
     bool buf_stale = false;   // (an edit: the Read view made again)
     std::string status;       // (the last edit's note)
+    std::string code_buf;     // (Edit code: the method's source being written)
+    std::string code_of;      // (which: "<script>|<method>"; "" - loaded again from method_source)
+    bool code_own = false;    // (the user's own source, not the starter)
+    int code_method = 0;      // (the method chosen: Body first)
+    std::string code_err;     // (the last Apply's compile error, "" none)
+    std::vector<EvCommandInfo> cmds;  // (the commands the script's chunk has)
+    std::string cmds_of;
+    char cmd_filter[64] = "";
+    std::string copied;       // (the command just copied to the clipboard, and when)
+    double copied_at = 0;
+    int scroll_down = 0;      // (tests: frames left scrolling the event's pane to its Script section)
 } g_ev;
+
+// InputText over a std::string, grown as typed (imgui's misc/cpp way)
+int grow_string(ImGuiInputTextCallbackData *d) {
+    if (d->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        std::string *s = (std::string *)d->UserData;
+        s->resize((size_t)d->BufTextLen);
+        d->Buf = s->data();
+    }
+    return 0;
+}
 
 std::string chapter_name(int phase) {
     int c = phase / 10000;
@@ -388,7 +410,128 @@ void value_editor(Game &g, const std::string &script) {
     for (const Change &c : change) change_value(script, c.r, c.before, c.now);  // (after the rows: the listing is made again)
 }
 
+// a method's source compiled into the script (the Apply button's path), undoably: the method's code and source as
+// they were put back. False with the compile error
+bool apply_code(Game &g, const std::string &script, const std::string &method, const std::string &source, std::string &err) {
+    EventData &ed = event_data();
+    EvScriptEdit *e = ed.script_edit(g, script);
+    const LuaProto *was = e ? ed.method_code(*e, method) : nullptr;
+    if (!was) { err = "no method " + method + " in " + script; return false; }
+    LuaProto before = *was;
+    auto it = e->sources.find(method);
+    bool had = it != e->sources.end();
+    std::string before_src = had ? it->second : "";
+    if (!ed.set_method_source(g, script, method, source, err)) return false;
+    LuaProto after = *ed.method_code(*e, method);
+    auto put = [script, method](const LuaProto &code, const std::string &s, bool own) {
+        EvScriptEdit *x = event_data().script_edit_existing(script);
+        if (x) event_data().restore_method(*x, method, code, s, own), g_ev.buf_stale = true, g_ev.code_of.clear();
+    };
+    undo_stack().push({"code of " + script + "." + method, UndoOwner::Events, [put, before, before_src, had] { put(before, before_src, had); },
+                       [put, after, source] { put(after, source, true); }});
+    g_ev.buf_stale = true;  // (the Read tab: the new code)
+    return true;
+}
+
+// a method of the script written as Lua (its own chunk's commands, H("name") for a hash) and compiled into its bytecode
+void code_editor(Game &g, const std::string &script) {
+    EventData &ed = event_data();
+    EvScriptEdit *se = ed.script_edit(g, script);
+    if (!se) { ImGui::TextDisabled("This script can't be read."); return; }
+    std::vector<std::string> methods;  // (Body first)
+    for (const LuaMethod &m : se->methods) if (m.name == "Body") methods.push_back(m.name);
+    for (const LuaMethod &m : se->methods) if (m.name != "Body") methods.push_back(m.name);
+    if (methods.empty()) { ImGui::TextDisabled("This script's class has no methods of its own."); return; }
+    if (g_ev.code_method >= (int)methods.size()) g_ev.code_method = 0;
+    if (g_ev.cmds_of != script) g_ev.cmds = ed.script_commands(g, script), g_ev.cmds_of = script;
+    const std::string &method = methods[(size_t)g_ev.code_method];
+    std::string key = script + "|" + method;
+    if (g_ev.code_of != key) g_ev.code_buf = ed.method_source(g, script, method, g_ev.code_own), g_ev.code_of = key, g_ev.code_err.clear();
+    // the code on the left, the commands on the right - below when the panel is narrow
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    bool wide = avail.x >= 720;
+    float line_h = ImGui::GetTextLineHeight(), frame_h = ImGui::GetFrameHeightWithSpacing();
+    float reserve = frame_h * 2 + line_h * 3 + 12;  // (the method row, the buttons, the error, two lines of help)
+    float box_h = std::max(16 * line_h + 8, (wide ? avail.y : avail.y * 0.6f) - reserve);
+    ImGui::BeginChild("##codeL", ImVec2(wide ? avail.x * 0.6f : 0, wide ? 0 : box_h + reserve));
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::BeginCombo("##method", method.c_str())) {
+        for (size_t i = 0; i < methods.size(); i++)
+            if (ImGui::Selectable(methods[i].c_str(), (int)i == g_ev.code_method)) g_ev.code_method = (int)i;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", g_ev.code_own ? "your code" : "a starter: what it does now, as comments");
+    ImGui::InputTextMultiline("##code", g_ev.code_buf.data(), g_ev.code_buf.capacity() + 1, ImVec2(-1, box_h),
+                              ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_AllowTabInput, grow_string, &g_ev.code_buf);
+    if (ImGui::Button("Apply")) {
+        std::string err;
+        if (apply_code(g, script, method, g_ev.code_buf, err)) g_ev.code_err.clear(), g_ev.code_own = true, g_ev.status = method + " of " + script + " compiled: saved with the mod (Ctrl+S)";
+        else g_ev.code_err = err;
+    }
+    ImGui::SetItemTooltip("Compile it into the script's bytecode (undoable)");
+    ImGui::SameLine();
+    if (ImGui::Button("Revert")) g_ev.code_of.clear();  // (loaded again: the source applied last, else the starter)
+    ImGui::SetItemTooltip("Back to the code applied last");
+    if (!g_ev.code_err.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", g_ev.code_err.c_str());
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("H(\"name\") hashes a name, self is the event, end Body with return 0; Apply compiles it into the game's bytecode; Play in the level runs it.");
+    ImGui::PopStyleColor();
+    ImGui::EndChild();
+    if (wide) ImGui::SameLine();
+    ImGui::BeginChild("##codeR", ImVec2(0, 0));
+    ImGui::TextUnformatted("Commands in this script");
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##cmdf", "filter", g_ev.cmd_filter, sizeof g_ev.cmd_filter);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("Click one to copy its call. A script can only use the commands its own chunk has: make the event from a script that uses what you need.");
+    ImGui::PopStyleColor();
+    std::string want = lower(g_ev.cmd_filter);
+    ImGui::BeginChild("##cmdl", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    int shown = 0;
+    for (const EvCommandInfo &c : g_ev.cmds) {
+        std::string full = c.cls + "." + c.name;
+        if (!want.empty() && lower(full).find(want) == std::string::npos) continue;
+        std::string label = full + "  (" + std::to_string(c.nparams) + (c.varargs ? " + ..." : "") + ")";
+        if (ImGui::Selectable(label.c_str(), g_ev.copied == full)) ImGui::SetClipboardText(("r20." + full + "(").c_str()), g_ev.copied = full, g_ev.copied_at = ImGui::GetTime();
+        if (g_ev.copied == full && ImGui::GetTime() - g_ev.copied_at < 1.5) ImGui::SameLine(), ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "copied");
+        shown++;
+    }
+    if (!shown) ImGui::TextDisabled(g_ev.cmds.empty() ? "None found." : "Nothing matches.");
+    ImGui::EndChild();
+    ImGui::EndChild();
+}
+
 }  // namespace
+
+// (tests: LS_TEST_SCRIPTEDIT="<script>|<method>|<lua file>" - that source applied through the Apply button's path, undone, redone)
+void events_test_scriptedit(Game &g) {
+    const char *spec = std::getenv("LS_TEST_SCRIPTEDIT");
+    std::string s = spec ? spec : "";
+    size_t p1 = s.find('|'), p2 = p1 == std::string::npos ? p1 : s.find('|', p1 + 1);
+    if (p2 == std::string::npos) { std::fprintf(stderr, "scriptedit test: LS_TEST_SCRIPTEDIT=<script>|<method>|<lua file>\n"); return; }
+    std::string script = s.substr(0, p1), method = s.substr(p1 + 1, p2 - p1 - 1), file = s.substr(p2 + 1), err;
+    EventData &ed = event_data();
+    ed.load(g, err);
+    Bytes b;
+    if (!read_file(file, b)) { std::fprintf(stderr, "scriptedit test: can't read %s\n", file.c_str()); return; }
+    std::string src(b.begin(), b.end());
+    g_ev.sel = script, g_ev.scroll_down = 60;  // (the screenshot: its Edit code tab)
+    bool own = false;
+    ed.method_source(g, script, method, own);
+    std::fprintf(stderr, "scriptedit test: a source of the user's already there (saved with the mod before): %d\n", own);
+    bool ok = apply_code(g, script, method, src, err);
+    std::string back = ed.method_source(g, script, method, own);
+    const std::string &text = ed.script_text(g, script);
+    std::fprintf(stderr, "scriptedit test: %s.%s from %s: %s%s\n", script.c_str(), method.c_str(), file.c_str(), ok ? "applied" : "failed: ", ok ? "" : err.c_str());
+    std::fprintf(stderr, "  source kept %d, dirty %d, %zu commands in its chunk, text has ChrMsgAuto %d\n", own && back == src, ed.dirty(), ed.script_commands(g, script).size(),
+                 text.find("ChrMsgAuto") != std::string::npos);
+    if (!ok) return;
+    std::string u = undo_stack().undo();
+    std::fprintf(stderr, "  undo %s: own source %d\n", u.c_str(), (ed.method_source(g, script, method, own), own));
+    u = undo_stack().redo();
+    std::fprintf(stderr, "  redo %s: own source %d, back the same %d\n", u.c_str(), (ed.method_source(g, script, method, own), own), ed.method_source(g, script, method, own) == src);
+}
 
 // (tests: the selected event's first message label changed through the editor's path, undone, redone; its first
 // trigger's where changed and undone)
@@ -749,6 +892,7 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
         }
     if (!leads) ImGui::TextDisabled("Nothing found that follows it.");
     // the script
+    float script_y = ImGui::GetCursorPosY();
     ImGui::SeparatorText("Script");
     if (ImGui::BeginTabBar("##evtabs")) {
         if (ImGui::BeginTabItem("Read")) {
@@ -763,8 +907,15 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             value_editor(g, name);
             ImGui::EndTabItem();
         }
+        static bool code_tab = std::getenv("LS_TEST_SCRIPTEDIT") != nullptr;
+        if (ImGui::BeginTabItem("Edit code", nullptr, code_tab ? ImGuiTabItemFlags_SetSelected : 0)) {
+            code_tab = false;
+            code_editor(g, name);
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
+    if (g_ev.scroll_down > 0) g_ev.scroll_down--, ImGui::SetScrollY(script_y);
     ImGui::EndChild();
     ImGui::End();
 }

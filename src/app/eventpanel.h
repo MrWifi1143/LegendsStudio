@@ -24,5 +24,6 @@ void events_trigger_editor(Game &g, EvTrigger &t);  // (a trigger's fields, edit
 void events_show_phases(int i);                     // (the Story phases list, its i-th shown)
 void events_test_edit(Game &g);                     // (tests: LS_TEST_EVEDIT)
 void events_test_add(Game &g);                      // (tests: LS_TEST_EVADD)
+void events_test_scriptedit(Game &g);               // (tests: LS_TEST_SCRIPTEDIT="<script>|<method>|<lua file>": applied as Apply does)
 
 }  // namespace ls

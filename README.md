@@ -174,6 +174,21 @@ added in front (fb/grow). Checked in the game: a copied Ress beside the gate, a 
 phase, running a new script (a copy of Ev_main_012610) whose first line was a brand new one: "Psst! I'm the new guard.
 Legends Studio put me here, and this whole event too."
 
+**Script editor.** The script's **Edit code** tab: a method of the event (Body first, PreBody...) written as Lua 5.3
+and compiled by the editor's own Lua into the game's bytecode, in place of the method's (Apply; undoable; Play in the
+level runs it; Ctrl+S saves it with the mod). The source is the method's body: `self` (or `a0`) is the event,
+`H("name")` hashes a name (an NPC, a message label - what the game's code writes as
+`_FnvHash.FnvHash_Impl_._new(FnvHash64.new("name"))`), the commands are `r20.<Class>.<Command>(...)`
+(`r20.FieldObjectCommand.FObjMove(H("area00_npc_doctor"), 545, 455.5, 60.2, false)`, `r20.MessageCommand.ChrMsgAuto(who,
+H("msg_..."), 90)`), `_G` and `coroutine` are there, and a Body ends with `return 0`. Until you write one, the box shows
+what the method does now as comments (a starter). **Commands in this script** lists what the script's chunk defines,
+with each one's parameter count; click one to copy its call. Each script carries only the commands it uses (Haxe
+leaves the rest out), so a script can only call those: make the event from one that uses what you need (ev_main_001225,
+the walk to Jubilife, has FObjMove, ChrMsgAuto and the real-time commands). A compile error is shown under the box with
+the source's own line. The sources are kept beside the mod's romfs, in `<mod>/legends-studio/scripts/<script>.<method>.lua`,
+and shown again when the mod is opened. The CLI does the same: `events setcode <script> <method> <file.lua>` and
+`events commands <script>`.
+
 Known limits: values the scripts compute (not written as constants) aren't fields; the speaker / player placeholders in
 lines stay as the game's codes; things can be added (copies) but not removed yet - a copy you don't want, edit it out
 (another name, an impossible condition) or remove the mod's file; a line typed from scratch shows no speaker name
