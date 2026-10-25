@@ -43,6 +43,7 @@
 #include "formats/za_events.h"
 #include "formats/evrun.h"
 #include "formats/luadec.h"
+#include "formats/bseq.h"
 #include "formats/lua54c.h"
 #include "formats/luadec54.h"
 #include "formats/za_lua.h"
@@ -1564,6 +1565,45 @@ int main(int argc, char **argv) {
         if (ch.empty() || !te.save(g, err)) { std::fprintf(stderr, "not painted: %s\n", ch.empty() ? "nothing there (or no such layer)" : err.c_str()); return 1; }
         std::printf("painted %s at %.1f %.1f (r %.0f m, %zu chunk(s)): the heaviest layer there %s -> %s; saved\n", te.layers()[(size_t)layer].c_str(), x, z, r, ch.size(),
                     before >= 0 ? te.layers()[(size_t)before].c_str() : "-", te.layers()[(size_t)te.layer_at(x, z)].c_str());
+    } else if (cmd == "bseq" && argc - a > 2) {  // bseq <bin/demo/sequence/dNNN.bseq | all>: an Arceus cutscene's commands (all: every one named, read)
+        std::vector<std::string> paths;
+        if (std::string(argv[a + 2]) == "all") { for (const FileRef &f : g.files()) if (f.path.rfind("bin/demo/sequence/", 0) == 0) paths.push_back(f.path); }
+        else paths.push_back(argv[a + 2]);
+        for (const std::string &p : paths) {
+            int fi = g.find(fnv1a64(p));
+            Bytes b;
+            Bseq q;
+            if (fi < 0 || !g.read(g.files()[(size_t)fi], b, err) || !q.parse(b, err)) { std::printf("%s: %s\n", p.c_str(), fi < 0 ? "no such file" : err.c_str()); continue; }
+            size_t named = 0;
+            for (const BseqCmd &c : q.cmds) named += *bseq_type_name(c.type) != 0;
+            std::printf("%s: %u frames, %zu commands (%zu of a named type), %zu types\n", p.c_str(), q.frames, q.cmds.size(), named, q.types.size());
+            if (paths.size() > 1) continue;
+            for (const BseqCmd &c : q.cmds) {
+                const char *n = bseq_type_name(c.type);
+                char id[24];
+                std::snprintf(id, sizeof id, "%016llx", (unsigned long long)c.type);
+                std::printf("  %5u-%-5u track %-4u %-12s %s\n", c.start, c.end, c.track, *n ? n : id, bseq_summary(b.data() + c.at_data, c.size).c_str());
+            }
+        }
+    } else if (cmd == "bseqset" && argc - a > 5) {  // --mod <dir> bseqset <bseq> <command #> <part #> <value> | frames <start> <end>: in place, saved
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        Bseq q;
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], b, err) || !q.parse(b, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        size_t ci = (size_t)std::atol(argv[a + 3]);
+        if (ci >= q.cmds.size()) { std::fprintf(stderr, "no command %zu\n", ci); return 1; }
+        const BseqCmd &c = q.cmds[ci];
+        if (std::string(argv[a + 4]) == "frames" && argc - a > 6) bseq_set_frames(b, c, (uint32_t)std::atol(argv[a + 5]), (uint32_t)std::atol(argv[a + 6]));
+        else {
+            std::vector<BseqPart> ps = bseq_parts(b.data() + c.at_data, c.size);
+            size_t pi = (size_t)std::atol(argv[a + 4]);
+            if (pi >= ps.size() || !bseq_set(b, c, ps[pi], argv[a + 5], err)) { std::fprintf(stderr, "not set: %s\n", pi >= ps.size() ? "no such part" : err.c_str()); return 1; }
+        }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.write_mod(g.files()[(size_t)fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bseq back;
+        back.parse(b, err);
+        std::printf("command %zu now %u-%u %s - saved\n", ci, back.cmds[ci].start, back.cmds[ci].end, bseq_summary(b.data() + back.cmds[ci].at_data, back.cmds[ci].size).c_str());
     } else if (cmd == "terraininfo" && argc - a > 2) {  // terraininfo <Arceus area>: its chunks, the first one's material (its layers)
         TerrainEdit &te = terrain_edit();
         if (!te.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

@@ -36,6 +36,7 @@
 #include "texcache.h"
 #include "formats/arceus_items.h"
 #include "formats/terrain.h"
+#include "formats/bseq.h"
 #include "formats/trtml.h"
 #include "formats/arceus_tables.h"
 #include "formats/za_events.h"
@@ -157,7 +158,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.42.0-alpha";
+static const char *kVersion = "0.43.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -245,6 +246,7 @@ void select_file(int i) {
         }
     if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat") g.sel_edit = g.sel_data;  // (the Items tab edits it)
     if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trtml") == 0) g.sel_edit = g.sel_data;  // (the Timeline tab's)
+    if (f.path.size() > 5 && f.path.compare(f.path.size() - 5, 5, ".bseq") == 0) g.sel_edit = g.sel_data;  // (the Cutscene tab's)
     g.sel_tree = fb::inspect(g.sel_data.data(), g.sel_data.size());
     g.sel_is_fb = g.sel_tree.label == "root" && g.sel_tree.value.rfind("table", 0) == 0;
     // the file may name others: learn them
@@ -957,6 +959,136 @@ void timeline_tab() {
         }
 }
 
+// an Arceus cutscene sequence (.bseq): its tracks as rows over a frame ruler, every command listed; a command's frames
+// and values (strings, numbers) edited in place (formats/bseq)
+void sequence_tab() {
+    Bseq q;
+    std::string err;
+    if (!q.parse(g.sel_edit, err)) { ImGui::TextDisabled("%s", err.c_str()); return; }
+    if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
+    ImGui::SameLine();
+    if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%u frames (%.1f s at 30), %zu commands%s", q.frames, q.frames / 30.0f, q.cmds.size(), g.sel_dirty ? " - changed (not saved)" : "");
+    static int open_cmd = -1;
+    static int of = -2;
+    if (of != g.selected) of = g.selected, open_cmd = -1;  // (another file: nothing picked)
+    auto kind_of = [](const BseqCmd &c) {
+        const char *n = bseq_type_name(c.type);
+        if (*n) return std::string(n);
+        char b[24];
+        std::snprintf(b, sizeof b, "#%016llx", (unsigned long long)c.type);
+        return std::string(b);
+    };
+    auto colour = [](const std::string &k) {
+        if (k == "camera") return IM_COL32(90, 170, 255, 210);
+        if (k == "model" || k == "animation" || k == "character" || k == "item") return IM_COL32(120, 210, 120, 210);
+        if (k == "effect") return IM_COL32(240, 150, 60, 210);
+        if (k == "sound" || k == "stop sound" || k == "sound mode") return IM_COL32(190, 140, 240, 210);
+        return IM_COL32(200, 200, 200, 170);
+    };
+    // the tracks: each one's name from its first command that spans frames (what it is: a model's path...)
+    std::map<uint32_t, std::vector<int>> tracks;
+    for (size_t i = 0; i < q.cmds.size(); i++) tracks[q.cmds[i].track].push_back((int)i);
+    float w = ImGui::GetContentRegionAvail().x, label_w = std::min(260.0f, w * 0.38f), bar_w = std::max(50.0f, w - label_w - 8);
+    float row = ImGui::GetTextLineHeight() + 4, scale = q.frames ? bar_w / (float)q.frames : 1;
+    ImGui::BeginChild("##seq", ImVec2(0, std::min(360.0f, (tracks.size() + 1) * row + 12)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    for (auto &[t, ids] : tracks) {
+        std::string name;
+        for (int i : ids) {
+            const BseqCmd &c = q.cmds[(size_t)i];
+            if (c.end > c.start || name.empty()) {
+                std::string sm = bseq_summary(g.sel_edit.data() + c.at_data, c.size);
+                std::string nm = kind_of(c) + (sm.empty() ? "" : " " + sm);
+                if (c.end > c.start) { name = nm; break; }
+                if (name.empty()) name = nm;
+            }
+        }
+        ImGui::PushID((int)t);
+        ImGui::TextUnformatted(("track " + std::to_string(t) + "  " + name).substr(0, 48).c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("track %u: %s (%zu commands)", t, name.c_str(), ids.size());
+        ImGui::SameLine(label_w);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        dl->AddRectFilled(p, ImVec2(p.x + bar_w, p.y + row - 3), IM_COL32(255, 255, 255, 14));
+        for (int i : ids) {
+            const BseqCmd &c = q.cmds[(size_t)i];
+            float x0 = p.x + c.start * scale, x1 = std::max(x0 + 3, p.x + std::max(c.end, c.start) * scale);
+            dl->AddRectFilled(ImVec2(x0, p.y + 1), ImVec2(x1, p.y + row - 4), i == open_cmd ? IM_COL32(255, 240, 120, 255) : colour(kind_of(c)), 2);
+            ImGui::SetCursorScreenPos(ImVec2(x0, p.y));
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##c", ImVec2(x1 - x0, row - 3))) open_cmd = i;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\n%s\nframes %u - %u", kind_of(c).c_str(), bseq_summary(g.sel_edit.data() + c.at_data, c.size).c_str(), c.start, c.end);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x - label_w, p.y + row));
+        ImGui::Dummy(ImVec2(1, 0));
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    // every command, in frame order
+    ImGui::BeginChild("##seql", ImVec2(0, 180), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY);
+    for (size_t i = 0; i < q.cmds.size(); i++) {
+        const BseqCmd &c = q.cmds[i];
+        char l[320];
+        std::snprintf(l, sizeof l, "%5u-%-5u  track %-4u %-12s %s##%zu", c.start, c.end, c.track, kind_of(c).c_str(), bseq_summary(g.sel_edit.data() + c.at_data, c.size).c_str(), i);
+        if (ImGui::Selectable(l, open_cmd == (int)i)) open_cmd = (int)i;
+    }
+    ImGui::EndChild();
+    if (open_cmd < 0 || open_cmd >= (int)q.cmds.size()) { ImGui::TextDisabled("Pick a command (a bar, or one in the list)."); return; }
+    // the command picked: its frames and values (Enter applies), each change an undo step
+    const BseqCmd &c = q.cmds[(size_t)open_cmd];
+    ImGui::SeparatorText(("command " + std::to_string(open_cmd) + ": " + kind_of(c) + ", track " + std::to_string(c.track)).c_str());
+    auto step = [&](const std::string &what, const Bytes &before) {
+        g.sel_dirty = true;
+        int s = g.selected;
+        Bytes after = g.sel_edit;
+        undo_stack().push({what, UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true; },
+                           [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true; }});
+    };
+    int fr[2] = {(int)c.start, (int)c.end};
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::InputInt2("start / end frame", fr, ImGuiInputTextFlags_EnterReturnsTrue) && fr[0] >= 0 && fr[1] >= 0) {
+        Bytes before = g.sel_edit;
+        bseq_set_frames(g.sel_edit, c, (uint32_t)fr[0], (uint32_t)std::max(fr[0], fr[1]));
+        step("command frames", before);
+    }
+    ImGui::SetItemTooltip("When it happens (frames at 30 a second; end = start: an instant)");
+    std::vector<BseqPart> ps = bseq_parts(g.sel_edit.data() + c.at_data, c.size);
+    for (size_t k = 0; k < ps.size(); k++) {
+        const BseqPart &p = ps[k];
+        ImGui::PushID((int)k);
+        const uint8_t *d = g.sel_edit.data() + c.at_data + p.at;
+        std::string nv;
+        bool set = false;
+        if (p.kind == BseqPart::Text) {
+            char b[300];
+            std::snprintf(b, sizeof b, "%s", bseq_text(g.sel_edit.data() + c.at_data, p).c_str());
+            ImGui::SetNextItemWidth(-60);
+            if (ImGui::InputText("text", b, std::min(sizeof b, p.len), ImGuiInputTextFlags_EnterReturnsTrue)) nv = b, set = true;
+            ImGui::SetItemTooltip("%zu characters at most", p.len - 1);
+        } else if (p.kind == BseqPart::Float && p.len == 4) {
+            float f;
+            std::memcpy(&f, d, 4);
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::InputFloat("number", &f, 0, 0, "%.4g", ImGuiInputTextFlags_EnterReturnsTrue)) nv = std::to_string(f), set = true;
+        } else if (p.len == 4) {
+            int v;
+            std::memcpy(&v, d, 4);
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::InputInt("whole number", &v, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) nv = std::to_string(v), set = true;
+        }
+        if (set) {
+            Bytes before = g.sel_edit;
+            if (bseq_set(g.sel_edit, c, p, nv, err)) step(kind_of(c) + " value", before);
+            else logf("Not set: %s", err.c_str());
+        }
+        ImGui::PopID();
+    }
+    if (ps.empty()) ImGui::TextDisabled("(no values)");
+}
+
 // Arceus's item.dat: every item by name, its record's numbers edited in place (formats/arceus_items)
 void items_tab() {
     ItemTable it;
@@ -1134,6 +1266,10 @@ void inspector_panel() {
     if (ImGui::BeginTabBar("views")) {
         if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trtml") == 0 && ImGui::BeginTabItem("Timeline")) {
             timeline_tab();
+            ImGui::EndTabItem();
+        }
+        if (f.path.size() > 5 && f.path.compare(f.path.size() - 5, 5, ".bseq") == 0 && ImGui::BeginTabItem("Cutscene")) {
+            sequence_tab();
             ImGui::EndTabItem();
         }
         if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat" && ImGui::BeginTabItem("Items")) {
@@ -1929,6 +2065,16 @@ int main(int argc, char **argv) {
                     g.lv.show_events(true);
                     if (ea.look && g.lv.is_open()) g.lv.focus_on(ea.at, 30);
                     ImGui::SetWindowFocus("Level");
+                }
+                if (!ea.open_file.empty()) {  // (a cutscene: its sequence in the Inspector)
+                    int fi = g.game->find(fnv1a64(ea.open_file));
+                    if (fi < 0) logf("%s: not in the game", ea.open_file.c_str());
+                    else {
+                        g.game->names().add(ea.open_file), g.game->refresh_names();
+                        std::snprintf(g.filter, sizeof g.filter, "%s", ea.open_file.c_str());
+                        g.shown_dirty = true;
+                        select_file(fi), ImGui::SetWindowFocus("Inspector");
+                    }
                 }
                 if (g.lv.zone_clicked) g.lv.zone_clicked = false, ImGui::SetWindowFocus("Events");
                 static int test_focus = std::getenv("LS_TEST_ZAVALUE") || std::getenv("LS_TEST_ZACODE") ? 5 : 0;  // (tests: the Events window shown)

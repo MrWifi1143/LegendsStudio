@@ -15,6 +15,7 @@ struct EventsAsk {             // (what the panel wants main to do this frame)
     bool look = false;         // then the camera on this point
     float at[3] = {0, 0, 0};
     std::string play;          // an event to play in the level (its area opened first when it isn't)
+    std::string open_file;     // a file to select (the Inspector shows it: a cutscene's sequence)
 };
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask);

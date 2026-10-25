@@ -906,6 +906,20 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
         ImGui::EndPopup();
     }
     if (!g_ev.status.empty()) ImGui::TextColored(ImVec4(1, 0.75f, 0.4f, 1), "%s", g_ev.status.c_str());
+    // the cutscenes it plays (demo_play in its triggers' actions, or a trigger after it): each opens in the Inspector
+    {
+        std::set<std::string> demos;
+        for (const EvTrigger &t : ed.triggers())
+            if (t.where == name || std::any_of(t.actions.begin(), t.actions.end(), [&](const EvAction &a) { return lower(a.script()) == lower(name); }))
+                for (const EvAction &a : t.actions)
+                    if (a.kind == 0xc68c92a921029b81ull && !a.args.empty() && !a.args[0].empty()) demos.insert(a.args[0]);
+        for (const std::string &dm : demos) {
+            if (ImGui::SmallButton(("Cutscene " + dm).c_str())) ask.open_file = "bin/demo/sequence/" + dm + ".bseq";
+            ImGui::SetItemTooltip("Its sequence (bin/demo/sequence/%s.bseq) in the Inspector's Cutscene tab: its commands' frames and values", dm.c_str());
+            ImGui::SameLine();
+        }
+        if (!demos.empty()) ImGui::NewLine();
+    }
     // when it starts
     auto ts = ed.triggers_of(name);
     ImGui::SeparatorText("Starts");

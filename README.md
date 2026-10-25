@@ -217,6 +217,15 @@ lines stay as the game's codes; things can be added (copies) but not removed yet
 (another name, an impossible condition) or remove the mod's file; a line typed from scratch shows no speaker name
 unless its text keeps the [VAR BD06 0000] tag of the line it was made from.
 
+### Cutscenes (Arceus)
+Each cutscene's sequence, bin/demo/sequence/<demo>.bseq (an event's **Cutscene d110** button opens it), shows in the
+Inspector's **Cutscene** tab (v0.43): its tracks as rows over the frames - the camera, the models and characters, the
+effects, the sounds - and every command in frame order; pick one to change when it happens (start / end frame) and its
+values: a model's or effect's path, a position, rotation or scale, a sound's name, numbers. The format ("SESD": a table
+of command types and their sizes, then fixed-size commands - start, end, track, type, data) is the editor's own
+reading; every size is fixed, so edits stay in place. Checked in the game: the title screen's background model
+swapped for its post-game one shows. CLI `bseq <path | all>`, `bseqset <path> <command> <value #> <value> | frames <start> <end>`.
+
 ### Using the animation editor
 Select a `.trmdl` in Files (the Pokémon are `ik_pokemon/data/pmXXXX/...` in Z-A and `bin/pokemon/pmXXXX/...` in
 Arceus) and press **Open in animation editor**. Drag to orbit, the wheel zooms; click a bone (in the view or the
