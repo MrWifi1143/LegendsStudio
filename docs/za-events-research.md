@@ -136,6 +136,12 @@ stored by hash or by list position is unknown (test before adding flags anywhere
 6. A timeline viewer, then frame / label / visibility edits.
 7. Playing events in the editor (name the commands and natives from their registrations).
 
-Open: where the pos_* / mj_* zones are placed and the gift Pokemon table (`sub_addpoke_*`) weren't found (maybe hashed
-names); flag storage in the save; event_control's / trigger_command_option's unnamed bools; naming the 107 kinds from
+Zones (found after the first pass): `world/ik_scene/system/field_system/placement_data_/placement_data_0.trscn`,
+trinity_PlacementRegistry entries - one {0 [{0 name, 1 u32, 2 template "objtmp_pos_box" / "_box_wall" /
+"_box_interact" / "_shpere" / "_quest_pin"}]} (807, the shape), one {0 [{0 name, 1 map "t1" / "t1_i001_2", 2 [variant {0
+"<name>_pos", 1 {0 u8, 1 condition {0 name, 1 op, 2 [params]}}}]}]} (774, when each is there), one {0 [{0 "<name>_pos",
+1 position Vec3 struct, 2 rotation Vec3 struct, 3 [params: "1.000", [53], "2.5" - sizes?]}]} (509; e.g.
+pos_t1_byebye_000 at -794.1 1.1 -904.8). Checked in the game: trigger_main_01 #32 (walk into
+pos_t1_stopper_010350_010) pointed at Ev_m01_0015 by the editor - warping into the zone played the opening cutscene.
+Still open: drawing these zones in the level view; the gift Pokemon table (`sub_addpoke_*`) wasn't found; flag storage in the save; event_control's / trigger_command_option's unnamed bools; naming the 107 kinds from
 their 83 fire sites.

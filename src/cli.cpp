@@ -195,7 +195,9 @@ int main(int argc, char **argv) {
                 if (shown++ >= maxn) return;
                 std::printf("%*s[%s] id %016llx, %zu bytes\n", d * 2, "", e.type.c_str(), (unsigned long long)e.id, e.size);
                 if (e.size) {
-                    fb::Node n = fb::inspect(b.data() + e.data, e.size, 3, 4);
+                    fb::Node n = fb::inspect(b.data() + e.data, e.size, std::getenv("LS_DEPTH") ? std::atoi(std::getenv("LS_DEPTH")) : 3, 4);  // (LS_DEPTH: deeper)
+                    if (const char *eo = std::getenv("LS_ENTRY_OUT"); eo && hex64(e.id).find(eo) != std::string::npos)  // ("<id hex>": that entry's bytes saved)
+                        write_file(std::string("entry_") + eo + ".bin", b.data() + e.data, e.size);
                     for (const fb::Node &k : n.kids) node(k, d + 2);
                 }
                 for (const SceneEntry &k : e.kids) out(b, k, d + 1, shown, maxn);
