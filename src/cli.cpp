@@ -42,6 +42,7 @@
 #include "formats/za_events.h"
 #include "formats/evrun.h"
 #include "formats/luadec.h"
+#include "formats/luadec54.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -413,6 +414,29 @@ int main(int argc, char **argv) {
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
         }
+    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
+        Bytes b;
+        std::string p = argv[a + 2], what = argc - a > 3 ? argv[a + 3] : "";
+        int fi = g.find(fnv1a64(p));
+        if (!(fi >= 0 ? g.read(g.files()[fi], b, err) : read_file(p, b))) { std::fprintf(stderr, "can't read %s\n", p.c_str()); return 1; }
+        Lua54Proto f;
+        if (!lua54_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<int> path;  // (an inner function: its indices from the chunk's, "735" or "735/0")
+        if (argc - a > 4) for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
+        const Lua54Proto *q = lua54_proto(f, path);
+        if (!q) { std::fprintf(stderr, "no such function\n"); return 1; }
+        if (what == "totals") {
+            Lua54Totals t = lua54_totals(f);
+            std::printf("main: %zu instructions, %zu constants, %zu functions, %zu upvalues\n", f.code.size(), f.k.size(), f.protos.size(), f.upvals.size());
+            std::printf("all: %zu functions, %zu instructions, %zu constants (%zu strings), %zu upvalues\n", t.functions, t.instructions, t.constants, t.strings, t.upvalues);
+        } else if (what == "dis") {
+            for (size_t k = 0; k < q->k.size(); k++) std::printf("   K%zu = %s\n", k, lua54_const_text(q->k[k]).c_str());
+            std::fputs(lua54_disassemble(*q).c_str(), stdout);
+        } else if (what == "fn") {
+            std::vector<std::string> ups;
+            for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
+            std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
+        } else std::fputs(lua54_decompile_chunk(f).c_str(), stdout);
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

@@ -1,0 +1,951 @@
+#include "luadec54.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+
+namespace ls {
+
+namespace {
+
+// ---- reading
+
+struct Reader {
+    const Bytes &b;
+    size_t at = 0;
+    bool ok = true;
+    template <class T> T get() {
+        T v{};
+        if (at + sizeof(T) > b.size()) { ok = false; return v; }
+        std::memcpy(&v, b.data() + at, sizeof(T));
+        at += sizeof(T);
+        return v;
+    }
+    size_t size() {  // (7 bits a byte, most significant first; the last byte has its high bit set)
+        size_t x = 0;
+        for (int n = 0;; n++) {
+            uint8_t c = get<uint8_t>();
+            if (!ok || n > 9) { ok = false; return 0; }
+            x = (x << 7) | (c & 0x7F);
+            if (c & 0x80) return x;
+        }
+    }
+    int count() {  // (a size that must fit what's left of the file)
+        size_t n = size();
+        if (!ok || n > b.size()) { ok = false; return 0; }
+        return (int)n;
+    }
+    std::string str(bool *null = nullptr) {  // (the size counts one more than the bytes; 0: no string)
+        size_t n = size();
+        if (null) *null = n == 0;
+        if (!n) return "";
+        n--;
+        if (at + n > b.size()) { ok = false; return ""; }
+        std::string s((const char *)b.data() + at, n);
+        at += n;
+        return s;
+    }
+    bool function(Lua54Proto &f, const std::string &parent_source, int depth) {
+        if (depth > 200) return ok = false;
+        bool null = false;
+        f.source = str(&null);
+        if (null) f.source = parent_source;
+        f.line = (int)size(), f.last_line = (int)size();
+        f.params = get<uint8_t>(), f.vararg = get<uint8_t>(), f.max_stack = get<uint8_t>();
+        int n = count();
+        if (!ok || (size_t)n * 4 > b.size() - std::min(at, b.size())) return ok = false;
+        f.code.resize((size_t)n);
+        for (auto &c : f.code) c = get<uint32_t>();
+        n = count();
+        f.k.resize((size_t)n);
+        for (LuaConst &c : f.k) {
+            switch (get<uint8_t>()) {
+            case 0x00: c.kind = LuaConst::Nil; break;
+            case 0x01: c.kind = LuaConst::Bool, c.b = false; break;
+            case 0x11: c.kind = LuaConst::Bool, c.b = true; break;
+            case 0x03: c.kind = LuaConst::Int, c.i = get<int64_t>(); break;
+            case 0x13: c.kind = LuaConst::Num, c.n = get<double>(); break;
+            case 0x04: case 0x14: c.kind = LuaConst::Str, c.s = str(); break;  // (short, long)
+            default: return ok = false;
+            }
+            if (!ok) return false;
+        }
+        n = count();
+        if (!ok || n > 255) return ok = false;
+        f.upvals.resize((size_t)n);
+        for (auto &u : f.upvals) u.instack = get<uint8_t>(), u.idx = get<uint8_t>(), u.kind = get<uint8_t>();
+        n = count();
+        if (!ok) return false;
+        f.protos.resize((size_t)n);
+        for (Lua54Proto &p : f.protos) if (!function(p, f.source, depth + 1)) return false;
+        n = count();
+        f.lineinfo.resize((size_t)n);
+        for (int8_t &l : f.lineinfo) l = get<int8_t>();
+        n = count();
+        f.abslines.resize((size_t)n);
+        for (auto &l : f.abslines) l.first = (int)size(), l.second = (int)size();
+        n = count();
+        f.locals.resize((size_t)n);
+        for (auto &l : f.locals) l.name = str(), l.from = (int)size(), l.to = (int)size();
+        n = count();
+        f.upnames.resize((size_t)n);
+        for (auto &u : f.upnames) u = str();
+        return ok;
+    }
+};
+
+// ---- instructions
+
+enum Op {
+    MOVE, LOADI, LOADF, LOADK, LOADKX, LOADFALSE, LFALSESKIP, LOADTRUE, LOADNIL, GETUPVAL, SETUPVAL, GETTABUP, GETTABLE,
+    GETI, GETFIELD, SETTABUP, SETTABLE, SETI, SETFIELD, NEWTABLE, SELF, ADDI, ADDK, SUBK, MULK, MODK, POWK, DIVK, IDIVK,
+    BANDK, BORK, BXORK, SHRI, SHLI, ADD, SUB, MUL, MOD, POW, DIV, IDIV, BAND, BOR, BXOR, SHL, SHR, MMBIN, MMBINI, MMBINK,
+    UNM, BNOT, NOT, LEN, CONCAT, CLOSE, TBC, JMP, EQ, LT, LE, EQK, EQI, LTI, LEI, GTI, GEI, TEST, TESTSET, CALL, TAILCALL,
+    RETURN, RETURN0, RETURN1, FORLOOP, FORPREP, TFORPREP, TFORCALL, TFORLOOP, SETLIST, CLOSURE, VARARG, VARARGPREP,
+    EXTRAARG, NOPS
+};
+const char *const kOpName[] = {"MOVE", "LOADI", "LOADF", "LOADK", "LOADKX", "LOADFALSE", "LFALSESKIP", "LOADTRUE",
+    "LOADNIL", "GETUPVAL", "SETUPVAL", "GETTABUP", "GETTABLE", "GETI", "GETFIELD", "SETTABUP", "SETTABLE", "SETI",
+    "SETFIELD", "NEWTABLE", "SELF", "ADDI", "ADDK", "SUBK", "MULK", "MODK", "POWK", "DIVK", "IDIVK", "BANDK", "BORK",
+    "BXORK", "SHRI", "SHLI", "ADD", "SUB", "MUL", "MOD", "POW", "DIV", "IDIV", "BAND", "BOR", "BXOR", "SHL", "SHR",
+    "MMBIN", "MMBINI", "MMBINK", "UNM", "BNOT", "NOT", "LEN", "CONCAT", "CLOSE", "TBC", "JMP", "EQ", "LT", "LE", "EQK",
+    "EQI", "LTI", "LEI", "GTI", "GEI", "TEST", "TESTSET", "CALL", "TAILCALL", "RETURN", "RETURN0", "RETURN1", "FORLOOP",
+    "FORPREP", "TFORPREP", "TFORCALL", "TFORLOOP", "SETLIST", "CLOSURE", "VARARG", "VARARGPREP", "EXTRAARG"};
+
+struct Ins {
+    int op, a, k, b, c, bx, sbx, sj, sb, sc;
+};
+Ins decode(uint32_t i) {
+    Ins d;
+    d.op = (int)(i & 0x7F), d.a = (int)((i >> 7) & 0xFF), d.k = (int)((i >> 15) & 1);
+    d.b = (int)((i >> 16) & 0xFF), d.c = (int)((i >> 24) & 0xFF);
+    d.bx = (int)(i >> 15), d.sbx = d.bx - 65535, d.sj = (int)(i >> 7) - 16777215;
+    d.sb = d.b - 127, d.sc = d.c - 127;
+    return d;
+}
+bool is_cmp(int op) { return op == EQ || op == LT || op == LE || (op >= EQK && op <= GEI) || op == TEST || op == TESTSET; }
+bool is_return(int op) { return op == RETURN || op == RETURN0 || op == RETURN1 || op == TAILCALL; }
+
+bool is_ident(const std::string &s) {
+    static const std::set<std::string> kw = {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
+                                             "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"};
+    if (s.empty() || (!std::isalpha((unsigned char)s[0]) && s[0] != '_')) return false;
+    for (char c : s) if (!std::isalnum((unsigned char)c) && c != '_') return false;
+    return !kw.count(s);
+}
+
+std::string quote(const std::string &s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') o += '\\', o += (char)c;
+        else if (c == '\n') o += "\\n";
+        else if (c < 0x20 || c == 0x7f) { char b[8]; std::snprintf(b, sizeof b, "\\%d", c); o += b; }
+        else o += (char)c;
+    }
+    return o + "\"";
+}
+
+// an expression and how tightly it binds (for parentheses): 10 atom / call / index, 8 unary, 7 * /, 6 + -, 5 .., 4 cmp, 3 and, 2 or
+struct Expr {
+    std::string s;
+    int prec = 10;
+    bool call = false;   // (has side effects: kept in order with the statements)
+    int kconst = -1;     // (exactly one constant: its index)
+};
+std::string paren(const Expr &e, int need) { return e.prec < need ? "(" + e.s + ")" : e.s; }
+
+std::string num_text(double n) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%.14g", n);
+    return std::strpbrk(b, ".eni") ? b : std::string(b) + ".0";
+}
+
+// ---- decompiling one function
+
+struct Fn {
+    const Lua54Proto &f;
+    std::vector<std::string> upname;  // (what each upvalue is called here)
+    std::vector<std::string> pnames;  // (the parameters' names, when given)
+    int depth;                        // (indentation of nested functions)
+    const Lua54Rename *rename = nullptr;
+    std::vector<Ins> ins;
+    std::set<int> targets;
+    std::set<int> labels, needed;     // (labels written: the gotos of the previous pass; gotos written in this one)
+    std::string out;
+    int break_to = -1, loop_head = -1, loop_jmp = -1;  // (inside a loop: its exit, its head, its back-jump)
+
+    Fn(const Lua54Proto &p, std::vector<std::string> ups, int d) : f(p), upname(std::move(ups)), depth(d) {
+        for (uint32_t c : f.code) ins.push_back(decode(c));
+    }
+
+    std::string reg(int r, int pc) const {  // (the debug info's local, else rN / the parameters aN)
+        int n = 0;
+        for (const auto &l : f.locals) {
+            if (l.from <= pc && pc < l.to) {
+                if (n == r) return l.name;
+                n++;
+            }
+        }
+        if (r < f.params) return r < (int)pnames.size() ? pnames[r] : "a" + std::to_string(r);
+        return "r" + std::to_string(r);
+    }
+    std::string up(int i) const { return i < (int)upname.size() ? upname[i] : "U" + std::to_string(i); }
+    std::string kstr(int i) const { return i < (int)f.k.size() ? lua54_const_text(f.k[i]) : "K" + std::to_string(i); }
+    const LuaConst *kc(int i) const { return i >= 0 && i < (int)f.k.size() ? &f.k[i] : nullptr; }
+    Expr kexpr(int i) const { Expr e{kstr(i)}; e.kconst = i; return e; }
+
+    // per register: the expression waiting to be used (folded into its one reader), or none (then the register's name)
+    struct Pend { bool has = false; Expr e; std::vector<std::string> items; bool table = false, sticky = false; };
+    std::vector<Pend> pend;
+    std::vector<int> uses_at;  // (instruction defining a register -> how many times it is read before redefined, same block)
+    std::string open_multi;    // (the last call / vararg left open: CALL B=0 / RETURN B=0 take everything from it)
+    int open_reg = -1;         // (where its results start)
+
+    int open_base(int pc) const {  // (the register the call / vararg left open before pc starts its results at)
+        for (int q = pc - 1; q >= 0; q--) {
+            const Ins &j = ins[q];
+            if ((j.op == CALL && j.c == 0) || (j.op == VARARG && j.c == 0)) return j.a;
+        }
+        return -1;
+    }
+    // registers an instruction reads and writes (for the use counts; table_target false: stores into a table being
+    // built don't count as its uses)
+    void regs_of(int pc, std::vector<int> &rd, std::vector<int> &wr, bool table_target = true) const {
+        const Ins &i = ins[pc];
+        auto rkc = [&]() { if (!i.k) rd.push_back(i.c); };
+        switch (i.op) {
+        case MOVE: rd.push_back(i.b), wr.push_back(i.a); break;
+        case LOADI: case LOADF: case LOADK: case LOADKX: case LOADFALSE: case LFALSESKIP: case LOADTRUE: case GETUPVAL:
+        case NEWTABLE: case CLOSURE: case GETTABUP:
+            wr.push_back(i.a);
+            break;
+        case LOADNIL: for (int r = i.a; r <= i.a + i.b; r++) wr.push_back(r); break;
+        case GETTABLE: rd.push_back(i.b), rd.push_back(i.c), wr.push_back(i.a); break;
+        case GETI: case GETFIELD: rd.push_back(i.b), wr.push_back(i.a); break;
+        case SETTABUP: rkc(); break;
+        case SETUPVAL: rd.push_back(i.a); break;
+        case SETTABLE: if (table_target) rd.push_back(i.a); rd.push_back(i.b), rkc(); break;
+        case SETI: case SETFIELD: if (table_target) rd.push_back(i.a); rkc(); break;
+        case SELF: rd.push_back(i.b), rkc(), wr.push_back(i.a), wr.push_back(i.a + 1); break;
+        case UNM: case BNOT: case NOT: case LEN: rd.push_back(i.b), wr.push_back(i.a); break;
+        case CONCAT: for (int r = i.a; r < i.a + i.b; r++) rd.push_back(r); wr.push_back(i.a); break;
+        case EQ: case LT: case LE: rd.push_back(i.a), rd.push_back(i.b); break;
+        case EQK: case EQI: case LTI: case LEI: case GTI: case GEI: case TEST: rd.push_back(i.a); break;
+        case TESTSET: rd.push_back(i.b), wr.push_back(i.a); break;
+        case CALL: case TAILCALL: {
+            rd.push_back(i.a);
+            if (i.b > 0) for (int r = i.a + 1; r < i.a + i.b; r++) rd.push_back(r);
+            else for (int r = i.a + 1; r <= open_base(pc); r++) rd.push_back(r);  // (up to the open call's results)
+            if (i.c > 1) for (int r = i.a; r < i.a + i.c - 1; r++) wr.push_back(r);
+            if (i.c == 0) wr.push_back(i.a);
+            break;
+        }
+        case RETURN:
+            if (i.b > 1) for (int r = i.a; r < i.a + i.b - 1; r++) rd.push_back(r);
+            else if (i.b == 0) for (int r = i.a; r <= open_base(pc); r++) rd.push_back(r);
+            break;
+        case RETURN1: rd.push_back(i.a); break;
+        case FORPREP: case FORLOOP:
+            rd.push_back(i.a), rd.push_back(i.a + 1), rd.push_back(i.a + 2);
+            wr.push_back(i.a), wr.push_back(i.a + 1), wr.push_back(i.a + 3);
+            break;
+        case TFORPREP: rd.push_back(i.a), rd.push_back(i.a + 1), rd.push_back(i.a + 2); break;
+        case TFORCALL: rd.push_back(i.a), rd.push_back(i.a + 1), rd.push_back(i.a + 2); for (int r = i.a + 4; r <= i.a + 3 + i.c; r++) wr.push_back(r); break;
+        case TFORLOOP: rd.push_back(i.a + 4), wr.push_back(i.a + 2); break;
+        case SETLIST:
+            if (table_target) rd.push_back(i.a);
+            if (i.b > 0) for (int r = i.a + 1; r <= i.a + i.b; r++) rd.push_back(r);
+            else for (int r = i.a + 1; r <= open_base(pc); r++) rd.push_back(r);
+            break;
+        case VARARG: if (i.c > 1) for (int r = i.a; r < i.a + i.c - 1; r++) wr.push_back(r); else if (i.c == 0) wr.push_back(i.a); break;
+        default:
+            if (i.op >= ADDI && i.op <= SHLI) rd.push_back(i.b), wr.push_back(i.a);
+            else if (i.op >= ADD && i.op <= SHR) rd.push_back(i.b), rd.push_back(i.c), wr.push_back(i.a);
+            // (MMBIN*: the metamethod fallback of the instruction before - not a use)
+        }
+    }
+
+    std::vector<int> block_start;
+    std::vector<std::pair<int, int>> jumps;  // (every jump: from, to)
+    int jump_target(int pc) const {          // (-1: falls through only)
+        const Ins &i = ins[pc];
+        switch (i.op) {
+        case JMP: return pc + 1 + i.sj;
+        case FORPREP: return pc + 2 + i.bx;  // (no iterations: past the FORLOOP)
+        case FORLOOP: case TFORLOOP: return pc + 1 - i.bx;
+        case TFORPREP: return pc + 1 + i.bx;
+        case LFALSESKIP: return pc + 2;
+        }
+        return -1;
+    }
+    int succs(int q, int out[2]) const {
+        const Ins &j = ins[q];
+        int c = 0;
+        switch (j.op) {
+        case JMP: case TFORPREP: case LFALSESKIP: out[c++] = jump_target(q); break;
+        case FORPREP: case FORLOOP: case TFORLOOP: out[c++] = q + 1, out[c++] = jump_target(q); break;
+        case RETURN: case RETURN0: case RETURN1: case TAILCALL: break;
+        default:
+            if (is_cmp(j.op)) out[c++] = q + 1, out[c++] = q + 2;
+            else out[c++] = q + 1;
+        }
+        return c;
+    }
+    std::vector<int> mark;
+    int gen = 0;
+    bool live_from(int from, int r, bool ctor) {  // (some path from instruction `from` reads r before writing it)
+        int n = (int)ins.size();
+        gen++;
+        std::vector<int> stack{from};
+        while (!stack.empty()) {
+            int q = stack.back();
+            stack.pop_back();
+            if (q < 0 || q >= n || mark[(size_t)q] == gen) continue;
+            mark[(size_t)q] = gen;
+            std::vector<int> rd, wr;
+            regs_of(q, rd, wr, !ctor);
+            if (std::find(rd.begin(), rd.end(), r) != rd.end()) return true;
+            if (std::find(wr.begin(), wr.end(), r) != wr.end()) continue;
+            int s[2];
+            for (int k = 0, c = succs(q, s); k < c; k++) stack.push_back(s[k]);
+        }
+        return false;
+    }
+    void analyse() {
+        int n = (int)ins.size();
+        std::vector<char> leader(n + 1, 0);
+        leader[0] = 1;
+        for (int pc = 0; pc < n; pc++) {
+            const Ins &i = ins[pc];
+            int t = jump_target(pc);
+            if (t >= 0 && t <= n) leader[t] = 1, targets.insert(t), jumps.push_back({pc, t});
+            if (t >= 0 || is_cmp(i.op) || is_return(i.op))
+                if (pc + 1 <= n) leader[pc + 1] = 1;
+        }
+        block_start.assign(n, 0);
+        for (int pc = 0, s = 0; pc < n; pc++) {
+            if (leader[pc]) s = pc;
+            block_start[pc] = s;
+        }
+        uses_at.assign(n, 0);
+        mark.assign((size_t)n, 0);
+        for (int pc = 0; pc < n; pc++) {
+            std::vector<int> rd, wr;
+            regs_of(pc, rd, wr);
+            if (wr.size() != 1) { uses_at[pc] = 99; continue; }
+            int r = wr[0], cnt = 0, q = pc + 1;
+            bool live = false, written = false, ctor = ins[pc].op == NEWTABLE;
+            for (; q < n && block_start[q] == block_start[pc]; q++) {
+                std::vector<int> r2, w2;
+                regs_of(q, r2, w2, !ctor);
+                cnt += (int)std::count(r2.begin(), r2.end(), r);
+                if (std::find(w2.begin(), w2.end(), r) != w2.end()) { written = true; break; }
+            }
+            if (!written) {
+                int s[2];
+                for (int k = 0, c = succs(q - 1, s); k < c && !live; k++) live = live_from(s[k], r, ctor);
+            }
+            uses_at[pc] = live ? 99 : cnt;
+        }
+    }
+
+    // ---- the statements of [s, e) with nesting
+    std::string ind(int extra = 0) const { return std::string((size_t)(depth + extra) * 4, ' '); }
+    int lvl = 0;
+    void line(const std::string &s) { out += ind(lvl) + s + "\n"; }
+
+    Expr use(int r, int pc) {
+        if (r < (int)pend.size() && pend[r].has) {
+            Pend &p = pend[r];
+            if (p.table) {
+                std::string t = "{";
+                for (size_t k = 0; k < p.items.size(); k++) t += (k ? ", " : "") + p.items[k];
+                p.e.s = t + "}";
+            }
+            Expr e = p.e;
+            if (!p.sticky) p.has = false;
+            return e;
+        }
+        return Expr{reg(r, pc)};
+    }
+    Expr rkc(const Ins &i, int pc) { return i.k ? kexpr(i.c) : use(i.c, pc); }
+    void flush(int pc, int except = -1) {
+        for (int r = 0; r < (int)pend.size(); r++)
+            if (pend[r].has && pend[r].sticky) pend[r].has = false;
+            else if (pend[r].has && r != except) {
+                Expr e = use(r, pc);
+                line(reg(r, pc) + " = " + e.s);
+            }
+    }
+    void flush_calls(int pc) {
+        for (int r = 0; r < (int)pend.size(); r++)
+            if (pend[r].has && pend[r].e.call) {
+                Expr e = use(r, pc);
+                line(reg(r, pc) + " = " + e.s);
+            }
+    }
+    static bool const_op(int op) { return op == LOADK || op == LOADKX || op == LOADI || op == LOADF || op == LOADFALSE || op == LOADTRUE || op == LOADNIL; }
+    void def(int r, int pc, Expr e, bool table = false, bool constant = true) {
+        if (r >= (int)pend.size()) pend.resize(r + 1);
+        if (pend[r].has) flush_one(r, pc);
+        constant = constant && const_op(ins[pc].op);
+        if (constant && uses_at[pc] > 1 && uses_at[pc] < 99) {
+            pend[r].has = true, pend[r].e = e, pend[r].table = false, pend[r].sticky = true;
+            return;
+        }
+        pend[r].sticky = false;
+        if (uses_at[pc] == 1 || (table && uses_at[pc] <= 1)) {
+            pend[r].has = true, pend[r].e = e, pend[r].table = table, pend[r].items.clear();
+            if (table) pend[r].e.prec = 10;
+            return;
+        }
+        if (uses_at[pc] == 0 && !e.call && !table && constant && dead_const(pc, r)) return;
+        flush_calls(pc);
+        line(reg(r, pc) + " = " + (table ? std::string("{}") : e.s));
+    }
+    bool dead_const(int pc, int r) const {  // (a constant at pc nothing reads)
+        for (int q = pc + 1; q < (int)ins.size(); q++) {
+            std::vector<int> rd, wr;
+            regs_of(q, rd, wr);
+            if (std::find(rd.begin(), rd.end(), r) != rd.end()) return false;
+            int t = jump_target(q);
+            if (t >= 0 && t <= pc) return false;
+            if (std::find(wr.begin(), wr.end(), r) != wr.end()) return true;
+        }
+        return true;
+    }
+    void flush_one(int r, int pc) {
+        Expr e = use(r, pc);
+        line(reg(r, pc) + " = " + e.s);
+    }
+    std::string index(const Expr &t, const Expr &k, int kidx) const {  // t.k / t[k]
+        const LuaConst *c = kidx >= 0 ? kc(kidx) : nullptr;
+        if (c && c->kind == LuaConst::Str && is_ident(c->s)) return paren(t, 10) + "." + c->s;
+        return paren(t, 10) + "[" + k.s + "]";
+    }
+    std::string call_text(int a, int b, int pc, bool method) {
+        std::vector<std::string> args;
+        Expr fn = use(a, pc);
+        int first = a + 1;
+        if (method && a + 1 < (int)pend.size()) first = a + 2, pend[a + 1].has = false;  // (SELF's object: implied by ':')
+        if (b > 0) for (int r = first; r < a + b; r++) args.push_back(use(r, pc).s);
+        else {
+            int top = open_reg >= first ? open_reg : first;
+            for (int r = first; r < top; r++) args.push_back(use(r, pc).s);
+            if (!open_multi.empty()) args.push_back(open_multi), open_multi.clear();
+        }
+        std::string s = paren(fn, 10) + "(";
+        for (size_t k = 0; k < args.size(); k++) s += (k ? ", " : "") + args[k];
+        return s + ")";
+    }
+
+    // a condition at pc (then the JMP at pc + 1): the text of "the jump is taken"
+    std::string cond_taken(int pc) {
+        const Ins &i = ins[pc];
+        auto cmp = [&](const Expr &l, const char *yes, const char *no, const std::string &r) { return paren(l, 5) + " " + (i.k ? yes : no) + " " + r; };
+        switch (i.op) {
+        case TEST: { Expr e = use(i.a, pc); return i.k ? e.s : "not " + paren(e, 8); }
+        case TESTSET: { Expr e = use(i.b, pc); return i.k ? e.s : "not " + paren(e, 8); }
+        case EQ: case LT: case LE: {
+            Expr l = use(i.a, pc), r = use(i.b, pc);
+            if (i.op == EQ) return cmp(l, "==", "~=", paren(r, 5));
+            if (i.op == LT) return cmp(l, "<", ">=", paren(r, 5));
+            return cmp(l, "<=", ">", paren(r, 5));
+        }
+        case EQK: return cmp(use(i.a, pc), "==", "~=", kstr(i.b));
+        case EQI: return cmp(use(i.a, pc), "==", "~=", i.c ? num_text(i.sb) : std::to_string(i.sb));  // (C: a float)
+        case LTI: return cmp(use(i.a, pc), "<", ">=", i.c ? num_text(i.sb) : std::to_string(i.sb));
+        case LEI: return cmp(use(i.a, pc), "<=", ">", i.c ? num_text(i.sb) : std::to_string(i.sb));
+        case GTI: return cmp(use(i.a, pc), ">", "<=", i.c ? num_text(i.sb) : std::to_string(i.sb));
+        case GEI: return cmp(use(i.a, pc), ">=", "<", i.c ? num_text(i.sb) : std::to_string(i.sb));
+        }
+        return "?";
+    }
+    static std::string negate(const std::string &c) {  // ("not x" -> x, one comparison flipped, else not (...))
+        if (c.rfind("not ", 0) == 0) return c.substr(4);
+        static const char *const ops[] = {"==", "~=", "<=", ">=", "<", ">"}, *const flip[] = {"~=", "==", ">", "<", ">=", "<="};
+        int depth = 0, found = -1;
+        size_t at = 0;
+        for (size_t i = 0; i < c.size(); i++) {
+            char ch = c[i];
+            if (ch == '"') { for (i++; i < c.size() && c[i] != '"'; i++) if (c[i] == '\\') i++; continue; }
+            if (ch == '(' || ch == '[' || ch == '{') depth++;
+            else if (ch == ')' || ch == ']' || ch == '}') depth--;
+            else if (depth == 0 && ch == ' ' && i + 1 < c.size()) {
+                for (int k = 0; k < 6; k++) {
+                    size_t l = std::strlen(ops[k]);
+                    if (c.compare(i + 1, l, ops[k]) == 0 && i + 1 + l < c.size() && c[i + 1 + l] == ' ') {
+                        if (found >= 0) return "not (" + c + ")";
+                        found = k, at = i + 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (found >= 0) return c.substr(0, at) + flip[found] + c.substr(at + std::strlen(ops[found]));
+        return "not (" + c + ")";
+    }
+    bool is_cond(int pc) const { return pc + 1 < (int)ins.size() && ins[pc + 1].op == JMP && is_cmp(ins[pc].op); }
+    bool jumps_within(int s, int e) const {
+        for (int pc = s; pc < e; pc++) {
+            int t = jump_target(pc);
+            if (t >= 0 && (t < s || t > e) && t != break_to && t != loop_head && t != loop_jmp) return false;
+        }
+        return true;
+    }
+    bool entered(int s, int e, bool head = true, int except_from = -1) const {
+        for (auto [from, to] : jumps)
+            if ((from < s || from >= e) && from != except_from && (head ? to > s : to >= s) && to < e) return true;
+        return false;
+    }
+    int loop_end(int h, int e) const {
+        int q = -1;
+        for (auto [from, to] : jumps) if (to == h && from > h && from < e && ins[from].op == JMP) q = std::max(q, from);
+        if (q < 0 || !jumps_within(h, q + 1) || entered(h, q + 1)) return -1;
+        return q;
+    }
+
+    void range(int s, int e, bool head = false) {
+        for (int pc = s; pc < e;) {
+            if (labels.count(pc) && !(head && pc == s)) { flush(pc); line("::L" + std::to_string(pc) + "::"); }
+            int q = loop_end(pc, e);
+            pc = q >= 0 ? loop(pc, q) : step(pc, e);
+        }
+        flush(e);
+    }
+
+    int loop(int h, int q) {  // (the loop [h, q], q its back-jump: while true do ... end, its exits as break)
+        bool tail_cond = q > h && is_cond(q - 1);
+        int body_end = tail_cond ? q - 1 : q;
+        flush(h);
+        size_t mark_out = out.size();
+        line("while true do");
+        int save_b = break_to, save_h = loop_head, save_j = loop_jmp;
+        break_to = q + 1, loop_head = h, loop_jmp = q;
+        lvl++;
+        range(h, body_end, true);
+        if (labels.count(body_end)) line("::L" + std::to_string(body_end) + "::");
+        if (tail_cond) {
+            std::string c = cond_taken(q - 1);
+            flush(q - 1);
+            line("if " + negate(c) + " then break end");
+        }
+        lvl--;
+        break_to = save_b, loop_head = save_h, loop_jmp = save_j;
+        line("end");
+        std::string first = out.substr(mark_out);  // (the body opening with its exit condition: while <not it> do)
+        size_t nl = first.find('\n');
+        std::string second = nl == std::string::npos ? "" : first.substr(nl + 1, first.find('\n', nl + 1) - nl - 1);
+        size_t ns = second.find_first_not_of(' ');
+        std::string t = ns == std::string::npos ? "" : second.substr(ns);
+        if (t.rfind("if ", 0) == 0 && t.size() > 17 && t.compare(t.size() - 15, 15, " then break end") == 0) {
+            std::string c = t.substr(3, t.size() - 18);
+            out = out.substr(0, mark_out) + ind(lvl) + "while " + negate(c) + " do\n" + first.substr(first.find('\n', nl + 1) + 1);
+        }
+        return q + 1;
+    }
+
+    int step(int pc, int e) {
+        const Ins &i = ins[pc];
+        int n = (int)ins.size();
+        auto bin = [&](Expr l, Expr r, const char *op, int prec) {
+            Expr x{paren(l, prec) + " " + op + " " + paren(r, prec + 1), prec, l.call || r.call};
+            def(i.a, pc, x);
+        };
+        if (is_cond(pc)) {
+            int t = pc + 2 + ins[pc + 1].sj;
+            // r = <condition>: cond, JMP over LFALSESKIP r to LOADTRUE r
+            if (t == pc + 3 && pc + 3 < n && ins[pc + 2].op == LFALSESKIP && ins[pc + 3].op == LOADTRUE && ins[pc + 2].a == ins[pc + 3].a &&
+                !entered(pc + 2, pc + 4, false, pc + 1) && ins[pc].op != TESTSET) {
+                Expr x{cond_taken(pc), 4, false};
+                def(ins[pc + 3].a, pc + 3, x, false, false);
+                return pc + 4;
+            }
+            int last = t - 1;
+            if (t > pc + 2 && t <= e && ins[last].op == JMP && last > pc + 1 && !is_cond(last - 1)) {  // (else: the block's last instruction jumps over it)
+                int et = last + 1 + ins[last].sj;
+                if (et > t && et <= e && jumps_within(pc + 2, last) && !entered(pc + 2, last, false) && jumps_within(t, et) &&
+                    !entered(t, et, false, pc + 1)) {
+                    std::string c = cond_taken(pc);
+                    flush(pc);
+                    line("if " + negate(c) + " then");
+                    lvl++, range(pc + 2, last), lvl--;
+                    size_t at_else = out.size();
+                    line("else");
+                    size_t body = out.size();
+                    lvl++, range(t, et), lvl--;
+                    elseif(at_else, body);
+                    line("end");
+                    return et;
+                }
+            }
+            if (t > pc + 2 && t <= e && jumps_within(pc + 2, t) && !entered(pc + 2, t, false)) {
+                std::string c = cond_taken(pc);
+                flush(pc);
+                line("if " + negate(c) + " then");
+                lvl++, range(pc + 2, t), lvl--;
+                line("end");
+                return t;
+            }
+            std::string c = cond_taken(pc);
+            flush(pc);
+            line("if " + c + " then " + jump_text(t) + " end");
+            return pc + 2;
+        }
+        switch (i.op) {
+        case MOVE: def(i.a, pc, use(i.b, pc)); break;
+        case LOADI: def(i.a, pc, Expr{std::to_string(i.sbx), i.sbx < 0 ? 8 : 10}); break;
+        case LOADF: def(i.a, pc, Expr{num_text(i.sbx), i.sbx < 0 ? 8 : 10}); break;
+        case LOADK: def(i.a, pc, kexpr(i.bx)); break;
+        case LOADKX: {
+            int ax = pc + 1 < n ? (int)(f.code[pc + 1] >> 7) : 0;
+            def(i.a, pc, pc + 1 < n ? kexpr(ax) : Expr{"?"});
+            return pc + 2;
+        }
+        case LOADFALSE: def(i.a, pc, Expr{"false"}); break;
+        case LOADTRUE: def(i.a, pc, Expr{"true"}); break;
+        case LFALSESKIP: def(i.a, pc, Expr{"false"}); flush(pc); line(jump_text(pc + 2)); break;
+        case LOADNIL:
+            if (i.b == 0) { def(i.a, pc, Expr{"nil"}); break; }
+            for (int r = i.a; r <= i.a + i.b; r++) { flush_calls(pc); if (r < (int)pend.size()) pend[r].has = false; line(reg(r, pc) + " = nil"); }
+            break;
+        case GETUPVAL: def(i.a, pc, Expr{up(i.b)}); break;
+        case SETUPVAL: { Expr v = use(i.a, pc); flush_calls(pc); line(up(i.b) + " = " + v.s); break; }
+        case GETTABUP: {
+            std::string u = up(i.b);
+            const LuaConst *c = kc(i.c);
+            if (u == "_ENV" && c && c->kind == LuaConst::Str && is_ident(c->s)) def(i.a, pc, Expr{c->s});
+            else def(i.a, pc, Expr{index(Expr{u}, kexpr(i.c), i.c)});
+            break;
+        }
+        case GETTABLE: {
+            Expr t = use(i.b, pc), k = use(i.c, pc);
+            std::string s = t.s == "_ENV" && kc(k.kconst) && kc(k.kconst)->kind == LuaConst::Str && is_ident(kc(k.kconst)->s) ? kc(k.kconst)->s : index(t, k, k.kconst);
+            def(i.a, pc, Expr{s, 10, t.call || k.call});
+            break;
+        }
+        case GETI: { Expr t = use(i.b, pc); def(i.a, pc, Expr{paren(t, 10) + "[" + std::to_string(i.c) + "]", 10, t.call}); break; }
+        case GETFIELD: { Expr t = use(i.b, pc); def(i.a, pc, Expr{index(t, kexpr(i.c), i.c), 10, t.call}); break; }
+        case SETTABUP: {
+            std::string u = up(i.a);
+            Expr v = rkc(i, pc);
+            const LuaConst *c = kc(i.b);
+            flush_calls(pc);
+            if (u == "_ENV" && c && c->kind == LuaConst::Str && is_ident(c->s)) line(c->s + " = " + v.s);
+            else line(index(Expr{u}, kexpr(i.b), i.b) + " = " + v.s);
+            break;
+        }
+        case SETTABLE: case SETI: case SETFIELD: {
+            Expr k = i.op == SETTABLE ? use(i.b, pc) : i.op == SETI ? Expr{std::to_string(i.b)} : kexpr(i.b);
+            int ki = i.op == SETTABLE ? k.kconst : i.op == SETFIELD ? i.b : -1;
+            Expr v = rkc(i, pc);
+            if (i.a < (int)pend.size() && pend[i.a].has && pend[i.a].table) {  // (into a table being built: {k = v})
+                const LuaConst *c = kc(ki);
+                pend[i.a].items.push_back(c && c->kind == LuaConst::Str && is_ident(c->s) ? c->s + " = " + v.s : "[" + k.s + "] = " + v.s);
+                break;
+            }
+            Expr t = use(i.a, pc);
+            flush_calls(pc);
+            if (t.s == "_ENV" && kc(ki) && kc(ki)->kind == LuaConst::Str && is_ident(kc(ki)->s)) line(kc(ki)->s + " = " + v.s);
+            else line(index(t, k, ki) + " = " + v.s);
+            break;
+        }
+        case NEWTABLE: def(i.a, pc, Expr{"{}"}, true); return pc + 1 < n && ins[pc + 1].op == EXTRAARG ? pc + 2 : pc + 1;
+        case SELF: {
+            Expr o = use(i.b, pc), k = rkc(i, pc);
+            const LuaConst *c = i.k ? kc(i.c) : kc(k.kconst);
+            std::string m = c && c->kind == LuaConst::Str && is_ident(c->s) ? paren(o, 10) + ":" + c->s : paren(o, 10) + "[" + k.s + "]";
+            if (i.a + 1 >= (int)pend.size()) pend.resize(i.a + 2);
+            pend[i.a].has = true, pend[i.a].e = Expr{m, 10, o.call}, pend[i.a].table = false, pend[i.a].sticky = false;
+            pend[i.a + 1].has = true, pend[i.a + 1].e = Expr{"(self)"}, pend[i.a + 1].table = false, pend[i.a + 1].sticky = false;
+            self_regs.insert(i.a);
+            break;
+        }
+        case ADDI: bin(use(i.b, pc), Expr{std::to_string(i.sc)}, "+", 6); break;
+        case SHRI: bin(use(i.b, pc), Expr{std::to_string(i.sc)}, ">>", 4); break;
+        case SHLI: bin(Expr{std::to_string(i.sc)}, use(i.b, pc), "<<", 4); break;
+        case ADDK: case SUBK: case MULK: case MODK: case POWK: case DIVK: case IDIVK: case BANDK: case BORK: case BXORK:
+        case ADD: case SUB: case MUL: case MOD: case POW: case DIV: case IDIV: case BAND: case BOR: case BXOR: case SHL: case SHR: {
+            static const char *const sym[] = {"+", "-", "*", "%", "^", "/", "//", "&", "|", "~", "<<", ">>"};
+            static const int prec[] = {6, 6, 7, 7, 9, 7, 7, 4, 4, 4, 4, 4};
+            bool kop = i.op <= BXORK;
+            int o = kop ? i.op - ADDK : i.op - ADD;
+            bin(use(i.b, pc), kop ? kexpr(i.c) : use(i.c, pc), sym[o], prec[o]);
+            break;
+        }
+        case MMBIN: case MMBINI: case MMBINK: case CLOSE: case TBC: case VARARGPREP: case EXTRAARG: break;
+        case UNM: case BNOT: case NOT: case LEN: {
+            Expr x = use(i.b, pc);
+            const char *o = i.op == UNM ? "-" : i.op == BNOT ? "~" : i.op == NOT ? "not " : "#";
+            def(i.a, pc, Expr{o + paren(x, 8), 8, x.call});
+            break;
+        }
+        case CONCAT: {
+            std::string s;
+            bool cl = false;
+            for (int r = i.a; r < i.a + i.b; r++) { Expr x = use(r, pc); s += (r > i.a ? " .. " : "") + paren(x, 6); cl |= x.call; }
+            def(i.a, pc, Expr{s, 5, cl});
+            break;
+        }
+        case JMP: {
+            int t = pc + 1 + i.sj;
+            flush(pc);
+            if (t != pc + 1) line(jump_text(t));
+            break;
+        }
+        case CALL: case TAILCALL: {
+            bool method = self_regs.erase(i.a) > 0;
+            std::string s = call_text(i.a, i.b, pc, method);
+            if (i.op == TAILCALL) { flush(pc); line("return " + s); return pc + 1 < n && ins[pc + 1].op == RETURN ? pc + 2 : pc + 1; }
+            if (i.c == 1) { flush(pc); line(s); }
+            else if (i.c == 2) def(i.a, pc, Expr{s, 10, true});
+            else if (i.c == 0) { flush_calls(pc); open_multi = s, open_reg = i.a; }
+            else {
+                flush(pc);
+                std::string l;
+                for (int r = i.a; r < i.a + i.c - 1; r++) l += (r > i.a ? ", " : "") + reg(r, pc);
+                line(l + " = " + s);
+            }
+            break;
+        }
+        case RETURN: case RETURN0: case RETURN1: {
+            std::vector<std::string> v;
+            if (i.op == RETURN1) v.push_back(use(i.a, pc).s);
+            else if (i.op == RETURN && i.b > 1) for (int r = i.a; r < i.a + i.b - 1; r++) v.push_back(use(r, pc).s);
+            else if (i.op == RETURN && i.b == 0) {
+                for (int r = i.a; r < open_reg; r++) v.push_back(use(r, pc).s);
+                if (!open_multi.empty()) v.push_back(open_multi), open_multi.clear();
+            }
+            flush(pc);
+            if (pc == n - 1 && v.empty()) break;  // (the implicit one at the end)
+            std::string s = "return";
+            for (size_t k = 0; k < v.size(); k++) s += (k ? ", " : " ") + v[k];
+            line(s);
+            break;
+        }
+        case FORPREP: {
+            int lp = pc + 1 + i.bx;  // (the FORLOOP)
+            Expr a0 = use(i.a, pc), a1 = use(i.a + 1, pc), a2 = use(i.a + 2, pc);
+            flush(pc);
+            if (lp < e && lp > pc && ins[lp].op == FORLOOP && jumps_within(pc + 1, lp)) {
+                line("for " + reg(i.a + 3, pc + 1) + " = " + a0.s + ", " + a1.s + (a2.s == "1" ? "" : ", " + a2.s) + " do");
+                lvl++, range(pc + 1, lp), lvl--;
+                line("end");
+                return lp + 1;
+            }
+            line("-- for prep " + a0.s + ", " + a1.s + ", " + a2.s + "; goto L" + std::to_string(lp + 1) + " when it doesn't run");
+            needed.insert(lp + 1);
+            break;
+        }
+        case FORLOOP: flush(pc); line("-- for loop: goto L" + std::to_string(jump_target(pc))); needed.insert(jump_target(pc)); break;
+        case TFORPREP: {
+            int t = pc + 1 + i.bx;  // (the TFORCALL, then the TFORLOOP back to pc + 1)
+            Expr a0 = use(i.a, pc), a1 = use(i.a + 1, pc), a2 = use(i.a + 2, pc);
+            flush(pc);
+            if (t + 1 < e && t > pc && ins[t].op == TFORCALL && ins[t + 1].op == TFORLOOP && jump_target(t + 1) == pc + 1 && jumps_within(pc + 1, t)) {
+                std::string vars;
+                for (int r = i.a + 4; r <= i.a + 3 + ins[t].c; r++) vars += (r > i.a + 4 ? ", " : "") + reg(r, pc + 1);
+                line("for " + vars + " in " + a0.s + ", " + a1.s + ", " + a2.s + " do");
+                lvl++, range(pc + 1, t), lvl--;
+                line("end");
+                return t + 2;
+            }
+            line("-- for in " + a0.s + ", " + a1.s + ", " + a2.s + "; goto L" + std::to_string(t));
+            needed.insert(t);
+            break;
+        }
+        case TFORCALL: {
+            flush(pc);
+            std::string vars;
+            for (int r = i.a + 4; r <= i.a + 3 + i.c; r++) vars += (r > i.a + 4 ? ", " : "") + reg(r, pc);
+            line(vars + " = " + reg(i.a, pc) + "(" + reg(i.a + 1, pc) + ", " + reg(i.a + 2, pc) + ")");
+            break;
+        }
+        case TFORLOOP:
+            flush(pc);
+            line("if " + reg(i.a + 4, pc) + " ~= nil then " + reg(i.a + 2, pc) + " = " + reg(i.a + 4, pc) + "; goto L" + std::to_string(jump_target(pc)) + " end");
+            needed.insert(jump_target(pc));
+            break;
+        case SETLIST: {
+            std::vector<std::string> items;
+            if (i.b == 0) {
+                for (int r = i.a + 1; r < open_reg; r++) items.push_back(use(r, pc).s);
+                if (!open_multi.empty()) items.push_back(open_multi), open_multi.clear();
+            } else
+                for (int r = i.a + 1; r <= i.a + i.b; r++) items.push_back(use(r, pc).s);
+            if (i.a < (int)pend.size() && pend[i.a].has && pend[i.a].table) {
+                pend[i.a].items.insert(pend[i.a].items.end(), items.begin(), items.end());
+            } else {  // (a table already written out: its items stored one by one)
+                flush(pc);
+                int base = i.c + (i.k && pc + 1 < n ? (int)(f.code[pc + 1] >> 7) * 256 : 0);
+                for (size_t k = 0; k < items.size(); k++) line(reg(i.a, pc) + "[" + std::to_string(base + (int)k + 1) + "] = " + items[k]);
+            }
+            return i.k ? pc + 2 : pc + 1;
+        }
+        case CLOSURE: {
+            if (i.bx >= (int)f.protos.size()) break;
+            const Lua54Proto &p = f.protos[i.bx];
+            std::vector<std::string> ups;
+            for (size_t u = 0; u < p.upvals.size(); u++) {
+                std::string nm = u < p.upnames.size() && !p.upnames[u].empty() ? p.upnames[u] : "";
+                if (nm.empty()) nm = p.upvals[u].instack ? reg(p.upvals[u].idx, pc) : up(p.upvals[u].idx);
+                ups.push_back(nm);
+            }
+            Fn inner(p, ups, depth + lvl + 1);
+            std::string params;
+            for (int a = 0; a < p.params; a++) params += (a ? ", " : "") + inner.reg(a, 0);
+            if (p.vararg) params += std::string(p.params ? ", " : "") + "...";
+            std::string body = inner.run();
+            Expr fx{"function(" + params + ")\n" + body + ind(lvl) + "end", 9, false};
+            def(i.a, pc, fx);
+            break;
+        }
+        case VARARG:
+            if (i.c == 0) { flush_calls(pc); open_multi = "...", open_reg = i.a; }
+            else for (int r = i.a; r < i.a + i.c - 1; r++) def(r, pc, Expr{"..."});
+            break;
+        default: flush(pc); line("-- " + std::string(i.op < NOPS ? kOpName[i.op] : "?")); break;
+        }
+        return pc + 1;
+    }
+    std::set<int> self_regs;
+
+    // an else block holding one if statement and nothing else: "elseif" (the else line at at_else, its body from body)
+    void elseif(size_t at_else, size_t body) {
+        std::string in = ind(lvl + 1), tail = "\n" + in + "end\n";
+        size_t n = in.size();
+        if (out.compare(body, n + 3, in + "if ") != 0 || out.size() < body + tail.size() + 1 ||
+            out.compare(out.size() - tail.size(), tail.size(), tail) != 0)
+            return;
+        size_t stop = out.size() - tail.size() + 1;  // (the last line: its end)
+        for (size_t p = out.find('\n', body) + 1; p < stop; p = out.find('\n', p) + 1)  // (its other lines at its level: else / elseif)
+            if (out.compare(p, n, in) == 0 && out[p + n] != ' ' && out.compare(p + n, 5, "else\n") != 0 && out.compare(p + n, 7, "elseif ") != 0) return;
+        std::string o = ind(lvl) + "else";
+        o.reserve(stop - body);
+        for (size_t p = body + n; p < stop;) {  // (one level less indented)
+            size_t q = out.find('\n', p) + 1;
+            o.append(out, p, q - p);
+            p = q + (q < stop ? 4 : 0);
+        }
+        out.resize(at_else);
+        out += o;
+    }
+
+    std::string jump_text(int t) {
+        if (t == break_to) return "break";
+        if (t == loop_jmp) t = loop_head;
+        needed.insert(t);
+        return "goto L" + std::to_string(t);
+    }
+
+    std::string run() {  // (twice: the first pass finds which labels the gotos need)
+        analyse();
+        for (int pass = 0; pass < 2; pass++) {
+            out.clear(), lvl = 0, open_multi.clear(), open_reg = -1, self_regs.clear();
+            labels = needed, needed.clear();
+            pend.assign(std::max<int>(f.max_stack, 1) + 2, Pend{});
+            range(0, (int)ins.size());
+        }
+        return out;
+    }
+};
+
+bool hex_id(const std::string &s, size_t at, size_t &len) {  // (C / S / F + 16 upper-case hex digits at s[at])
+    if (at + 17 > s.size() || (s[at] != 'C' && s[at] != 'S' && s[at] != 'F')) return false;
+    for (size_t k = 1; k <= 16; k++) {
+        char c = s[at + k];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return false;
+    }
+    len = 17;
+    return true;
+}
+
+}  // namespace
+
+std::string lua54_const_text(const LuaConst &c) {
+    char b[64];
+    switch (c.kind) {
+    case LuaConst::Nil: return "nil";
+    case LuaConst::Bool: return c.b ? "true" : "false";
+    case LuaConst::Int: std::snprintf(b, sizeof b, "%lld", (long long)c.i); return b;
+    case LuaConst::Num: return num_text(c.n);
+    case LuaConst::Str: return quote(c.s);
+    }
+    return "?";
+}
+
+bool lua54_read(const Bytes &file, Lua54Proto &main, std::string &err) {
+    static const uint8_t sig[] = {0x1b, 'L', 'u', 'a', 0x54, 0, 0x19, 0x93, '\r', '\n', 0x1a, '\n', 4, 8, 8};
+    if (file.size() < 32 || std::memcmp(file.data(), sig, sizeof sig)) { err = "not Lua 5.4 bytecode"; return false; }
+    int64_t i;
+    double d;
+    std::memcpy(&i, file.data() + 15, 8), std::memcpy(&d, file.data() + 23, 8);
+    if (i != 0x5678 || d != 370.5) { err = "Lua 5.4 bytecode of another machine"; return false; }
+    Reader r{file, 32};  // (31: the main function's upvalue count)
+    if (!r.function(main, "", 0)) { err = "the bytecode is cut short or malformed"; return false; }
+    return true;
+}
+
+Lua54Totals lua54_totals(const Lua54Proto &f) {
+    Lua54Totals t;
+    t.functions = 1, t.instructions = f.code.size(), t.constants = f.k.size(), t.upvalues = f.upvals.size();
+    for (const LuaConst &c : f.k) t.strings += c.kind == LuaConst::Str;
+    for (const Lua54Proto &p : f.protos) {
+        Lua54Totals s = lua54_totals(p);
+        t.functions += s.functions, t.instructions += s.instructions, t.constants += s.constants, t.upvalues += s.upvalues, t.strings += s.strings;
+    }
+    return t;
+}
+
+const Lua54Proto *lua54_proto(const Lua54Proto &main, const std::vector<int> &path) {
+    const Lua54Proto *p = &main;
+    for (int i : path) {
+        if (i < 0 || i >= (int)p->protos.size()) return nullptr;
+        p = &p->protos[(size_t)i];
+    }
+    return p;
+}
+
+std::string lua54_rename(const std::string &text, const Lua54Rename &rename) {
+    if (!rename) return text;
+    std::string o;
+    o.reserve(text.size());
+    auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+    for (size_t i = 0; i < text.size();) {
+        size_t len;
+        if ((i == 0 || !word(text[i - 1])) && hex_id(text, i, len) && (i + len >= text.size() || !word(text[i + len]))) {
+            std::string id = text.substr(i, len), nm = rename(id);
+            o += nm.empty() ? id : nm;
+            i += len;
+        } else o += text[i++];
+    }
+    return o;
+}
+
+std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> &upnames, int depth,
+                            const std::vector<std::string> &params, const Lua54Rename &rename) {
+    Fn fn(f, upnames, depth);
+    fn.pnames = params;
+    return lua54_rename(fn.run(), rename);
+}
+
+std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename) {
+    std::vector<std::string> ups = main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames;
+    return lua54_decompile(main, ups, 0, {}, rename);
+}
+
+std::string lua54_disassemble(const Lua54Proto &f) {
+    std::string o;
+    char b[256];
+    for (size_t pc = 0; pc < f.code.size(); pc++) {
+        Ins i = decode(f.code[pc]);
+        std::snprintf(b, sizeof b, "%4zu  %-10s a %3d k %d b %3d c %3d   bx %d sbx %d sj %d\n", pc + 1, i.op < NOPS ? kOpName[i.op] : "?", i.a, i.k, i.b, i.c, i.bx, i.sbx, i.sj);
+        o += b;
+    }
+    return o;
+}
+
+}  // namespace ls
