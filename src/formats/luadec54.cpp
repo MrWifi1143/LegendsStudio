@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -508,6 +509,51 @@ struct Fn {
         if (found >= 0) return c.substr(0, at) + flip[found] + c.substr(at + std::strlen(ops[found]));
         return atom ? "not " + c : "not (" + c + ")";
     }
+    // the parts of c joined by op (" or " / " and ") outside brackets and strings
+    static std::vector<std::string> split_top(const std::string &c, const std::string &op) {
+        std::vector<std::string> v;
+        int depth = 0;
+        size_t from = 0;
+        for (size_t i = 0; i < c.size(); i++) {
+            char ch = c[i];
+            if (ch == '"') { for (i++; i < c.size() && c[i] != '"'; i++) if (c[i] == '\\') i++; continue; }
+            if (ch == '(' || ch == '[' || ch == '{') depth++;
+            else if (ch == ')' || ch == ']' || ch == '}') depth--;
+            else if (depth == 0 && c.compare(i, op.size(), op) == 0) v.push_back(c.substr(from, i - from)), i += op.size() - 1, from = i + 1;
+        }
+        v.push_back(c.substr(from));
+        return v;
+    }
+    static bool wrapped(const std::string &c) {  // ("(...)" as a whole)
+        if (c.size() < 2 || c[0] != '(' || c.back() != ')') return false;
+        int depth = 0;
+        for (size_t i = 0; i < c.size(); i++) {
+            if (c[i] == '"') { for (i++; i < c.size() && c[i] != '"'; i++) if (c[i] == '\\') i++; continue; }
+            if (c[i] == '(') depth++;
+            else if (c[i] == ')' && --depth == 0 && i + 1 < c.size()) return false;
+        }
+        return true;
+    }
+    static std::string and_(const std::string &a, const std::string &b) {  // (or binds looser: its operands in brackets)
+        auto w = [](const std::string &x) { return split_top(x, " or ").size() > 1 ? "(" + x + ")" : x; };
+        return w(a) + " and " + w(b);
+    }
+    static std::string neg(const std::string &c) {  // (negate, through and / or: De Morgan)
+        if (wrapped(c)) return neg(c.substr(1, c.size() - 2));
+        std::vector<std::string> v = split_top(c, " or ");
+        if (v.size() > 1) {
+            std::string o = neg(v[0]);
+            for (size_t k = 1; k < v.size(); k++) o = and_(o, neg(v[k]));
+            return o;
+        }
+        v = split_top(c, " and ");
+        if (v.size() > 1) {
+            std::string o;
+            for (size_t k = 0; k < v.size(); k++) o += (k ? " or " : "") + neg(v[k]);
+            return o;
+        }
+        return negate(c);
+    }
     bool is_cond(int pc) const { return pc + 1 < (int)ins.size() && ins[pc + 1].op == JMP && is_cmp(ins[pc].op); }
     // where a block ending at e goes on to: e's own jump when it is one (a jump there leaves the block too); -1 none
     int follow(int e) const { return e >= 0 && e < (int)ins.size() && ins[e].op == JMP && !(e > 0 && is_cond(e - 1)) ? e + 1 + ins[e].sj : -1; }
@@ -608,32 +654,52 @@ struct Fn {
                 if (j >= e || !is_cond(j)) break;
                 int tj = j + 2 + ins[j + 1].sj;
                 if (tj > e && tj == follow(e)) tj = e;
-                if (tj <= j + 1 || tj > e || entered(cs.back().pc + 2, j + 2, false)) break;
+                if (tj <= j + 1 || tj > e || entered(cs.back().pc + 2, j + 2, false, pc, cs.back().pc + 1)) break;
                 for (int k = cs.back().pc + 2; k < j;) k = step(k, e);
                 std::string c = cond_taken(j);
                 bool left = std::any_of(pend.begin(), pend.end(), [](const Pend &x) { return x.has && !x.sticky; });
                 if (out.size() != snaps.back().out || needed != snaps.back().needed || left) { back(snaps.back()); break; }
                 cs.push_back({j, tj, c}), snaps.push_back(snap());
             }
-            size_t k = cs.size();  // (the longest run that works: every jump past the block or to its start)
-            for (; k > 1; k--) {
-                int bs = cs[k - 1].pc + 2, en = cs[k - 1].to;
-                bool ok = en > bs;
-                for (size_t q = 0; q + 1 < k && ok; q++) ok = cs[q].to == en || cs[q].to == bs;
-                if (ok) break;
+            // reduced pairwise to one condition: x then y (only reached from x) going the same place -> x or y; x going
+            // where y would fall through -> not x and y (Cifuentes' compound conditions); left over: the longest run
+            // whose every jump goes past the block or to its start
+            struct Node { int start; std::string taken; int to; };
+            std::vector<Node> ns;
+            for (size_t q = 0; q < cs.size(); q++) ns.push_back({q ? cs[q - 1].pc + 2 : pc, cs[q].taken, cs[q].to});
+            int bs = cs.back().pc + 2;
+            for (bool more = true; more && ns.size() > 1;) {
+                more = false;
+                for (size_t q = 0; q + 1 < ns.size() && !more; q++) {
+                    Node &x = ns[q], &y = ns[q + 1];
+                    int ny = q + 2 < ns.size() ? ns[q + 2].start : bs;
+                    bool other = false;
+                    for (size_t r = 0; r < ns.size(); r++) other |= r != q && ns[r].to == y.start;
+                    if (other || x.to == y.start) continue;
+                    if (x.to == y.to) x.taken = x.taken + " or " + y.taken;
+                    else if (x.to == ny) x.taken = and_(neg(x.taken), y.taken), x.to = y.to;
+                    else continue;
+                    ns.erase(ns.begin() + (long)q + 1), more = true;
+                }
             }
-            if (k < cs.size()) back(snaps[k - 1]), cs.resize(k);
-            t = cs.back().to;
+            std::string any, none;  // (the jump taken; the block run)
+            if (ns.size() == 1 && ns[0].to > bs) {
+                t = ns[0].to, any = ns[0].taken, none = neg(any);
+            } else {
+                size_t k = cs.size();
+                for (; k > 1; k--) {
+                    int b2 = cs[k - 1].pc + 2, en = cs[k - 1].to;
+                    bool ok = en > b2;
+                    for (size_t q = 0; q + 1 < k && ok; q++) ok = cs[q].to == en || cs[q].to == b2;
+                    if (ok) break;
+                }
+                if (k < cs.size()) back(snaps[k - 1]), cs.resize(k);
+                t = cs.back().to;
+                none = neg(cs.back().taken);  // (built from the last one back)
+                for (size_t q = k - 1; q-- > 0;) none = cs[q].to != t ? cs[q].taken + " or " + none : and_(neg(cs[q].taken), none);
+                any = neg(none);
+            }
             int cpc = cs.back().pc;
-            std::string none = negate(cs.back().taken);  // (the block runs: built from the last one back)
-            for (size_t q = k - 1; q-- > 0;) {
-                bool into = cs[q].to != t;
-                const char *op = into ? " or " : " and ", *other = into ? " and " : " or ";
-                std::string c = into ? cs[q].taken : negate(cs[q].taken);
-                auto wrap = [&](const std::string &x) { return x.find(other) != std::string::npos ? "(" + x + ")" : x; };
-                none = wrap(c) + op + wrap(none);
-            }
-            std::string any = cs.size() == 1 ? cs[0].taken : negate(none.find(" and ") != std::string::npos || none.find(" or ") != std::string::npos ? "(" + none + ")" : none);
             int body = cpc + 2, last = t - 1;
             if (t > body && t <= e && ins[last].op == JMP && last > cpc + 1 && !is_cond(last - 1)) {  // (else: the block's last instruction jumps over it)
                 int et = last + 1 + ins[last].sj;
@@ -729,7 +795,7 @@ struct Fn {
             self_regs.insert(i.a);
             break;
         }
-        case ADDI: bin(use(i.b, pc), Expr{std::to_string(i.sc)}, "+", 6); break;
+        case ADDI: bin(use(i.b, pc), Expr{std::to_string(std::abs(i.sc))}, i.sc < 0 ? "-" : "+", 6); break;  // (x - 1, not x + -1)
         case SHRI: bin(use(i.b, pc), Expr{std::to_string(i.sc)}, ">>", 4); break;
         case SHLI: bin(Expr{std::to_string(i.sc)}, use(i.b, pc), "<<", 4); break;
         case ADDK: case SUBK: case MULK: case MODK: case POWK: case DIVK: case IDIVK: case BANDK: case BORK: case BXORK:
