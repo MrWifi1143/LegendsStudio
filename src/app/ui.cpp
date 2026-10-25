@@ -36,6 +36,19 @@ UiFonts ui_fonts(float scale) {
     ImFontConfig cfg;
     cfg.OversampleH = 2;
     if (body) f.body = io.Fonts->AddFontFromFileTTF(body, size, &cfg, ranges);
+    if (f.body) {  // (Japanese merged in from a system font when there is one: the games' data names things in it)
+#ifdef _WIN32
+        const char *cjk = first_existing({"C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/msgothic.ttc"});
+#else
+        const char *cjk = first_existing({"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                                          "/usr/share/fonts/adobe-source-han-sans/SourceHanSans-Regular.ttc"});
+#endif
+        if (cjk) {
+            ImFontConfig m;
+            m.MergeMode = true, m.OversampleH = 1, m.PixelSnapH = true;
+            io.Fonts->AddFontFromFileTTF(cjk, size, &m, io.Fonts->GetGlyphRangesJapanese());
+        }
+    }
     if (!f.body) {
         ImFontConfig d;
         d.SizePixels = 13.0f * scale;
