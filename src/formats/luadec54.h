@@ -8,6 +8,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,18 @@ std::string lua54_decompile(const Lua54Proto &f, const std::vector<std::string> 
                             const std::vector<std::string> &params = {}, const Lua54Rename &rename = {});
 // the whole chunk (locals: every function's registers declared local - Lua that runs, for checking the decompiler)
 std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &rename = {}, bool locals = false);
+// the function at path (its upvalues, parameters, rename as lua54_decompile's) and the functions inside it: each one's
+// statements with the values in them (LuaKRef: constants, and LOADI / LOADF / EQI... / LOADTRUE values in the instruction)
+std::map<std::vector<int>, std::vector<LuaStmt>> lua54_listing(const Lua54Proto &main, const std::vector<int> &path,
+                                                               const std::vector<std::string> &upnames,
+                                                               const std::vector<std::string> &params = {},
+                                                               const Lua54Rename &rename = {});
+bool lua54_value(const Lua54Proto &main, const LuaKRef &r, LuaConst &v);  // (what the reference holds now)
+// the value r refers to changed to v: a constant in place when only that instruction uses it, else a constant of its
+// own for this use (an equal one the function has, or a new one at the end of its table); a value in the instruction
+// rewritten when the new one fits there, else made a constant (LOADI / LOADF -> LOADK, EQI -> EQK). False (err) when
+// it can't: the operand too narrow for the constant's index, a key not a short string, arithmetic on a non-number...
+bool lua54_set_const(Lua54Proto &main, const LuaKRef &r, const LuaConst &v, std::string &err);
 std::string lua54_disassemble(const Lua54Proto &f);  // (one function's instructions, luac -l's names)
 std::string lua54_const_text(const LuaConst &c);     // as a Lua literal (floats as luac prints them)
 std::string lua54_rename(const std::string &text, const Lua54Rename &rename);  // (the identifiers replaced)
