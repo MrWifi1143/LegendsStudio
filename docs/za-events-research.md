@@ -1,0 +1,141 @@
+# Legends: Z-A events, triggers, quests, cutscenes and flags (research notes, 2026-10-24)
+
+What the editor needs to know to give Z-A an Events / Quests editor like Arceus's. Found by reading the game's files
+(through the editor's CLI) and its exe; addresses are Z-A 1.0's. Scratch tools and decoded dumps were left in the
+session's job folder (`zaev/`: fbd.py schemaless dump, trig.py trigger parser, resolve.py name recovery).
+
+## In short
+
+Same design as Arceus, three differences:
+- the event data is FlatBuffers **without** `.bfbs` schemas, but every name in it is a plain string (Arceus hashed them);
+- trigger kinds and command kinds are numbers (u32 enums) - the exe holds no names for them;
+- scripts are **Lua 5.4** (Arceus: 5.3), from Haxe, every identifier obfuscated to an FNV-1a hash, all events in one
+  7.6 MB chunk, the name -> class lookup in `main.blua`.
+
+| | Arceus | Z-A |
+|---|---|---|
+| Event scripts | `bin/haxe/release/event/*.blua`, one per event, Lua 5.3, readable names | `script/lua/bin/release/event_ik/event_ik.blua` (~1,700 events, one chunk), Lua 5.4, obfuscated |
+| Script registry | `script_id_record_release.bin` | an if-chain factory in `script/lua/bin/release/main/main.blua` |
+| Triggers | hashed kinds | `ik_event/bin/trigger/**/trigger_*.bin`: 5,750 triggers, 236 files, kinds 1..107, commands 1..163 |
+| Story | WPHA_STORY + phase table | work `SYS_WORK_PHASE` + `ik_event/bin/phase/phase.bin` (192 phases); DLC `SYS_WORK_DLC_PHASE` + `dlc_phase.bin` (70) |
+| Quests | quest_list_main / _sub | `ik_event/bin/quest/{main,sub,dlc,momiji}_quest.bin` (42 / 203 / 14 / 261), one schema |
+| Flags / works | hashed | declared by name in `ik_event/bin/flag/*.bin` (7 lists) |
+| NPC talk | npc_talk_table | `npc_talk_data.bin` (already in the editor) |
+| Cutscenes | event scripts + cameras | timelines `ik_demo/**.trtml` + demo scene `.trscn` + cameras `.trcma` + `ik_chara/demo_cc_ir` animations |
+
+## 1. Scripts
+
+All event logic is data; the exe holds the engine (trigger kinds, commands, conditions, natives).
+- Lua 5.4 embedded ("Lua 5.4" at 0x70031bb860), loading `script/lua/bin/release/` + `.blua` (0x700073b790).
+- `event_ik.blua`: stripped; one main function, 144,436 instructions, 9,075 constants, 6,432 functions. Also
+  `main.blua` (478 KB: framework, command wrappers, factory), `main_dynamic.blua`, `dll_util.blua`.
+- Obfuscation (verified):
+  - classes `"C" + FNV1a64("<package>.<Class>")` in upper-case hex; events `event_ik.` (`C72EF5A1F2D7C018F` =
+    event_ik.Ev_d00_0000; 1,630 of 1,734 resolve), framework `main.<pkg>.`;
+  - members `"S"` (static) / `"F"` (method) + FNV1a64(name), no package. Every event's entry: `FD8D5F3745B4B5174` =
+    **mainBody**; some `OnEnd`. Commands: 28 of 440 names recovered (from main.blua's debug strings, e.g.
+    "FObj_Set_Animation" = S64AD521A4557D4C8); the command library class `C0C062DE5AED06885` (130,664 calls) unnamed;
+  - natives `c<8hex>.f<8hex>` (5,711, names obfuscated in the exe too: meaning from the bound C function).
+- Data in scripts is plain: positions, NPC ids, 13,926 `msg_*` labels, motions, sounds, flags, demo paths.
+- An event by name: trigger command 22 `["Ev_m01_0015", args]` -> `CFunc_CallEvent` (main.blua) ->
+  `CC02AF3675D71B096.Create(name)` (`S988D7D0A4EEF693D`): a 16,751-instruction if-chain over 1,713 names returning
+  `<class>.new()`. A new event = a class in event_ik **and** a branch in this factory.
+- `ik_event/bin/event_control/event_control.bin` (1,659 rows): {0 name, 1 kind, 2..23 bools (unnamed), 8 the event's
+  flag ("flag_Ev_m01_0015"), 12 message file ("main_01_01"), 18/19 sound states}. `event_xconst.bin`: 67 constants.
+  `trigger_command_preset.bin`: 13 named command lists with `[param1]` placeholders (command 27).
+
+## 2. Triggers
+
+```
+File{0:[Trigger{0:Body{0 kind u32, 1 [targets], 2 [Rule{0 [CondGroup{0 [Cond{0 name, 1 op, 2 [params], 3?, 4?}]}],
+                                                       1 [CmdList{0 [Cmd{0 id u32, 1 [string params]}]}]}]}}]}
+```
+A rule runs when every group holds; a group holds when any of its conditions does. Operators: 0 always, 1 ==, 2 !=,
+3 <, 4 <=, 5 >, 6 >=, 7 open range, 8 closed range (evaluator 0x7000066bac, table 0x7003393e7a; npc.cpp's
+cond_holds matches). 82 condition names (strings): phase_, flag_, work_, force_, player_sex_, map_, time_*,
+have_item/pokemon_*, last_lose_battle_, selected_waza_*, is_in_za_royale_mode, is_in_another_dimension...
+
+Files loaded: `trigger_main_%02d` (chapters 00..10), `trigger/sub/trigger_%s` (%s = the quest id: all 203 sub quests,
+plus sub_0301..0309), `trigger_dlc_%02d`, `trigger_global`, `trigger_map_t2`, trainer / wild / boss / last-battle
+globals, two minigames. Fired by **0x70004e9e14** (kind 1..107) from 83 call sites, each a fixed kind.
+
+Kinds (inferred from data): 1 talk to an NPC (1,328), 2 arrive in a map, 3 a door (mj_*), 4 examine a pos_* zone,
+5 enter a pos_* zone (473), 10 after an event script with its result (709), 12/13 trainer battle won/lost, 20/21 rogue
+Mega won/lost, 33/34/64 wild battle won/lost/caught, 35-37/49/50 shops, 38 leave a zone, 41 dimension box, 47 hologram
+warp, 48 story stopper, 54/73 fainted/whited out, 57/65/76 a move on a field gimmick, 59/60 last battle, 74/96 battle
+start / mid-battle, 28/29/40/67/70/97/102 in-battle HUD lines, 91-94/106 DLC, 98-101 minigame.
+
+Commands (inferred): 3 say a line (speaker, file, label, window), 6/83/136 warp (83 continue point), 8 set flag
+(1,794), 9 set work (1,731), 92/93 add to a work, 10 give/trade a Pokemon, 25/26 add/take item, **22 run an event**
+(3,578), 23/53 trainer/wild battle, 27 command preset, 28/30 time, 31-33 HUD message, 35/47/36 tips, 46 sound/system
+event, 51 weather, 55 shop, **58 set phase**, 61 set position, **65/123 complete a quest**, 66 gimmick animation,
+73 door warp, 80 clothes, 86/106/125-128/146/147 spawners, 91 story checkpoint, 108/148 timers, 121 counter, 140 tag
+partner.
+
+Phases: `phase.bin` = {0 [Phase{0 number, 1 [CondGroup] (usually the flag_Ev_* of the event ending it), 2 [Cmd]}]};
+e.g. 10000 <- flag_Ev_m01_0020, then sunny weather, SYS_FLAG_TRAVEL_BAG=FALSE, FLAG_PHOTOMODE_ENABLE. Advance:
+0x7002ace9cc.
+
+## 3. Quests
+
+```
+{0 id, 1 number, 4 bool, 5 work "SYS_WORK_QUEST_1", 6 title label, 7 category (1 main / 2 sub), 8 bool, 9 message file "sub_001",
+ 10 rewards [{0 kind (1 money / 2 item [no, count] / 6 momiji), 1 [params]}], 11 opens when [CondGroup],
+ 12 stages [{0 progress (1, 10, 20 ... 255), 1 outline label, 2 [CondGroup] step done (flag_Ev_sub_001_010),
+            3 {0 purpose label, 1 [map marker {0 map, 1 target npc / pos, 2 [CondGroup]}]}}]}
+```
+A request (trigger_sub_0001.bin): talk with the quest work at 1 -> Ev_sub_001_001; at 10 -> Ev_sub_001_010; a kind-10
+trigger after it sets flag_Ev_sub_001_010, trades (command 10) and completes it (`65 sub_0001`); at 255 the NPC's lines
+change. Opened elsewhere by `9 SYS_WORK_QUEST_1 1`. Quest works declared in `quest_work.bin`.
+
+## 4. Cutscenes
+
+`ik_demo/{ev,ee,sd}/<id>/<id>.trtml` (18 story demos, 256 "ee": Megas, catches, rogue Megas; 9 system), schemaless but
+self-describing: tracks (an object, "d030.tr0002_00_m") with clips (a command - "Animation/SetInt",
+"Model/SetVisibility", "Fade/SetFadeIn", "Title/Message/ShowMessageWindow" - start/end frames, named parameters),
+gender variants; root: length in frames, the demo scene `world/ik_scene/parts/demo/ev/d030_/d030_0.trscn`, effect
+templates. The demo scene holds a CameraEntity with a CameraAnimationComponent per cut (`*_cam_c01.trcma`...) and the
+characters (CharacterCreationMasterComponent + the DemoObjectBehavior script); per-cut animations
+`ik_chara/demo_cc_ir/<chara>/d031_*_anim_cNN.tranm`; `demo_player_array.bin` (has a schema) the outfit parts per demo.
+Started from scripts (the timeline path as a constant), the DemoPlay event, command 27. Most cutscenes are scripted
+FObj / camera commands, as in Arceus.
+
+## 5. Flags and works
+
+Declared by name in `ik_event/bin/flag/`: event_flag 1,527 (flag_Ev_*, story), system_flag 687, system_work 63,
+quest_work 322, momiji_work 264, temp_flag 65, temp_work 64. At run time: maps keyed by FNV-1a 64 of the name (work
+manager 0x7003ec3328, getter 0x700048b3b0, setter 0x700092dca0 - never inserts: a name must be declared to exist).
+Set by commands 8/9/92/93/58, phases, natives, event_control field 8. Open: the save is encrypted - whether flags are
+stored by hash or by list position is unknown (test before adding flags anywhere but at a list's end).
+
+## 6. Feasibility
+
+| Piece | Show | Edit values | Add new |
+|---|---|---|---|
+| Triggers | easy | easy | easy: a hand-written schema (like npc.cpp's talk schema) + fb/grow; a new quest's trigger_sub_<id> loads by id |
+| Phases | easy | easy | easy |
+| Quests | easy | easy | easy-moderate (a quest_work name, message labels, triggers) |
+| Flag / work lists | easy | - | moderate: append only, check the save keeps them |
+| event_control | easy | easy (bools unnamed) | easy |
+| Lua 5.4 scripts | moderate (5.4 undump/decompiler + de-obfuscation) | moderate (constant patches) | moderate-hard (clone a class + a factory branch; compiling needs Lua 5.4 beside 5.3) |
+| Playing events in the editor | hard (the ~400 commands and natives mapped) | - | - |
+| Timelines (.trtml) | easy-moderate | moderate | hard (copy and retarget only) |
+
+## 7. Plan
+
+1. `za_events.{h,cpp}`: schemas for triggers, phases, quests, flag lists, event_control, xconst, presets; CLI
+   zatriggers / zaquests / zaphases + roundtrips; `za_eventkinds.inc` from the tables above.
+2. A read-only Z-A Events panel: the story (phase -> its flag -> the events setting it), events by chapter / quest /
+   DLC, each with its triggers, what follows, its event_control row, the quests testing its flag; the NPC panel's
+   events; zones in the level view once pos_* / mj_* are found.
+3. Editing triggers, phases and quests (conditions with the npcpanel editor, a typed form per command), duplicates,
+   "New request from this one", Start / Step / Complete it (commands 9 / 65); in-game checks (talk trigger, a request
+   opening and completing, a new flag surviving a save).
+4. Lua 5.4 reading (undump + decompiler + de-obfuscator with a user-editable name map).
+5. Script editing (constants, then new events: class clone + factory branch; optionally Lua 5.4 to compile source).
+6. A timeline viewer, then frame / label / visibility edits.
+7. Playing events in the editor (name the commands and natives from their registrations).
+
+Open: where the pos_* / mj_* zones are placed and the gift Pokemon table (`sub_addpoke_*`) weren't found (maybe hashed
+names); flag storage in the save; event_control's / trigger_command_option's unnamed bools; naming the 107 kinds from
+their 83 fire sites.

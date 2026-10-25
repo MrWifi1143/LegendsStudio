@@ -82,7 +82,9 @@ a recomp build that reads `LARECOMP_STORY`: LegendsA 0.5.1 / LegendsZA 0.4.0 or 
 **flags** as of that point: every phase before it, in number order, its flags set and cleared (menus, warps, requests
 unlocked...), so the game is as if played that far (LegendsA 0.5.2 on: `LARECOMP_FLAGS_FILE`). Verified at story 80000:
 392 flags, the request menu enabled. (Z-A: the level's spawn
-conditions see that phase - the NPCs of that chapter appear - while the save's own story is left as it is.)
+conditions see that phase - the NPCs of that chapter appear - while the save's own story is left as it is. Checked in
+the game: the same spot in Lumiose an empty training yard at the save's phase 10350, a Pokemon Center with its nurse at
+phase 100000. CLI `storydiff <scene> <phase a> <phase b> [night]` lists the NPCs one phase shows and the other doesn't.)
 
 ### Events (Arceus)
 The **Events** panel lists the game's events: **Story** in order (numbered by the story phase each belongs to - the

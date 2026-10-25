@@ -1534,6 +1534,34 @@ int main(int argc, char **argv) {
             if (std::getenv("LS_FLAGS")) std::printf("%3zu %04x %4u %-44s %.50s\n", i, m.lines[i].flags, m.lines[i].length, m.lines[i].label.c_str(), m.lines[i].text.c_str());
             else if (std::getenv("LS_HASH")) std::printf("%3zu %016llx %-44s %s\n", i, (unsigned long long)m.lines[i].hash, m.lines[i].label.c_str(), m.lines[i].text.c_str());
             else std::printf("%3zu %-44s %s\n", i, m.lines[i].label.c_str(), m.lines[i].text.c_str());
+    } else if (cmd == "storydiff" && argc - a > 4) {  // storydiff <scene.trscn> <phase a> <phase b> [night]: (Z-A) the NPCs shown at b, not at a
+        g.names().load_list(names_default());
+        g.refresh_names();
+        NpcData &nd = npc_data();
+        if (!nd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Level lv;
+        if (!lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        {   // (its NPC spawner scenes, every chapter's, as the level view adds them)
+            const std::string &sp = lv.scene_path;
+            size_t p0 = sp.find("/area/"), e = p0 == std::string::npos ? p0 : sp.find('/', p0 + 6);
+            if (e != std::string::npos) {
+                std::string area = sp.substr(p0 + 6, e - p0 - 6), pre = sp.substr(0, e) + "/sub_scene/" + area + "_gimmick/" + area + "_placement_npc_spawner";
+                for (const FileRef &f : g.files())
+                    if (f.path.rfind(pre, 0) == 0 && f.path.size() > 8 && f.path.compare(f.path.size() - 8, 8, "_0.trscn") == 0) lv.add_scene(g, f.path, true, err);
+            }
+        }
+        StoryState sa, sb;
+        sa.phase = std::atoi(argv[a + 3]), sb.phase = std::atoi(argv[a + 4]);
+        sa.day = sb.day = !(argc - a > 5 && std::string(argv[a + 5]) == "night");
+        int only_b = 0, only_a = 0, both = 0;
+        for (const LevelObject &o : lv.objects) {
+            const SpawnWhen *w = nd.when_of(o.name);
+            if (!w) continue;
+            bool va = spawn_visible(*w, sa), vb = spawn_visible(*w, sb);
+            both += va && vb, only_a += va && !vb;
+            if (vb && !va && only_b++ < 400) std::printf("%-48s %8.1f %6.1f %8.1f\n", o.name.c_str(), o.world[12], o.world[13], o.world[14]);
+        }
+        std::printf("only at %d: %d, only at %d: %d, both: %d\n", sb.phase, only_b, sa.phase, only_a, both);
     } else if (cmd == "npcs" && argc - a > 2) {  // npcs <scene.trscn> [max]: its NPCs, their looks and what they say
         g.names().load_list(names_default());
         g.refresh_names();
