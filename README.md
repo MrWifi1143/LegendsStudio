@@ -18,7 +18,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Level editor** | Trinity scenes (`.trscn`): objects, model instancers (`.trins`), object templates (`.trsot`), sub-scenes as layers. Open Lumiose's `field_0` scene for the whole city (78,000 objects) or any interior | areas (`ha_area00` Jubilife ...): the terrain (heightfield), its trees, and the placed props (`bg_parts`) |
 | **Levels by name** | the Open dialog and Files' "Levels" list every level by its in-game name (Lumiose City, Hotel Z, Wild Zone 12, Hyperspace Lumiose, the boss arenas by their Pokémon...), grouped, with its file path beside it | the areas by name (Obsidian Fieldlands ...) and their sub-areas by the places inside them |
 | Edit and save | select (click), move / rotate / scale with the gizmo or the Properties panel; Level > Save into the mod. Verified in game: lamps raised across Lumiose float | the same; the mod gets the edited packs. Verified in game: Jubilife's water wheel, bridge and houses raised |
-| **Add / copy / delete objects** | right-click an object: Duplicate (Ctrl+D), Delete (Del), or **Add a model here** (any of the game's models, where you clicked); the scene is rewritten (every scene of the game reads back identical through the writer). Verified in game: a chair and a stuffed toy added to Room 201, its doll moved by a copy | Duplicate and Delete the area's props; Add places a copy of a model the area already uses. Verified in game: Jubilife's props all deleted, all copied, a water wheel added |
+| **Add / copy / delete objects** | select an object: **Copy** (Ctrl+C) and **Paste** (Ctrl+V: a copy where the mouse points - paste as many as you like), Delete (Del); right-click: the same, or or **Add a model here** (any of the game's models, where you clicked); the scene is rewritten (every scene of the game reads back identical through the writer). Verified in game: a chair and a stuffed toy added to Room 201, its doll moved by a copy | Duplicate and Delete the area's props; Add places a copy of a model the area already uses. Verified in game: Jubilife's props all deleted, all copied, a water wheel added |
 | Tables | Z-A ships FlatBuffers schemas (`.bfbs`) beside its tables: every field by name (encounters, items, Pokémon, the player's movement...), values edited in place | Arceus ships none: the editor's own for the game-data tables, every field by name and edited in place - species (base stats, types, abilities, EV yield, catch rate, items, dex numbers...), all 851 moves (power, accuracy, PP, effects, the Agile / Strong style values), evolutions, level-up learnsets, shops, the move tutor and the 377 trainers (their teams). Worked out from the files and checked against known values (Pikachu 35/55/40/50/50/90; Arceus's rebalanced moves: Thunderbolt 80); all 1,233 files read and written back identical. Unknown fields show as f<id>; ids (species, moves, items, abilities, types) shown with their names. A value the file leaves at its default (a move's priority 0, a species without a second item) can be typed in too: the table is rebuilt - checked in the game: rebuilt species and move tables load, the game runs normally. **Items** (item.dat, not FlatBuffers): an Items tab - every item by name, its price, Merit Point price, held effect, fling and natural gift power, pocket, bag stack, HP healed |
 | **Animation editor** | any model with its skeleton (`.trskl`): the skinned mesh, its bones, a bone's weights as a heat map, every animation (`.tranm`) beside it played / scrubbed. Edit a bone's rest pose and an animation's rotation keys; Model > Save into the mod. Verified in game: the player's idle with a raised arm | the same; a Pokémon's animations are found inside its `.gfpak` (named from Z-A's naming, the rest by content) |
 | **Model import / export** | export any model to glTF (`.glb` / `.gltf`: mesh, skeleton, skin weights, UVs, material names) for Blender; import glTF / GLB / OBJ over a model: every LOD rebuilt in the model's own vertex layout, skinned by bone name. Verified in game: a Blender mesh in place of a Lumiose street lamp | the same (the edited `.gfpak`). Verified in game: Galaxy Team's building replaced |
@@ -46,14 +46,14 @@ start. File > Settings > Interface sets the size and the theme (dark / light / c
 ### Controls
 Help > Controls (F1, or the "?" in each view) lists them all. Level view: left click selects, right-drag looks,
 hold right + W A S D / Q E flies (Shift faster), middle-drag pans, the wheel zooms, right click opens an object's menu,
-W / E / R pick move / rotate / scale, F frames, Ctrl+D duplicates, Del deletes. Everywhere: Ctrl+S saves into the mod, Ctrl+Z undoes (placements, poses, keys, colours,
+W / E / R pick move / rotate / scale, F frames, Ctrl+C / Ctrl+V copy and paste (where the mouse points), Del deletes. Everywhere: Ctrl+S saves into the mod, Ctrl+Z undoes (placements, poses, keys, colours,
 table values, and custom textures / imports already written into the mod), Ctrl+Y or Ctrl+Shift+Z redoes. Animation view: drag orbits, wheel zooms, click a bone's dot to select it.
 
 ### Using the level editor
 Level > Open scene (Z-A) / Open area (Arceus). In the view: right-drag looks, WASD (with the right button) flies,
 middle-drag pans, the wheel zooms, F frames the selection. Click an object, then W / E / R for move / rotate /
 scale. Right-click an object (without dragging) for its menu: frame it, move / rotate /
-scale, **Duplicate** (Ctrl+D: a copy a metre along x, selected for the gizmo), **Delete** (Del), **Add a model
+scale, **Copy** / **Paste** (Ctrl+C / Ctrl+V: the copy goes where the mouse points, selected for the gizmo; Paste here in the right-click menu), **Delete** (Del), **Add a model
 here** (pick one of the game's models: it stands where you right-clicked; Z-A adds the model alone, no collision;
 Arceus adds a copy of one the area already places), its model's **Textures** (each with a preview, Export PNG and
 Replace with PNG), edit the model, export it to glTF or import a model over it. Adding, copying and deleting are undone
@@ -182,7 +182,7 @@ CLI: `npcrm`, `questrm`, `events rmtrigger / rmzone / rmphase`. Checked in the g
 a zone, its trigger and a story phase removed together - the guard gone, the game fine.
 
 **New events.** Everything is made from a copy, then changed:
-- **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
+- **An NPC**: select one in the level, Ctrl+C, point the mouse where it should stand, Ctrl+V. The copy gets a name of its own ("..._copy") and stands a
   metre over at each of its story stages; move it with the gizmo.
 - **A trigger**: *Edit this trigger* > **Duplicate this trigger**, then change what starts it (talk to your NPC, a
   zone), when (the story phase) and what it does.

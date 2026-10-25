@@ -417,6 +417,30 @@ void LevelView::duplicate_selected(Game &g) {
                 [k, off](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.duplicate(k, off, err, &nf, &ne); });
 }
 
+void LevelView::copy_selected() {
+    if (!level_ || sel_ < 0 || !level_->can_restructure(sel_)) { status = "this can't be copied (a part of a template, an instance, or not in a scene)"; return; }
+    const LevelObject &o = level_->objects[(size_t)sel_];
+    clip_.ok = true, clip_.scene = o.scene_file, clip_.title = object_title(o);
+    for (int c = 0; c < 3; c++) clip_.pos[c] = o.world[12 + c];
+    status = "Copied " + clip_.title + " - Ctrl+V pastes it where the mouse points";
+}
+
+void LevelView::paste(Game &g, const float at[3]) {
+    if (!level_ || !clip_.ok) { status = "nothing copied (Ctrl+C an object first)"; return; }
+    int k = -1;  // (the copied object: the one with its scene, name and place - indices move as objects come and go)
+    float best = 0.05f;
+    for (size_t i = 0; i < level_->objects.size(); i++) {
+        const LevelObject &o = level_->objects[i];
+        if (o.scene_file != clip_.scene || object_title(o) != clip_.title) continue;
+        float d = std::fabs(o.world[12] - clip_.pos[0]) + std::fabs(o.world[13] - clip_.pos[1]) + std::fabs(o.world[14] - clip_.pos[2]);
+        if (d < best) best = d, k = (int)i;
+    }
+    if (k < 0 || !level_->can_restructure(k)) { status = "the copied " + clip_.title + " isn't in this level any more"; clip_.ok = false; return; }
+    float off[3] = {at[0] - clip_.pos[0], at[1] - clip_.pos[1], at[2] - clip_.pos[2]};
+    restructure(g, "paste " + clip_.title, level_->objects[(size_t)k].scene_file,
+                [k, off](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.duplicate(k, off, err, &nf, &ne); });
+}
+
 void LevelView::delete_selected(Game &g) {
     if (!level_ || !level_->can_restructure(sel_)) { status = "this can't be deleted (a part of a template, an instance, or not in a scene)"; return; }
     int k = sel_;
@@ -1766,7 +1790,12 @@ bool LevelView::window(Game &g) {
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) op_ = 2;
             if (ImGui::IsKeyPressed(ImGuiKey_F, false)) frame_selection();
             if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && sel_ >= 0) delete_selected(g);
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false) && sel_ >= 0) duplicate_selected(g);
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && sel_ >= 0) copy_selected();
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) {  // (where the mouse points; else where the camera looks)
+                float p[3] = {target_[0], target_[1], target_[2]};
+                if (hovered) pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h, p);
+                paste(g, p);
+            }
         }
     }
     // the gizmo
@@ -1865,7 +1894,8 @@ void LevelView::context_menu(Game &g) {
     } else ImGui::TextDisabled("(its placement can't be changed)");
     ImGui::Separator();
     bool can = level_->can_restructure(sel_), did = false;
-    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, can)) duplicate_selected(g), did = true;
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, can)) copy_selected(), did = true;
+    if (ImGui::MenuItem("Paste here", "Ctrl+V", false, clip_.ok && menu_point_ok_)) paste(g, menu_point_), did = true;
     if (ImGui::MenuItem("Delete", "Del", false, can)) delete_selected(g), did = true;
     if (ImGui::BeginMenu("Add here", menu_point_ok_)) {
         float at[3];

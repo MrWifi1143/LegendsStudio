@@ -157,7 +157,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.35.1-alpha";
+static const char *kVersion = "0.36.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1558,10 +1558,11 @@ void controls_window() {
                                {"Shift while flying", "Fly faster"},
                                {"Middle-drag", "Pan"},
                                {"Mouse wheel", "Zoom"},
-                               {"Right click (no drag)", "The object's menu: duplicate, delete, add a model, textures, edit, export, import"},
+                               {"Right click (no drag)", "The object's menu: copy, paste here, delete, add a model, textures, edit, export, import"},
                                {"W / E / R", "Gizmo: move / rotate / scale (right button not held)"},
                                {"F", "Frame the selection"},
-                               {"Ctrl+D / Del", "Duplicate / delete the selected object (also in its right-click menu)"},
+                               {"Ctrl+C / Ctrl+V", "Copy the selected object / paste a copy where the mouse points (also in the right-click menu)"},
+                               {"Del", "Delete the selected object (also in its right-click menu)"},
                                {"Right click > Play here", "Start the game with the mod; the player is put there once the level has loaded (NPCs by story on: at that story point too)"},
                                {"Right click > Add a model here", "Pick a game model: it goes where you clicked"},
                                {"Drag the gizmo", "Move, turn or scale the selected object"},
@@ -1780,6 +1781,17 @@ int main(int argc, char **argv) {
                 std::string what = undo_stack().undo();
                 logf("  undo %s: %zu objects, %zu triggers", what.c_str(), g.lv.level()->objects.size(), event_data().triggers().size());
             }
+    }
+    if (std::getenv("LS_TEST_PASTE") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: the selection copied, pasted 6 m along x twice)
+        size_t before = g.lv.level()->objects.size();
+        const float *w = g.lv.level()->objects[(size_t)g.lv.selected()].world;
+        float p[3] = {w[12] + 6, w[13], w[14]};
+        g.lv.copy_selected();
+        g.lv.paste(*g.game, p);
+        p[0] += 6;
+        g.lv.paste(*g.game, p);
+        const float *n = g.lv.level()->objects[(size_t)g.lv.selected()].world;
+        logf("paste test: %zu -> %zu objects, the selection at %.2f %.2f %.2f (%s)", before, g.lv.level()->objects.size(), n[12], n[13], n[14], g.lv.status.c_str());
     }
     if (std::getenv("LS_TEST_RESTRUCT") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: duplicate, add, delete, undone, redone)
         auto n = [] { return g.lv.level()->objects.size(); };

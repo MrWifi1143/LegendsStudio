@@ -69,6 +69,9 @@ public:
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)
     void duplicate_selected(Game &g);
+    void copy_selected();                        // (Ctrl+C: remembered for paste)
+    void paste(Game &g, const float at[3]);      // (Ctrl+V: a copy of what was copied, placed at `at`)
+    bool can_paste() const { return clip_.ok; }
     void delete_selected(Game &g);
     void add_model(Game &g, const std::string &model, const float pos[3]);
     // the Add menu's items (a submenu or the menu bar's): new things at at (the spot clicked, or where the camera looks)
@@ -142,6 +145,7 @@ private:
     void model_picker(Game &g);
     float menu_point_[3] = {0, 0, 0};
     bool menu_point_ok_ = false, picker_open_ = false;
+    struct Clip { bool ok = false; int scene = -1; std::string title; float pos[3] = {0, 0, 0}; } clip_;  // (the object copied: found again by these)
     char picker_filter_[128] = "";
     std::vector<std::string> picker_models_;
     bool hit_model(const GpuModel &gm, const float a[3], const float b[3], float &t) const;  // segment a-b against its triangles
