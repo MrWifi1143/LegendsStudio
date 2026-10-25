@@ -12,6 +12,7 @@ namespace {
 
 const char *const kEventsPath = "script/lua/bin/release/event_ik/event_ik.blua";
 const char *const kMainPath = "script/lua/bin/release/main/main.blua";
+const char *const kMorePaths[] = {"script/lua/bin/release/main_dynamic/main_dynamic.blua", "script/lua/bin/release/dll_util/dll_util.blua"};  // (their strings: more names)
 const char *const kMainBody = "FD8D5F3745B4B5174";  // (F + hash("mainBody"): every event's entry)
 
 // names no string of the chunks holds: Haxe's own, and ones worked out elsewhere (the research notes' list)
@@ -36,6 +37,12 @@ const char *const kClasses[] = {
     "haxe.Log", "haxe.ds.StringMap", "haxe.ds.IntMap", "haxe.ds.ObjectMap", "haxe.ds.List", "haxe.Exception",
     "haxe.ValueException", "haxe.iterators.ArrayIterator", "haxe.iterators.ArrayKeyValueIterator", "lua.Boot",
     "lua.UserData", "lua.Thread", "lua.Coroutine", "lua.PairTools", "Main",
+};
+
+// the chunk's locals holding Haxe's own classes (methods reach them as upvalues): known by a field stored into them
+const char *const kLocalClass[][2] = {
+    {"__cast", "Boot"}, {"__instanceof", "Boot"}, {"fromCharCode", "String"}, {"isNaN", "Math"}, {"parseFloat", "Std"},
+    {"replace", "StringTools"}, {"thrown", "Exception"}, {"callStack", "CallStack"},
 };
 
 bool hex_upper(const std::string &s, size_t from) {
@@ -97,11 +104,11 @@ bool ZaLua::load(Game &g, std::string &err) {
         auto str = [&](int k) -> const std::string * { return k >= 0 && k < (int)f.k.size() && f.k[k].kind == LuaConst::Str ? &f.k[k].s : nullptr; };
         static const int EQ = lua54_op("EQ"), EQK = lua54_op("EQK"), LOADK = lua54_op("LOADK"), GETTABUP = lua54_op("GETTABUP"),
                          GETFIELD = lua54_op("GETFIELD");
-        for (size_t pc = 1; pc < f.code.size(); pc++) {
+        for (size_t pc = 0; pc < f.code.size(); pc++) {
             Lua54Ins i = lua54_decode(f.code[pc]);
             const std::string *nm = nullptr;
             if (i.op == EQK) nm = str(i.b);
-            else if (i.op == EQ) {
+            else if (i.op == EQ && pc > 0) {
                 Lua54Ins p = lua54_decode(f.code[pc - 1]);
                 if (p.op == LOADK && (p.a == i.a || p.a == i.b)) nm = str(p.bx);
             }
@@ -119,6 +126,29 @@ bool ZaLua::load(Game &g, std::string &err) {
             if (!cls.empty() && !event_at_.count(*nm)) event_at_[*nm] = events_.size(), events_.push_back(ZaLuaEvent{*nm, cls});
         }
     });
+    for (const char *p : kMorePaths) {
+        Bytes b;
+        std::string e2;
+        Lua54Proto f;
+        if (read_path(g, p, b, e2) && lua54_read(b, f, e2)) more_.push_back(std::move(f));
+    }
+    {  // (event_ik's locals: "Boot" for the one __cast is stored into; "_hxClasses" for the one every class is)
+        static const int SETFIELD = lua54_op("SETFIELD"), SETTABLE = lua54_op("SETTABLE"), LOADK = lua54_op("LOADK");
+        std::map<int, std::set<std::string>> keys;
+        std::map<int, int> loaded;  // (register -> the constant a LOADK last put there: SETTABLE's keys past 255)
+        auto str = [&](int k) { return k >= 0 && k < (int)ev_.k.size() && ev_.k[(size_t)k].kind == LuaConst::Str; };
+        for (uint32_t c : ev_.code) {
+            Lua54Ins i = lua54_decode(c);
+            if (i.op == LOADK) loaded[i.a] = i.bx;
+            else if (i.op == SETFIELD && str(i.b)) keys[i.a].insert(ev_.k[(size_t)i.b].s);
+            else if (i.op == SETTABLE && loaded.count(i.b) && str(loaded[i.b])) keys[i.a].insert(ev_.k[(size_t)loaded[i.b]].s);
+        }
+        for (auto &[r, ks] : keys) {
+            for (auto &kc : kLocalClass) if (ks.count(kc[0])) { reg_names_[r] = kc[1]; break; }
+            size_t cls = (size_t)std::count_if(ks.begin(), ks.end(), [](const std::string &k) { return is_id(k) && k[0] == 'C'; });
+            if (!reg_names_.count(r) && cls > 100) reg_names_[r] = "_hxClasses";
+        }
+    }
     ev_members_ = lua54_haxe_members(ev_);
     main_members_ = lua54_haxe_members(main_);
     for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);
@@ -159,6 +189,7 @@ void ZaLua::build_names() {
     };
     each_fn(ev_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, false); });
     each_fn(main_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, true); });
+    for (const Lua54Proto &m : more_) each_fn(m, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, true); });
     for (const char *w : kMembers) words.insert(w);
     pkgs.insert("event_ik"), pkgs.insert("main"), pkgs.insert("event");
     auto hit = [&](const std::string &id, const std::string &name) {
@@ -171,6 +202,13 @@ void ZaLua::build_names() {
         else if (!names_.count(e.cls)) names_[e.cls] = "?." + e.name;  // (named by the factory only: its package unknown)
     }
     const uint64_t ev_pre = fnv(kBasis, "event_ik."), main_pre = fnv(kBasis, "main.");
+    std::set<std::string> base = words;  // (Haxe's property accessors; the first letter's case the other way)
+    for (const std::string &w : base) {
+        words.insert("get_" + w), words.insert("set_" + w);
+        std::string v = w;
+        v[0] = std::isupper((unsigned char)v[0]) ? (char)std::tolower((unsigned char)v[0]) : (char)std::toupper((unsigned char)v[0]);
+        words.insert(v);
+    }
     for (const std::string &w : words) {
         uint64_t h = fnv(kBasis, w);
         hit(id_of('S', h), w), hit(id_of('F', h), w);
@@ -234,7 +272,10 @@ std::string ZaLua::script(const std::string &event, bool all) const {
         if (m.fn < 0 || m.fn >= (int)ev_.protos.size()) continue;
         const Lua54Proto &p = ev_.protos[(size_t)m.fn];
         std::vector<std::string> ups, params;
-        for (const auto &u : p.upvals) ups.push_back(u.instack ? "r" + std::to_string(u.idx) : u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx));
+        for (const auto &u : p.upvals) {
+            auto rn = reg_names_.find(u.idx);
+            ups.push_back(!u.instack ? (u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx)) : rn != reg_names_.end() ? rn->second : "r" + std::to_string(u.idx));
+        }
         std::string ps;
         for (int a = 0; a < p.params; a++) {
             params.push_back(m.method && a == 0 ? "self" : "a" + std::to_string(a));

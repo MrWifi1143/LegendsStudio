@@ -458,6 +458,29 @@ int main(int argc, char **argv) {
                 std::printf("%-32s %s  %-10s %zu functions\n", e.name.c_str(), e.cls.c_str(), full.empty() || full[0] == '?' ? "(factory)" : "(hash)", z.members_of(e.cls).size());
             }
             std::printf("%zu events\n", z.events().size());
+        } else if (w == "check") {  // (every event decompiled: how much structure was found; check <dir>: each one's text saved too)
+            size_t fns = 0, lines = 0, gotos = 0, unknown = 0, ids = 0;
+            for (const ZaLuaEvent &e : z.events()) {
+                std::string t = z.script(e.name, true);
+                if (argc - a > 3) write_file(std::string(argv[a + 3]) + "/" + e.name + ".lua", (const uint8_t *)t.data(), t.size());
+                for (size_t p = 0; p < t.size();) {
+                    size_t q = t.find('\n', p);
+                    if (q == std::string::npos) q = t.size();
+                    std::string l = t.substr(p, q - p);
+                    p = q + 1, lines++;
+                    size_t s = l.find_first_not_of(' ');
+                    if (s == std::string::npos) continue;
+                    fns += l.compare(s, 9, "function ") == 0;
+                    gotos += l.find("goto L") != std::string::npos;
+                    unknown += s > 0 && l.compare(s, 3, "-- ") == 0;
+                    for (size_t k = 0; k + 17 <= l.size(); k++)
+                        if ((l[k] == 'C' || l[k] == 'S' || l[k] == 'F') && (k == 0 || !std::isalnum((unsigned char)l[k - 1])) &&
+                            std::all_of(l.begin() + (long)k + 1, l.begin() + (long)k + 17, [](char c) { return std::isdigit((unsigned char)c) || (c >= 'A' && c <= 'F'); }))
+                            ids++, k += 16;
+                }
+            }
+            std::printf("%zu events: %zu lines, %zu methods, %zu lines with a goto, %zu instructions not decompiled, %zu ids left unnamed\n",
+                        z.events().size(), lines, fns, gotos, unknown, ids);
         } else std::fputs(z.script(w, argc - a > 3 && std::string(argv[a + 3]) == "all").c_str(), stdout);
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());

@@ -217,7 +217,11 @@ struct Fn {
         switch (i.op) {
         case MOVE: rd.push_back(i.b), wr.push_back(i.a); break;
         case LOADI: case LOADF: case LOADK: case LOADKX: case LOADFALSE: case LFALSESKIP: case LOADTRUE: case GETUPVAL:
-        case NEWTABLE: case CLOSURE: case GETTABUP:
+        case NEWTABLE: case GETTABUP:
+            wr.push_back(i.a);
+            break;
+        case CLOSURE:  // (the registers it captures: read, as far as anyone can tell)
+            if (i.bx < (int)f.protos.size()) for (const auto &u : f.protos[(size_t)i.bx].upvals) if (u.instack) rd.push_back(u.idx);
             wr.push_back(i.a);
             break;
         case LOADNIL: for (int r = i.a; r <= i.a + i.b; r++) wr.push_back(r); break;
@@ -467,7 +471,9 @@ struct Fn {
         static const char *const ops[] = {"==", "~=", "<=", ">=", "<", ">"}, *const flip[] = {"~=", "==", ">", "<", ">=", "<="};
         int depth = 0, found = -1;
         size_t at = 0;
+        bool atom = true;  // (no space outside brackets and strings: "not x" needs no parentheses)
         for (size_t i = 0; i < c.size(); i++) {
+            if (depth == 0 && c[i] == ' ') atom = false;
             char ch = c[i];
             if (ch == '"') { for (i++; i < c.size() && c[i] != '"'; i++) if (c[i] == '\\') i++; continue; }
             if (ch == '(' || ch == '[' || ch == '{') depth++;
@@ -484,20 +490,27 @@ struct Fn {
             }
         }
         if (found >= 0) return c.substr(0, at) + flip[found] + c.substr(at + std::strlen(ops[found]));
-        return "not (" + c + ")";
+        return atom ? "not " + c : "not (" + c + ")";
     }
     bool is_cond(int pc) const { return pc + 1 < (int)ins.size() && ins[pc + 1].op == JMP && is_cmp(ins[pc].op); }
+    // where a block ending at e goes on to: e's own jump when it is one (a jump there leaves the block too); -1 none
+    int follow(int e) const { return e >= 0 && e < (int)ins.size() && ins[e].op == JMP && !(e > 0 && is_cond(e - 1)) ? e + 1 + ins[e].sj : -1; }
     bool jumps_within(int s, int e) const {
+        int f2 = follow(e);
         for (int pc = s; pc < e; pc++) {
             int t = jump_target(pc);
-            if (t >= 0 && (t < s || t > e) && t != break_to && t != loop_head && t != loop_jmp) return false;
+            if (t >= 0 && (t < s || t > e) && t != break_to && t != loop_head && t != loop_jmp && t != f2) return false;
         }
         return true;
     }
-    bool entered(int s, int e, bool head = true, int except_from = -1) const {
+    bool entered(int s, int e, bool head = true, int except_lo = -1, int except_hi = -1) const {  // (except: jumps from there)
         for (auto [from, to] : jumps)
-            if ((from < s || from >= e) && from != except_from && (head ? to > s : to >= s) && to < e) return true;
+            if ((from < s || from >= e) && !(from >= except_lo && from <= except_hi) && (head ? to > s : to >= s) && to < e) return true;
         return false;
+    }
+    static bool pure(int op) {  // (only loads a register: can be folded into a condition after it)
+        return op == MOVE || op == LOADI || op == LOADF || op == LOADK || op == LOADFALSE || op == LOADTRUE || op == GETUPVAL ||
+               op == GETTABUP || op == GETTABLE || op == GETI || op == GETFIELD || (op >= ADDI && op <= MMBINK) || (op >= UNM && op <= CONCAT);
     }
     int loop_end(int h, int e) const {
         int q = -1;
@@ -555,43 +568,66 @@ struct Fn {
         };
         if (is_cond(pc)) {
             int t = pc + 2 + ins[pc + 1].sj;
+            if (t > e && t == follow(e)) t = e;  // (out of the block the way its end goes)
             // r = <condition>: cond, JMP over LFALSESKIP r to LOADTRUE r
             if (t == pc + 3 && pc + 3 < n && ins[pc + 2].op == LFALSESKIP && ins[pc + 3].op == LOADTRUE && ins[pc + 2].a == ins[pc + 3].a &&
-                !entered(pc + 2, pc + 4, false, pc + 1) && ins[pc].op != TESTSET) {
+                !entered(pc + 2, pc + 4, false, pc + 1, pc + 1) && ins[pc].op != TESTSET) {
                 Expr x{cond_taken(pc), 4, false};
                 def(ins[pc + 3].a, pc + 3, x, false, false);
                 return pc + 4;
             }
-            int last = t - 1;
-            if (t > pc + 2 && t <= e && ins[last].op == JMP && last > pc + 1 && !is_cond(last - 1)) {  // (else: the block's last instruction jumps over it)
+            // conditions joined by "and": the next ones jumping to the same place, only their operands loaded between
+            std::vector<std::string> taken{cond_taken(pc)};
+            flush(pc);
+            int cpc = pc;  // (the last of them)
+            for (;;) {
+                int j = cpc + 2;
+                while (j < e && pure(ins[j].op) && !is_cond(j)) j++;
+                if (j >= e || !is_cond(j)) break;
+                int tj = j + 2 + ins[j + 1].sj;
+                if (tj > e && tj == follow(e)) tj = e;
+                if (tj != t || entered(cpc + 2, j + 2, false)) break;
+                std::string save_out = out, save_multi = open_multi;
+                std::vector<Pend> save_pend = pend;
+                std::set<int> save_needed = needed, save_self = self_regs;
+                int save_open = open_reg;
+                for (int k = cpc + 2; k < j;) k = step(k, e);
+                std::string c = cond_taken(j);
+                bool left = std::any_of(pend.begin(), pend.end(), [](const Pend &x) { return x.has && !x.sticky; });
+                if (out != save_out || needed != save_needed || left) {
+                    out = save_out, open_multi = save_multi, pend = save_pend, needed = save_needed, self_regs = save_self, open_reg = save_open;
+                    break;
+                }
+                taken.push_back(c), cpc = j;
+            }
+            auto grouped = [&](const std::string &c) { return taken.size() > 1 && (c.find(" and ") != std::string::npos || c.find(" or ") != std::string::npos) ? "(" + c + ")" : c; };
+            std::string any, none;  // (the jump taken: any of them; the block run: none of them)
+            for (size_t k = 0; k < taken.size(); k++) any += (k ? " or " : "") + grouped(taken[k]), none += (k ? " and " : "") + grouped(negate(taken[k]));
+            int body = cpc + 2, last = t - 1;
+            if (t > body && t <= e && ins[last].op == JMP && last > cpc + 1 && !is_cond(last - 1)) {  // (else: the block's last instruction jumps over it)
                 int et = last + 1 + ins[last].sj;
-                if (et > t && et <= e && jumps_within(pc + 2, last) && !entered(pc + 2, last, false) && jumps_within(t, et) &&
-                    !entered(t, et, false, pc + 1)) {
-                    std::string c = cond_taken(pc);
-                    flush(pc);
-                    line("if " + negate(c) + " then");
-                    lvl++, range(pc + 2, last), lvl--;
+                if (et > e && et == follow(e)) et = e;
+                if (et > t && et <= e && jumps_within(body, last) && !entered(body, last, false) && jumps_within(t, et) &&
+                    !entered(t, et, false, pc, cpc + 1)) {
+                    line("if " + none + " then");
+                    lvl++, range(body, last), lvl--;
                     size_t at_else = out.size();
                     line("else");
-                    size_t body = out.size();
+                    size_t from = out.size();
                     lvl++, range(t, et), lvl--;
-                    elseif(at_else, body);
+                    elseif(at_else, from);
                     line("end");
                     return et;
                 }
             }
-            if (t > pc + 2 && t <= e && jumps_within(pc + 2, t) && !entered(pc + 2, t, false)) {
-                std::string c = cond_taken(pc);
-                flush(pc);
-                line("if " + negate(c) + " then");
-                lvl++, range(pc + 2, t), lvl--;
+            if (t > body && t <= e && jumps_within(body, t) && !entered(body, t, false)) {
+                line("if " + none + " then");
+                lvl++, range(body, t), lvl--;
                 line("end");
                 return t;
             }
-            std::string c = cond_taken(pc);
-            flush(pc);
-            line("if " + c + " then " + jump_text(t) + " end");
-            return pc + 2;
+            line("if " + any + " then " + jump_text(t) + " end");
+            return body;
         }
         switch (i.op) {
         case MOVE: def(i.a, pc, use(i.b, pc)); break;
@@ -786,6 +822,8 @@ struct Fn {
         case CLOSURE: {
             if (i.bx >= (int)f.protos.size()) break;
             const Lua54Proto &p = f.protos[i.bx];
+            for (const auto &u : p.upvals)  // (what it captures written out first: it may run at once)
+                if (u.instack && u.idx < pend.size() && pend[u.idx].has && !pend[u.idx].sticky) flush_one(u.idx, pc);
             std::vector<std::string> ups;
             for (size_t u = 0; u < p.upvals.size(); u++) {
                 std::string nm = u < p.upnames.size() && !p.upnames[u].empty() ? p.upnames[u] : "";

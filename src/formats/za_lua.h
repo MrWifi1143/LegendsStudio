@@ -47,12 +47,14 @@ private:
     void build_names();
     bool loaded_ = false;
     Lua54Proto ev_, main_;
+    std::vector<Lua54Proto> more_;  // (the other chunks: main_dynamic, dll_util)
     std::vector<ZaLuaEvent> events_;
     std::map<std::string, size_t> event_at_;           // (event name -> events_)
     std::map<std::string, std::string> names_;         // (id -> full name)
     std::map<std::string, size_t> refs_;               // (id -> functions using it)
     std::vector<Lua54Member> ev_members_, main_members_;
     std::map<std::string, std::vector<size_t>> by_class_;  // (class id -> ev_members_)
+    std::map<int, std::string> reg_names_;                 // (event_ik's main function: registers holding Haxe's classes)
 };
 
 ZaLua &za_lua();  // (the open game's)
