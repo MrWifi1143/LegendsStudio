@@ -489,6 +489,14 @@ int main(int argc, char **argv) {
             bool ev = std::string(argv[a + 3]) == "events";
             std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);
         } else std::fputs(z.script(w, argc - a > 3 && std::string(argv[a + 3]) == "all").c_str(), stdout);
+    } else if (cmd == "luac53" && argc - a > 3) {  // luac53 <source.lua> <out.blua>: compiled by the editor's Lua 5.3 (decompiler tests)
+        Bytes src;
+        LuaProto pr;
+        if (!read_file(argv[a + 2], src) || !lua_compile(std::string(src.begin(), src.end()), pr, err) || !write_file(argv[a + 3], lua_write(pr).data(), lua_write(pr).size())) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        std::printf("compiled into %s\n", argv[a + 3]);
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

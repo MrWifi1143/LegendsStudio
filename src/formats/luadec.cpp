@@ -212,7 +212,11 @@ struct Fn {
         auto rk = [&](int x) { if (!(x & 0x100)) rd.push_back(x); };
         switch (i.op) {
         case MOVE: rd.push_back(i.b), wr.push_back(i.a); break;
-        case LOADK: case LOADKX: case LOADBOOL: case GETUPVAL: case NEWTABLE: case CLOSURE: wr.push_back(i.a); break;
+        case LOADK: case LOADKX: case LOADBOOL: case GETUPVAL: case NEWTABLE: wr.push_back(i.a); break;
+        case CLOSURE:  // (the registers it captures: read - a value only a closure reads isn't dropped)
+            if (i.bx < (int)f.protos.size()) for (const auto &u : f.protos[(size_t)i.bx].upvals) if (u.first) rd.push_back(u.second);
+            wr.push_back(i.a);
+            break;
         case LOADNIL: for (int r = i.a; r <= i.a + i.b; r++) wr.push_back(r); break;
         case GETTABUP: rk(i.c), wr.push_back(i.a); break;
         case GETTABLE: rd.push_back(i.b), rk(i.c), wr.push_back(i.a); break;
@@ -574,22 +578,26 @@ struct Fn {
         // structured: if / else (loops: range() finds them at their head)
         if (is_cond(pc)) {
             int t = pc + 2 + ins[pc + 1].sbx;
+            // else: the then-block's last instruction jumps forward over it (that jump lands past t: checked first, the
+            // plain if's test below can't hold for it)
+            int last = t - 1;
+            if (t > pc + 3 && t <= e && ins[last].op == JMP) {
+                int et = last + 1 + ins[last].sbx;
+                if (et > t && et <= e && et != break_to && jumps_within(pc + 2, last) && !entered(pc + 2, last, false) && jumps_within(t, et) &&
+                    !entered(t, et, false, pc + 1)) {
+                    std::string c = cond_taken(pc);
+                    flush(pc);
+                    line("if " + negate(c) + " then", cond_ks);
+                    lvl++, range(pc + 2, last), lvl--;
+                    line("else");
+                    lvl++, range(t, et), lvl--;
+                    line("end");
+                    return et;
+                }
+            }
             if (t > pc + 2 && t <= e && jumps_within(pc + 2, t) && !entered(pc + 2, t, false)) {
                 std::string c = cond_taken(pc);
                 flush(pc);
-                // else: the block's last instruction jumps forward over it
-                int last = t - 1;
-                if (ins[last].op == JMP && last > pc + 1) {
-                    int et = last + 1 + ins[last].sbx;
-                    if (et > t && et <= e && jumps_within(pc + 2, last) && jumps_within(t, et) && !entered(t, et, false, pc + 1)) {
-                        line("if " + negate(c) + " then", cond_ks);
-                        lvl++, range(pc + 2, last), lvl--;
-                        line("else");
-                        lvl++, range(t, et), lvl--;
-                        line("end");
-                        return et;
-                    }
-                }
                 line("if " + negate(c) + " then", cond_ks);
                 lvl++, range(pc + 2, t), lvl--;
                 line("end");
