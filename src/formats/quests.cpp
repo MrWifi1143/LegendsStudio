@@ -81,7 +81,7 @@ void QuestData::parse(Game &g, int f) {
         fb::Table t = v.table(i);
         if (!t.ok) continue;
         Quest q;
-        q.file = kFiles[f];
+        q.file = kFiles[f], q.entry = i;
         q.name_hash = t.scalar<uint64_t>(1);
         q.name = event_data().name(q.name_hash);
         q.number = t.scalar<uint32_t>(2), q.at_number = slot(t, 2), q.at_name = slot(t, 1);
@@ -236,6 +236,14 @@ bool QuestData::save(Game &g, std::string &err) {
         if (fi < 0 || !g.write_mod(g.files()[fi], bytes_[f], err)) { if (err.empty()) err = std::string("no ") + kFiles[f]; return false; }
         dirty_[f] = false;
     }
+    return true;
+}
+
+bool QuestData::remove(Game &g, const Quest &q, std::string &err) {
+    int f = file_index(q);
+    if (!fb::remove_entry(bytes_[f], 0, q.entry, err)) return false;
+    dirty_[f] = true;
+    parse(g, f);
     return true;
 }
 

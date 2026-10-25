@@ -45,6 +45,7 @@ struct EvAction {
 struct EvTrigger {
     std::string file;               // "trigger_map_area01"
     std::string path;               // (its file)
+    uint32_t entry = 0;             // (its place in its file's list)
     size_t at_where = 0, at_where_kind = 0;
     uint64_t where_kind = 0;
     std::string where, where2, where3;
@@ -57,6 +58,7 @@ struct EvTrigger {
 // and the story moves on to the next phase
 struct EvPhase {
     int phase = 0;
+    uint32_t entry = 0;   // (its place in the phase table's list)
     size_t at_phase = 0;  // (the number's slot: 0 absent, i.e. phase 0)
     std::vector<EvCond> conds;
     std::vector<EvAction> actions;
@@ -64,6 +66,7 @@ struct EvPhase {
 
 struct EvZone {
     std::string name;
+    uint32_t entry = 0;  // (its place in pos.bin's list)
     struct Variant { EvCond when; float pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}; size_t at_pos[3] = {0, 0, 0}; };
     std::string path;  // (its pos.bin)
     std::vector<Variant> variants;
@@ -189,6 +192,10 @@ public:
     // a trigger like t, in t's file: the copy's index in triggers() (-1: not added). Pointers into triggers() go stale
     int add_trigger(const EvTrigger &t, std::string &err);
     int add_phase(Game &g, int like, std::string &err);  // (a phase like phases()[like], numbered just after it)
+    // removals (the entry taken out of its file's list; undone by restore_file with the bytes from before):
+    bool remove_trigger(const EvTrigger &t, std::string &err);
+    bool remove_phase(Game &g, int k, std::string &err);                                     // (phases()[k])
+    bool remove_zone(Game &g, const std::string &area, const std::string &name, std::string &err);  // (its triggers stay: see triggers_at)
     // a trigger written as said - any conditions and actions - added to trigger_global.bin (built, then grown in after
     // the file's own). Its index in triggers() (-1 none)
     int add_own_trigger(Game &g, const EvTriggerDef &d, std::string &err);

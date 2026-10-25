@@ -129,6 +129,34 @@ void structural(const std::string &label, const std::string &file, const Bytes &
     undo_stack().push({label, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
 }
 
+// the same for several files changed together (a zone and its triggers): one undo step
+void structural_files(const std::string &label, const std::vector<std::pair<std::string, Bytes>> &before) {
+    std::vector<std::pair<std::string, Bytes>> after;
+    for (auto &[f, b] : before) if (const Bytes *now = event_data().file_bytes(f)) after.push_back({f, *now});
+    auto put = [](const std::vector<std::pair<std::string, Bytes>> &v) {
+        for (auto &[f, b] : v) event_data().restore_file(f, b);
+        undo_stack().drop(UndoOwner::Events);
+    };
+    undo_stack().drop(UndoOwner::Events);
+    undo_stack().push({label, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+}
+
+// a Delete button: true on its second click within 4 seconds (the first turns it into "Click again to delete"); key: what
+// it deletes, so another's first click doesn't count
+bool confirm_delete(const std::string &key, const char *label, const char *tip) {
+    static std::string armed;
+    static double at = 0;
+    bool hot = armed == key && ImGui::GetTime() - at < 4;
+    if (hot) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.2f, 0.2f, 1));
+    bool click = ImGui::SmallButton(hot ? "Click again to delete" : label);
+    if (hot) ImGui::PopStyleColor();
+    ImGui::SetItemTooltip("%s\n(Undo puts it back)", tip);
+    if (!click) return false;
+    if (hot || std::getenv("LS_TEST_DELETE")) { armed.clear(); return true; }  // (tests: at once)
+    armed = key, at = ImGui::GetTime();
+    return false;
+}
+
 // a choice of kinds: true with the one picked
 bool kind_combo(const char *id, uint64_t cur, const std::vector<std::pair<uint64_t, std::string>> &kinds, uint64_t &out, float w) {
     const char *now = EventData::action_kind(cur);
@@ -232,6 +260,17 @@ void phase_editor(Game &g, EvPhase &p) {
             return;  // (the phases were read again)
         }
         ImGui::SetItemTooltip("A new phase, a copy of this one numbered just after it: then change when it moves on and what it does");
+        ImGui::SameLine();
+        if (delete_button("phase " + std::to_string(p.entry), "Delete this phase",
+                          "The phase out of the story: the story goes from the one before it straight to the one after\n"
+                          "(what this one did - its flags, requests, items - isn't done any more; the game's own phases may be needed by later events)")) {
+            Bytes before = *event_data().file_bytes(file);
+            std::string err;
+            int num = p.phase;
+            if (!event_data().remove_phase(g, idx, err)) g_ev.status = err;
+            else structural("delete phase " + std::to_string(num), file, before), g_ev.status = "Phase " + std::to_string(num) + " deleted", g_ev.phase_sel = -1;
+            return;  // (the phases were read again)
+        }
     }
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Phase");
@@ -638,6 +677,16 @@ void events_test_add(Game &g) {
 }
 
 void events_trigger_editor(Game &g, EvTrigger &t) { trigger_editor(g, t); }
+bool delete_button(const std::string &key, const char *label, const char *tip) { return confirm_delete(key, label, tip); }
+bool events_delete_trigger(const EvTrigger &t, std::string &status) {
+    EventData &ed = event_data();
+    std::string file = t.path, short_name = t.file, err;
+    Bytes before = *ed.file_bytes(file);
+    if (!ed.remove_trigger(t, err)) { status = err; return false; }
+    structural("delete a trigger", file, before);
+    status = "A trigger of " + short_name + " deleted";
+    return true;
+}
 void events_select(const std::string &script) { g_ev.sel = script; }
 void events_show_phases(int i) { g_ev.group = 4, g_ev.phase_sel = i; }
 
@@ -672,13 +721,44 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             ImGui::TextWrapped("%s", ed.describe(*t).c_str());
             for (const EvAction &a : t->actions)  // (a line it shows: its text)
                 if (a.args.size() >= 2 && a.args[0].rfind("msg_", 0) == 0) ImGui::TextDisabled("\"%s\"", ed.line_text(g, a.args[0]).c_str());
+            bool gone = false;
             if (ImGui::TreeNode("Edit this trigger")) {
                 trigger_editor(g, *ed.trigger_mut(t));
+                if (delete_button("trigger " + t->path + "#" + std::to_string(t->entry), "Delete this trigger",
+                                  "The trigger out of its file: entering the zone doesn't start this any more")) {
+                    std::string file = t->path, err;
+                    Bytes before = *ed.file_bytes(file);
+                    if (!ed.remove_trigger(*t, err)) g_ev.status = err;
+                    else structural("delete a trigger", file, before), g_ev.status = "A trigger of zone " + z + " deleted", gone = true;
+                }
                 ImGui::TreePop();
             }
             ImGui::PopID();
+            if (gone) break;  // (the triggers were read again)
         }
         if (ImGui::SmallButton("Clear the zone")) lv.select_zone("");
+        if (lv.level()) {
+            ImGui::SameLine();
+            std::string area = lv.level()->scene_path, zone = z;
+            if (delete_button("zone " + area + "/" + zone, ts.empty() ? "Delete this zone" : "Delete this zone and its triggers",
+                              "The zone out of the area's pos.bin, and the triggers that start things in it")) {
+                std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin", err;
+                std::vector<std::pair<std::string, Bytes>> before;
+                if (const Bytes *b = ed.file_bytes(zp)) before.push_back({zp, *b});
+                std::vector<const EvTrigger *> cur = ed.triggers_at(zone);
+                for (const EvTrigger *t : cur)
+                    if (std::none_of(before.begin(), before.end(), [&](auto &x) { return x.first == t->path; })) before.push_back({t->path, *ed.file_bytes(t->path)});
+                bool ok = ed.remove_zone(g, area, zone, err);
+                for (int n = 0; ok && n < 64; n++) {  // (its triggers, one by one: each removal reads its file again)
+                    std::vector<const EvTrigger *> left = ed.triggers_at(zone);
+                    if (left.empty()) break;
+                    ok = ed.remove_trigger(*left[0], err);
+                }
+                if (!ok) g_ev.status = err;
+                else structural_files("delete zone " + zone, before), g_ev.status = "Zone " + zone + " deleted (" + std::to_string(cur.size()) + " triggers)";
+                lv.select_zone(""), lv.show_events(true);  // (the overlay made again without it)
+            }
+        }
         ImGui::Separator();
     }
 
@@ -834,6 +914,14 @@ void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
             }
             ImGui::SetItemTooltip("A new trigger, a copy of this one in the same file: then change what starts it\n"
                                   "(an NPC of your own, a zone), its conditions and what it runs");
+            ImGui::SameLine();
+            if (!added && delete_button("trigger " + t->path + "#" + std::to_string(t->entry), "Delete this trigger",
+                                        "The trigger out of its file: what starts this event here doesn't any more")) {
+                std::string file = t->path, short_name = t->file, err;
+                Bytes before = *ed.file_bytes(file);
+                if (!ed.remove_trigger(*t, err)) g_ev.status = err;
+                else structural("delete a trigger", file, before), g_ev.status = "A trigger of " + short_name + " deleted", added = true;
+            }
             ImGui::TreePop();
         }
         ImGui::PopID();

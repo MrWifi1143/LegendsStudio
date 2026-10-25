@@ -32,6 +32,10 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
 // (extra: a buffer of new tables - fb::build of a root whose field 0 lists them - appended after the copies, as a
 // block: its own offsets are relative, so it can go anywhere after the list pointing at it)
 
+// root field vf (a list of tables) without its entry idx, in place: the later entries' offsets moved one slot down
+// (each 4 more: an offset is from its own slot), the count one less. The entry's data stays in the file, unreferenced
+bool remove_entry(Bytes &b, int vf, uint32_t idx, std::string &err);
+
 // the string an offset slot points at changed: in its place when no longer (the file otherwise unchanged), else the
 // new string appended at the end and the slot pointed at it (a forward offset from anywhere before)
 bool set_string(Bytes &b, size_t slot, const std::string &v);

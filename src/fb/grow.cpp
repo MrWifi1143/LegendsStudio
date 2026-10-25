@@ -167,6 +167,27 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
     return true;
 }
 
+bool remove_entry(Bytes &b, int vf, uint32_t idx, std::string &err) {
+    auto u32 = [&b](size_t o) { uint32_t v; std::memcpy(&v, b.data() + o, 4); return v; };
+    auto put = [&b](size_t o, uint32_t v) { std::memcpy(b.data() + o, &v, 4); };
+    if (b.size() < 8) { err = "too small"; return false; }
+    size_t root = u32(0);
+    if (root + 4 > b.size()) { err = "no root"; return false; }
+    int32_t so;
+    std::memcpy(&so, b.data() + root, 4);
+    size_t rvt = root - so;
+    uint16_t rvs, lfo = 0;
+    std::memcpy(&rvs, b.data() + rvt, 2);
+    if (4 + 2 * vf < rvs) std::memcpy(&lfo, b.data() + rvt + 4 + 2 * vf, 2);
+    if (!lfo) { err = "the root has no such list"; return false; }
+    size_t list = root + lfo + u32(root + lfo);
+    uint32_t n = list + 4 <= b.size() ? u32(list) : 0;
+    if (idx >= n || list + 4 + 4ull * n > b.size()) { err = "no such entry"; return false; }
+    for (uint32_t k = idx + 1; k < n; k++) put(list + 4 * k, u32(list + 4 + 4 * k) + 4);
+    put(list, n - 1);
+    return true;
+}
+
 bool set_string(Bytes &b, size_t slot, const std::string &v) {
     if (!slot || slot + 4 > b.size()) return false;
     uint32_t o, old;

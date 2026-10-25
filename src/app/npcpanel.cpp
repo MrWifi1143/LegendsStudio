@@ -578,11 +578,16 @@ void npc_window(Game &g, LevelView &lv) {
                 ImGui::TextWrapped("%s", ed0.describe(t).c_str());
                 for (const EvAction &a : t.actions)  // (a line it says: its text, editable)
                     if (a.args.size() >= 2 && a.args[0].rfind("msg_", 0) == 0) line_editor(g, "bin/message/English/" + a.args[1], a.args[0], 0, lang, (int)k);
+                bool gone = false;
                 if (ImGui::TreeNode("Edit this trigger")) {
                     events_trigger_editor(g, t);
+                    if (delete_button("trigger " + t.path + "#" + std::to_string(t.entry), "Delete this trigger",
+                                      "The trigger out of its file: talking to it doesn't start this any more"))
+                        gone = events_delete_trigger(t, lv.add_status) || true;
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
+                if (gone) break;  // (the triggers were read again)
             }
             if (ImGui::SmallButton("Add a talk event")) { lv.add_talk(g, lv.selected()); ImGui::End(); return; }
             ImGui::SameLine();
@@ -591,6 +596,19 @@ void npc_window(Game &g, LevelView &lv) {
                                   "has it walk through them - the game finds the way between them over the navmesh");
             ImGui::SetItemTooltip("Talking to it says a new line (then change the line here, or run an event instead)");
             if (!lv.add_status.empty()) ImGui::TextDisabled("%s", lv.add_status.c_str());
+            if (lv.level()->can_restructure(lv.selected())) {
+                size_t uses = event_data().users(o.name).size();
+                std::string tip = "The NPC out of the area's npc.bin: every story stage's placement of it.";
+                if (uses) tip += "\n" + std::to_string(uses) + " of the game's event scripts name it: they'd look for it in vain.";
+                if (!ts.empty()) tip += "\nIts talk triggers stay (delete them above first if you want them gone).";
+                if (delete_button("npc " + o.name, "Delete this NPC", tip.c_str())) {
+                    std::string who = o.name;
+                    lv.delete_selected(g);
+                    lv.add_status = lv.status.find(" objects)") != std::string::npos ? who + " deleted" : lv.status;
+                    ImGui::End();
+                    return;
+                }
+            }
         }
         // the events it is in: played here, step by step, until the next one
         std::string err;

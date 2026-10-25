@@ -24,6 +24,9 @@ void events_trigger_editor(Game &g, EvTrigger &t);  // (a trigger's fields, edit
 void events_show_phases(int i);                     // (the Story phases list, its i-th shown)
 void events_test_edit(Game &g);                     // (tests: LS_TEST_EVEDIT)
 void events_test_add(Game &g);                      // (tests: LS_TEST_EVADD)
-void events_test_scriptedit(Game &g);               // (tests: LS_TEST_SCRIPTEDIT="<script>|<method>|<lua file>": applied as Apply does)
+void events_test_scriptedit(Game &g);
+// a Delete button: true on its second click within a few seconds (key: what it deletes); the panels' deletes use it
+bool delete_button(const std::string &key, const char *label, const char *tip);
+bool events_delete_trigger(const EvTrigger &t, std::string &status);  // (out of its file, undoable; false: status says why)               // (tests: LS_TEST_SCRIPTEDIT="<script>|<method>|<lua file>": applied as Apply does)
 
 }  // namespace ls

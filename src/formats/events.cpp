@@ -185,7 +185,7 @@ void EventData::parse_phases() {
         fb::Table t = v.table(i);
         if (!t.ok) continue;
         EvPhase ph;
-        ph.phase = (int)t.scalar<uint32_t>(0), ph.at_phase = slot_of(t, 0);
+        ph.phase = (int)t.scalar<uint32_t>(0), ph.at_phase = slot_of(t, 0), ph.entry = i;
         fb::Vec cs = t.vec(1), as = t.vec(2);
         for (uint32_t k = 0; cs && cs.fits(4) && k < cs.count; k++) {
             fb::Table c = cs.table(k);
@@ -249,6 +249,40 @@ int EventData::add_trigger(const EvTrigger &t, std::string &err) {
     triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == path; }), triggers_.end());
     parse_triggers(path);
     return (int)triggers_.size() - 1;
+}
+
+bool EventData::remove_trigger(const EvTrigger &t, std::string &err) {
+    auto it = trig_bytes_.find(t.path);
+    if (it == trig_bytes_.end()) { err = "its file isn't read"; return false; }
+    std::string path = t.path;
+    if (!fb::remove_entry(it->second, 0, t.entry, err)) return false;
+    dirty_.insert(path);
+    triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == path; }), triggers_.end());
+    parse_triggers(path);
+    return true;
+}
+
+bool EventData::remove_phase(Game &g, int k, std::string &err) {
+    std::vector<EvPhase> &ps = phases(g);
+    if (k < 0 || k >= (int)ps.size()) { err = "no such phase"; return false; }
+    if (!fb::remove_entry(trig_bytes_[phase_path()], 0, ps[(size_t)k].entry, err)) return false;
+    dirty_.insert(phase_path());
+    parse_phases();
+    return true;
+}
+
+bool EventData::remove_zone(Game &g, const std::string &area, const std::string &name, std::string &err) {
+    const std::vector<EvZone> &zs = zones(g, area);
+    std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin";
+    for (const EvZone &z : zs) {
+        if (z.name != name) continue;
+        if (!fb::remove_entry(trig_bytes_[zp], 0, z.entry, err)) return false;
+        dirty_.insert(zp);
+        zones_.erase(area);
+        return true;
+    }
+    err = "no zone " + name + " in " + area;
+    return false;
 }
 
 int EventData::add_phase(Game &g, int like, std::string &err) {
@@ -663,7 +697,10 @@ bool EventData::new_walk_event(Game &g, const std::string &name, const std::stri
 void EventData::restore_file(const std::string &file, const Bytes &b) {
     trig_bytes_[file] = b;
     dirty_.insert(file);
+    const std::string pl = "bin/field/param/placement/";
     if (file == phase_path()) parse_phases();
+    else if (file.rfind(pl, 0) == 0 && file.size() > 12 && file.compare(file.size() - 12, 12, "/pos/pos.bin") == 0)
+        zones_.erase(file.substr(pl.size(), file.size() - 12 - pl.size()));  // (its zones read again)
     else if (file.rfind("bin/event/event_progress/trigger/", 0) == 0) {
         triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(), [&](const EvTrigger &x) { return x.path == file; }), triggers_.end());
         parse_triggers(file);
@@ -768,7 +805,7 @@ void EventData::parse_triggers(const std::string &p) {
                 fb::Table t = v.table(i);
                 if (!t.ok) continue;
                 EvTrigger tr;
-                tr.file = file;
+                tr.file = file, tr.entry = i;
                 fb::Table w = t.table(0);
                 if (w.ok) tr.where_kind = w.scalar<uint64_t>(0), tr.where = sv(w.string(2)), tr.where2 = sv(w.string(3)), tr.where3 = sv(w.string(4)), tr.at_where = slot_of(w, 2), tr.at_where_kind = slot_of(w, 0);
                 tr.path = p;
@@ -1188,7 +1225,7 @@ const std::vector<EvZone> &EventData::zones(Game &g, const std::string &area) {
         fb::Table z = v.table(i);
         if (!z.ok) continue;
         EvZone e;
-        e.name = sv(z.string(0)), e.path = zp;
+        e.name = sv(z.string(0)), e.path = zp, e.entry = i;
         e.size[0] = z.scalar<float>(5, 1), e.size[1] = z.scalar<float>(6, 1), e.size[2] = z.scalar<float>(7, 1);
         fb::Vec vs = z.vec(2);
         for (uint32_t k = 0; vs && vs.fits(4) && k < vs.count; k++) {

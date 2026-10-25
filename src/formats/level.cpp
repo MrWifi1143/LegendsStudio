@@ -886,8 +886,11 @@ bool Level::duplicate(int k, const float off[3], std::string &err, int *file, st
 
 bool Level::remove(int k, std::string &err) {
     if (can_restructure(k) && objects[k].type == "npc" && files[objects[k].scene_file].path.find("/npc/npc.bin") != std::string::npos) {
-        err = "Arceus NPCs can't be removed yet (copies and moves can)";
-        return false;
+        // the NPC out of npc.bin's list: every story stage's placement of it (its variants) goes with it
+        LevelFile &f = files[objects[k].scene_file];
+        if (objects[k].entry.empty() || !fb::remove_entry(f.data, 0, objects[k].entry[0], err)) return false;
+        f.dirty = true;
+        return true;
     }
     if (can_restructure(k) && is_arceus(*this, k)) {
         fb::Doc d;

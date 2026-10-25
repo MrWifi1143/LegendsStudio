@@ -33,6 +33,7 @@ struct Quest {
     std::string file;      // quest_list_sub.bin / quest_list_main.bin
     std::string name;      // "sub_001" ("#hash" when not known)
     uint64_t name_hash = 0;
+    uint32_t entry = 0;    // (its place in its file's list)
     uint32_t number = 0;
     size_t at_number = 0, at_name = 0, at_title = 0, at_client = 0;
     uint64_t title = 0, client = 0;
@@ -60,6 +61,7 @@ public:
     bool save(Game &g, std::string &err);
     const Bytes &bytes(int f) const { return bytes_[f]; }
     void restore(Game &g, int f, const Bytes &b);  // (undoing an addition)
+    bool remove(Game &g, const Quest &q, std::string &err);  // (out of its file's list; the triggers naming it stay)
     int file_index(const Quest &q) const { return q.main() ? 1 : 0; }
 
 private:

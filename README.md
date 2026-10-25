@@ -166,6 +166,15 @@ NPC's Name changes its talk and walk lines' tags too. Checked in the game: the g
 renamed villager's "Newcomer". (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
 routes - no NPC uses one - so NPCs walk in events, as the game's own do.)
 
+**Removing things** (Arceus; each a button beside the thing, clicked twice; Undo puts it back): an NPC (the NPC panel's
+**Delete this NPC**, or Del in the level: every story stage's placement of it - the panel says how many of the game's
+events name it), a trigger (**Delete this trigger** under Edit this trigger, in the Events, zone and NPC panels), a
+trigger zone (**Delete this zone and its triggers**), a story phase (**Delete this phase**: the story goes from the one
+before straight to the one after) and a request (the Quests panel's **Delete this request**). The entry is taken out of
+its file's list in place (the later entries' offsets moved down a slot); the rest of the file is the game's as it was.
+CLI: `npcrm`, `questrm`, `events rmtrigger / rmzone / rmphase`. Checked in the game: Jubilife's gate guard, a request,
+a zone, its trigger and a story phase removed together - the guard gone, the game fine.
+
 **New events.** Everything is made from a copy, then changed:
 - **An NPC**: select one in the level and Duplicate (Ctrl+D). The copy gets a name of its own ("..._copy") and stands a
   metre over at each of its story stages; move it with the gizmo.

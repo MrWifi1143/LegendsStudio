@@ -688,6 +688,31 @@ int main(int argc, char **argv) {
             int k = ed.add_own_trigger(g, d, err);
             if (k < 0 || !ed.save(g, err) || !messages().save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s - saved\n", ed.describe(ed.triggers()[(size_t)k]).c_str());
+        } else if (cmd == "events" && argc - a > 3 && (std::string(argv[a + 2]) == "rmtrigger" || std::string(argv[a + 2]) == "rmzone" ||
+                                                       std::string(argv[a + 2]) == "rmphase")) {
+            // --mod <dir> events rmtrigger <where> [n]: the n-th (0) trigger starting at that zone / NPC out of its file;
+            // events rmzone <area> <zone>: the zone (its triggers stay); events rmphase <number>: that story phase
+            std::string what = argv[a + 2];
+            bool ok = false;
+            if (what == "rmtrigger") {
+                auto ts = ed.triggers_at(argv[a + 3]);
+                size_t n = argc - a > 4 ? (size_t)std::atoi(argv[a + 4]) : 0;
+                if (n >= ts.size()) { std::fprintf(stderr, "%zu triggers start at %s\n", ts.size(), argv[a + 3]); return 1; }
+                std::string d = ed.describe(*ts[n]);
+                ok = ed.remove_trigger(*ts[n], err);
+                if (ok) std::printf("removed: %s\n", d.c_str());
+            } else if (what == "rmzone" && argc - a > 4) {
+                ok = ed.remove_zone(g, argv[a + 3], argv[a + 4], err);
+                if (ok) std::printf("removed zone %s (%zu zones left in %s)\n", argv[a + 4], ed.zones(g, argv[a + 3]).size(), argv[a + 3]);
+            } else if (what == "rmphase") {
+                std::vector<EvPhase> &ps = ed.phases(g);
+                int k = -1;
+                for (size_t i = 0; i < ps.size(); i++) if (ps[i].phase == std::atoi(argv[a + 3])) k = (int)i;
+                ok = k >= 0 && ed.remove_phase(g, k, err);
+                if (ok) std::printf("removed phase %s (%zu left)\n", argv[a + 3], ed.phases(g).size());
+                else if (k < 0) err = "no phase " + std::string(argv[a + 3]);
+            }
+            if (!ok || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "addtalk") {
             // --mod <dir> events addtalk <area> <npc> <text>: talking to the NPC has them say text
             std::string label;
@@ -1124,7 +1149,7 @@ int main(int argc, char **argv) {
         if (k < 0 || !pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         const PokemonSpawn &s = pd.arceus_area(g, argv[a + 2])[(size_t)k];
         std::printf("spawner %s at %.1f %.1f %.1f: %s - saved\n", s.id.c_str(), s.pos[0], s.pos[1], s.pos[2], pd.name(g, s.encounters[0].species).c_str());
-    } else if (cmd == "quests" || cmd == "questadd" || cmd == "questwire") {
+    } else if (cmd == "quests" || cmd == "questadd" || cmd == "questwire" || cmd == "questrm") {
         // quests: the requests; --mod <dir> questadd <like> <name> <title>: a new one; --mod <dir> questwire <name> <npc>
         // <area> <line 1> <line 2>: talking to the NPC starts it (saying line 1), talking again completes it (line 2)
         g.names().load_list(names_default_pla());
@@ -1132,6 +1157,13 @@ int main(int argc, char **argv) {
         QuestData &qd = quest_data();
         if (!qd.load(g, err)) { std::fprintf(stderr, "no requests %s\n", err.c_str()); return 1; }
         auto find = [&](const std::string &n) { for (size_t i = 0; i < qd.quests().size(); i++) if (qd.quests()[i].name == n) return (int)i; return -1; };
+        if (cmd == "questrm" && argc - a > 2) {  // (--mod <dir> questrm <name>: out of the request list)
+            int k = find(argv[a + 2]);
+            size_t before = qd.quests().size();
+            if (k < 0 || !qd.remove(g, qd.quests()[(size_t)k], err) || !qd.save(g, err)) { std::fprintf(stderr, "not removed: %s\n", k < 0 ? "no such request" : err.c_str()); return 1; }
+            std::printf("%s removed (%zu -> %zu requests)\n", argv[a + 2], before, qd.quests().size());
+            return 0;
+        }
         if (cmd == "quests") {
             for (const Quest &q : qd.quests()) {
                 if (argc - a > 2 && q.name != argv[a + 2]) continue;
@@ -1176,6 +1208,20 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "npcrm" && argc - a > 3) {  // --mod <dir> npcrm <Arceus area> <npc>: the NPC out of its npc.bin
+        Level lv;
+        if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int k = -1;
+        size_t before = 0;
+        for (size_t i = 0; i < lv.objects.size(); i++) if (lv.objects[i].type == "npc") { before++; if (lv.objects[i].name == argv[a + 3] && k < 0) k = (int)i; }
+        if (k < 0 || !lv.remove(k, err)) { std::fprintf(stderr, "not removed: %s\n", k < 0 ? "no such NPC" : err.c_str()); return 1; }
+        LevelFile &f = lv.files[lv.objects[k].scene_file];
+        int fi = g.find(fnv1a64(f.path));
+        if (fi < 0 || !g.write_mod(g.files()[fi], f.data, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        Level again;
+        size_t after = 0;
+        if (again.load_area(g, argv[a + 2], err)) for (const LevelObject &o : again.objects) after += o.type == "npc";
+        std::printf("%s removed (NPC placements %zu -> %zu)\n", argv[a + 3], before, after);
     } else if (cmd == "npcname" && argc - a > 4) {  // --mod <dir> npcname <Arceus area> <npc> <namelist label>: its name (the name box)
         Level lv;
         if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

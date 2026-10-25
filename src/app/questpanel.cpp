@@ -129,6 +129,24 @@ void quests_window(Game &g, LevelView &lv) {
     }
     ImGui::SetItemTooltip("A copy of this request under a name and number of its own, every text its own line; it opens at once.\n"
                           "Then give it triggers: select an NPC in the level, and Start it / Next step / Complete it below.");
+    ImGui::SameLine();
+    if (delete_button("quest " + q.file + "#" + std::to_string(q.entry), q.main() ? "Delete this mission" : "Delete this request",
+                      "Out of the request list: the board doesn't offer it and no stage of it shows (the triggers naming it stay - delete them below)")) {
+        int fi = qd.file_index(q);
+        Bytes before = qd.bytes(fi);
+        std::string name = q.name;
+        if (!qd.remove(g, q, err)) g_q.status = err;
+        else {
+            Bytes after = qd.bytes(fi);
+            Game *gp = &g;
+            auto put = [gp, fi](const Bytes &b) { quest_data().restore(*gp, fi, b); };
+            undo_stack().push({"delete request " + name, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+            g_q.sel = -1, g_q.status = "Request " + name + " deleted";
+        }
+        ImGui::EndChild();
+        ImGui::End();
+        return;
+    }
     if (ImGui::BeginPopup("##newq")) {
         ImGui::InputText("name", nn, sizeof nn);
         ImGui::InputText("title", nt, sizeof nt);
