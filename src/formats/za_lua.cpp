@@ -1,10 +1,12 @@
 #include "za_lua.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <set>
+#include <thread>
 #include <unordered_map>
 
 namespace ls {
@@ -58,7 +60,12 @@ const char *const kParts =
     "HUD Log Debug Print Call Run Exec Jump Goto Spawn Despawn Appear Disappear Pause Resume Cancel Skip Next Prev Begin "
     "Mode State Status Target Dir Direction Path Point Route Navi To From With Without All Each Off On Front Back Left "
     "Right Up Down Head Body Eye Mouth Expression Lip Bone Attach Detach Parent Child Root World Offset Distance Range "
-    "Radius Angle Degree Radian Vec Vector Color Alpha Black White Interval Delay Timer Clock Day Night Hour Minute";
+    "Radius Angle Degree Radian Vec Vector Color Alpha Black White Interval Delay Timer Clock Day Night Hour Minute "
+    "Change Facial Ex Once Loop Fix Free Release Hold Keep Clear Save Restore Push Pop Enter Leave Exit Speak Ask Confirm "
+    "Decide Display Draw Refresh Apply Mark Marker Pin Guide Arrow Nav Quest Mission Sub Main Story Phase Step Progress "
+    "Reward Give Take Receive Send Gift Trade Shop Buy Sell Bag Ball Catch Capture Heal Recover Sleep Wake Sit Stand Walk "
+    "Dash Ride Fly Swim Fall Mega Evolve Rotom Phone Partner Rival Member Team Group Fixed Free Rand Random Rate Ratio "
+    "Info Data List Table Array Tag Tags Type Kind Category Level Lv Exp Hp HP Stat Status Skill Waza Tokusei Ability";
 
 bool hex_upper(const std::string &s, size_t from) {
     for (size_t k = from; k < s.size(); k++)
@@ -247,7 +254,7 @@ void ZaLua::combine_names(const std::set<std::string> &ids) {
     std::unordered_map<uint64_t, std::vector<std::string>> want;  // (hash -> the S / F ids still unnamed)
     for (const std::string &id : ids)
         if ((id[0] == 'S' || id[0] == 'F') && !names_.count(id)) want[std::stoull(id.substr(1), nullptr, 16)].push_back(id);
-    for (int round = 0; round < 2 && !want.empty(); round++) {
+    for (int round = 0; round < 3 && !want.empty(); round++) {
         std::set<std::string> ps;
         for (size_t i = 0, j; i < std::strlen(kParts); i = j + 1) {
             j = std::strcspn(kParts + i, " ") + i;
@@ -270,37 +277,55 @@ void ZaLua::combine_names(const std::set<std::string> &ids) {
         std::vector<std::string> parts(ps.begin(), ps.end());
         std::vector<uint64_t> bloom(1 << 14, 0);  // (2^20 bits on the hashes' low bits: most candidates out at once)
         for (auto &[h, v] : want) bloom[(h >> 6) & 0x3FFF] |= 1ull << (h & 63);
-        size_t found = 0;
-        auto test = [&](uint64_t h, const std::string &a, size_t b, size_t c, int sep) {  // (sep: joined with '_'; b / c: npos none)
-            if (!(bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1)) return;
-            auto it = want.find(h);
-            if (it == want.end()) return;
-            std::string t = a;
-            if (b != std::string::npos) t += (sep ? "_" : "") + parts[b];
-            if (c != std::string::npos) t += (sep ? "_" : "") + parts[c];
-            for (const std::string &id : it->second) names_[id] = t;
-            want.erase(it), found++;
-        };
-        const size_t none = std::string::npos;
-        auto grow = [&](const std::string &a, bool alone) {  // (a, then a + b, a + b + c)
-            uint64_t ha = fnv(kBasis, a), ha_ = fnv(ha, "_");
-            if (alone) test(ha, a, none, none, 0);
-            for (size_t b = 0; b < parts.size(); b++) {
-                uint64_t hab = fnv(ha, parts[b]), hab_ = fnv(ha_, parts[b]), hab__ = fnv(hab_, "_");
-                test(hab, a, b, none, 0), test(hab_, a, b, none, 1);
-                for (size_t c = 0; c < parts.size(); c++) test(fnv(hab, parts[c]), a, b, c, 0), test(fnv(hab__, parts[c]), a, b, c, 1);
+        // the seeds: every part alone, then the names found cut after their second part or later
+        // (FObj_Set, ShowMessage); each grown by one and two parts, on every core
+        std::vector<std::pair<std::string, bool>> seeds;
+        for (const std::string &a : parts) seeds.push_back({a, true});
+        {
+            std::set<std::string> heads;
+            for (auto &[id, nm] : names_) {
+                if (id[0] != 'S' && id[0] != 'F') continue;
+                int n = 0;
+                for (size_t k = 1; k <= nm.size(); k++)
+                    if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
+                        if (++n >= 2) heads.insert(nm.substr(0, k));
+            }
+            for (const std::string &h : heads) seeds.push_back({h, false});
+        }
+        std::vector<std::vector<std::pair<uint64_t, std::string>>> hits(seeds.size());  // (per seed: deterministic order)
+        std::atomic<size_t> next{0};
+        auto work = [&]() {
+            const size_t none = std::string::npos;
+            for (size_t s; (s = next++) < seeds.size();) {
+                const std::string &a = seeds[s].first;
+                auto test = [&](uint64_t h, size_t b, size_t c, int sep) {  // (sep: joined with '_'; b / c: npos none)
+                    if (!(bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1) || !want.count(h)) return;
+                    std::string t = a;
+                    if (b != none) t += (sep ? "_" : "") + parts[b];
+                    if (c != none) t += (sep ? "_" : "") + parts[c];
+                    hits[s].push_back({h, t});
+                };
+                uint64_t ha = fnv(kBasis, a), ha_ = fnv(ha, "_");
+                if (seeds[s].second) test(ha, none, none, 0);
+                for (size_t b = 0; b < parts.size(); b++) {
+                    uint64_t hab = fnv(ha, parts[b]), hab_ = fnv(ha_, parts[b]), hab__ = fnv(hab_, "_");
+                    test(hab, b, none, 0), test(hab_, b, none, 1);
+                    for (size_t c = 0; c < parts.size(); c++) test(fnv(hab, parts[c]), b, c, 0), test(fnv(hab__, parts[c]), b, c, 1);
+                }
             }
         };
-        for (const std::string &a : parts) grow(a, true);
-        std::set<std::string> heads;  // (the names found cut after their second part or later: FObj_Set, ShowMessage)
-        for (auto &[id, nm] : names_) {
-            if (id[0] != 'S' && id[0] != 'F') continue;
-            int n = 0;
-            for (size_t k = 1; k <= nm.size(); k++)
-                if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
-                    if (++n >= 2) heads.insert(nm.substr(0, k));
-        }
-        if (round == 0) for (const std::string &h : heads) grow(h, false);
+        std::vector<std::thread> pool;
+        for (unsigned k = 1; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+        work();
+        for (std::thread &t : pool) t.join();
+        size_t found = 0;
+        for (auto &v : hits)
+            for (auto &[h, t] : v) {
+                auto it = want.find(h);
+                if (it == want.end()) continue;
+                for (const std::string &id : it->second) names_[id] = t;
+                want.erase(it), found++;
+            }
         if (!found) break;
     }
 }
