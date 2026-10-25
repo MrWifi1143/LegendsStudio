@@ -1,11 +1,14 @@
 #include "za_events.h"
 
 #include <algorithm>
+#include <cmath>
+#include <functional>
 #include <cstring>
 #include <set>
 
 #include "../fb/flatbuf.h"
 #include "../fb/grow.h"
+#include "scene.h"
 
 namespace ls {
 
@@ -260,6 +263,74 @@ void ZaEvents::index_runs() {
         for (const ZaCmd &c : ph.cmds) if (c.id == 22 && !c.params.empty()) runs_[c.params[0]];
 }
 
+const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
+    if (zones_read_) return zones_;
+    zones_read_ = true;
+    Bytes b;
+    Scene sc;
+    std::string err;
+    if (!read_path(g, "world/ik_scene/system/field_system/placement_data_/placement_data_0.trscn", b) || !sc.parse(b, err)) return zones_;
+    // (the registries: told apart by what their rows hold - a template's name, variants, or a place)
+    std::map<std::string, size_t> at;
+    std::map<std::string, std::string> shape;
+    struct Place { float pos[3], rot[3]; float size; };
+    std::map<std::string, Place> places;
+    std::function<void(const SceneEntry &)> walk = [&](const SceneEntry &e) {
+        for (const SceneEntry &k : e.kids) walk(k);
+        if (e.type != "trinity_PlacementRegistry" || e.data + e.size > b.size()) return;
+        fb::Table r = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+        fb::Vec v = r.table(1).vec(0);
+        for (uint32_t i = 0; v && v.fits(4) && i < v.count; i++) {
+            fb::Table t = v.table(i);
+            if (!t.ok) continue;
+            std::string name = sv(t.string(0));
+            if (name.empty()) continue;
+            if (t.field_off(1) && t.field_off(2) && t.field_off(3) && name.size() > 4 && name.compare(name.size() - 4, 4, "_pos") == 0) {
+                Place p;  // ({0 name, 1 position, 2 rotation - structs of 3 floats - 3 [params]})
+                std::memcpy(p.pos, b.data() + e.data + t.pos + t.field_off(1), 12);
+                std::memcpy(p.rot, b.data() + e.data + t.pos + t.field_off(2), 12);
+                p.size = 2.5f;
+                fb::Vec ps = t.vec(3);
+                for (uint32_t k = 0; ps && ps.fits(4) && k < ps.count; k++) {  // (a parameter that reads as a size: the last)
+                    fb::Table pt = ps.table(k);
+                    std::string s1 = pt.ok ? sv(pt.string(0)) : "";
+                    if (!s1.empty() && std::isdigit((unsigned char)s1[0])) p.size = std::max(0.5f, (float)std::atof(s1.c_str()));
+                }
+                places[name] = p;
+            } else if (t.field_off(2) && t.vec(2) && t.vec(2).count && t.vec(2).table(0).ok && t.vec(2).table(0).field_off(1) && !t.string(1).empty() &&
+                t.vec(2).table(0).table(1).ok) {  // (variants: {0 name, 1 map, 2 [{0 place, 1 {0 u8, 1 condition}}]})
+                ZaZone z;
+                z.name = name, z.map = sv(t.string(1));
+                fb::Vec vs = t.vec(2);
+                for (uint32_t k = 0; vs.fits(4) && k < vs.count; k++) {
+                    fb::Table vt = vs.table(k), c = vt.table(1).table(1);
+                    z.when.push_back(ZaCond{sv(c.string(0)), c.scalar<uint32_t>(1), strs(c, 2)});
+                    z.rot.push_back({0, 0, 0}), z.pos.push_back({NAN, NAN, NAN});
+                    at[sv(vt.string(0)) + "#" + std::to_string(zones_.size())] = k;
+                }
+                zones_.push_back(std::move(z));
+            } else if (t.field_off(1) && t.field_off(2) && !t.field_off(3) && !t.string(2).empty() && t.string(2).rfind("objtmp_", 0) == 0) {
+                shape[name] = sv(t.string(2));  // ({0 name, 1 ?, 2 template})
+            }
+        }
+    };
+    for (const SceneEntry &e : sc.entries) walk(e);
+    for (size_t zi = 0; zi < zones_.size(); zi++) {
+        ZaZone &z = zones_[zi];
+        auto s = shape.find(z.name);
+        if (s != shape.end()) z.shape = s->second;
+        for (auto &[key, k] : at) {
+            size_t hash = key.rfind('#');
+            if ((size_t)std::atol(key.c_str() + hash + 1) != zi) continue;
+            auto p = places.find(key.substr(0, hash));
+            if (p == places.end() || k >= z.pos.size()) continue;
+            for (int c = 0; c < 3; c++) z.pos[k][c] = p->second.pos[c], z.rot[k][c] = p->second.rot[c];
+            z.size = p->second.size;
+        }
+    }
+    return zones_;
+}
+
 bool ZaEvents::set_string(const std::string &path, size_t at, std::string &field, const std::string &v) {
     auto it = bytes_.find(path);
     if (it == bytes_.end() || !fb::set_string(it->second, at, v)) return false;
@@ -397,8 +468,8 @@ std::string ZaEvents::describe(const std::vector<ZaGroup> &gs) const {
             if (c.name == "force_condition" || c.op == 0) continue;  // (always)
             std::string n = c.name;
             if (n.size() > 10 && n.compare(n.size() - 10, 10, "_condition") == 0) n.resize(n.size() - 10);
-            std::string ps, op = c.op < 9 ? ops[c.op] : " ? ", one;
-            for (const std::string &p : c.params) ps += (ps.empty() ? "" : ", ") + p;
+            std::string ps, op = c.op < 9 ? ops[c.op] : c.op == 100 ? " in " : " ? ", one;
+            for (const std::string &p : c.params) if (!p.empty()) ps += (ps.empty() ? "" : ", ") + p;
             if ((n == "work" || n == "flag") && c.params.size() >= 2 && c.op >= 1 && c.op <= 6)
                 one = c.params[0] + op + c.params[1];  // ("SYS_WORK_QUEST_1 == 10")
             else if (n == "flag" && c.params.size() == 1 && (c.op == 1 || c.op == 2))

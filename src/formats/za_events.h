@@ -11,6 +11,7 @@
 // The kinds and commands have no names in the game: the ones here are worked out from what they're used with.
 #pragma once
 #include <cstdint>
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -55,6 +56,16 @@ struct ZaQuest {
     std::vector<ZaQuestStage> stages;
 };
 
+// a trigger zone (pos_* / mj_*): world/ik_scene/system/field_system/placement_data_/placement_data_0.trscn's
+// placement registries - its shape template, the map it's in and when it's there (each variant a condition and a place
+// "<name>_pos"), and the places {0 name, 1 position, 2 rotation, 3 [params]}
+struct ZaZone {
+    std::string name, map, shape;  // ("t1" / "t1_i001_2"; "objtmp_pos_box", "_shpere"...)
+    std::vector<ZaCond> when;      // (each variant's condition)
+    std::vector<std::array<float, 3>> pos, rot;  // (each variant's place, when found)
+    float size = 2.5f;             // (its half size, from the place's parameters when one reads as a number)
+};
+
 class ZaEvents {
 public:
     bool load(Game &g, std::string &err);  // (once per game)
@@ -62,6 +73,7 @@ public:
     const std::vector<ZaTrigger> &triggers() const { return triggers_; }
     const std::vector<ZaPhase> &phases() const { return phases_; }  // (story then DLC, each in number order)
     const std::vector<ZaQuest> &quests() const { return quests_; }
+    const std::vector<ZaZone> &zones(Game &g);  // (read on first use)
     std::vector<std::string> events() const;  // the event scripts the triggers and phases run (command 22), sorted
     std::vector<const ZaTrigger *> triggers_running(const std::string &event) const;
     std::vector<const ZaTrigger *> triggers_at(const std::string &target) const;  // (an NPC's, a zone's)
@@ -95,6 +107,8 @@ private:
     std::vector<ZaPhase> phases_;
     std::vector<ZaQuest> quests_;
     std::map<std::string, std::vector<uint32_t>> runs_;  // (event -> triggers running it)
+    std::vector<ZaZone> zones_;
+    bool zones_read_ = false;
 };
 
 ZaEvents &za_events();  // (the open game's)

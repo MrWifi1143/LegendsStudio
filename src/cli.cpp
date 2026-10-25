@@ -1552,6 +1552,16 @@ int main(int argc, char **argv) {
                 if (n++ < 200) std::printf("[%s #%u] %s\n", t.file.c_str(), t.entry, d.c_str());
             }
             std::printf("%zu of %zu triggers, %zu events run, %zu phases, %zu quests\n", n, ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
+        } else if (what == "zones") {
+            size_t n = 0, placed = 0;
+            for (const ZaZone &z : ze.zones(g)) {
+                bool at = !z.pos.empty() && !std::isnan(z.pos[0][0]);
+                placed += at;
+                if ((!f.empty() && z.name.find(f) == std::string::npos) || n++ >= 40) continue;
+                std::printf("%-40s %-12s %-24s %zu variant(s)%s", z.name.c_str(), z.map.c_str(), z.shape.c_str(), z.when.size(), at ? "" : "  (no place)\n");
+                if (at) std::printf("  at %.1f %.1f %.1f  size %.1f  when %s\n", z.pos[0][0], z.pos[0][1], z.pos[0][2], z.size, ze.describe(std::vector<ZaGroup>{{z.when[0]}}).c_str());
+            }
+            std::printf("%zu zones, %zu placed\n", ze.zones(g).size(), placed);
         } else if (what == "phases") {
             for (const ZaPhase &p : ze.phases()) {
                 std::string cs;

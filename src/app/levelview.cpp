@@ -3,6 +3,7 @@
 #include "../formats/events.h"
 #include "../formats/message.h"
 #include "../formats/npc.h"
+#include "../formats/za_events.h"
 
 #include "evplay.h"
 
@@ -860,10 +861,48 @@ void LevelView::build_events(Game &g) {
     ev_built_ = true;
     ev_boxes_.clear(), ev_labels_.clear();
     std::vector<float> tv, lv;
-    EventData &ed = event_data();
     std::string err;
-    ed.load(g, err);
     auto put = [](std::vector<float> &v, const float p[3], const float c[3]) { v.insert(v.end(), {p[0], p[1], p[2], 0, 1, 0, c[0], c[1], c[2]}); };
+    auto box = [&](const EvBox &b, const float col[3]) {
+        float cs = std::cos(b.yaw), sn = std::sin(b.yaw), corner[8][3];
+        for (int k = 0; k < 8; k++) {
+            float x = (k & 1 ? 1 : -1) * b.half[0], y = (k & 2 ? 1 : -1) * b.half[1], zz = (k & 4 ? 1 : -1) * b.half[2];
+            corner[k][0] = b.c[0] + x * cs + zz * sn, corner[k][1] = b.c[1] + y, corner[k][2] = b.c[2] - x * sn + zz * cs;
+        }
+        static const int faces[6][4] = {{0, 1, 3, 2}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 3, 7, 6}, {0, 2, 6, 4}, {1, 3, 7, 5}};
+        for (const auto &f : faces) {
+            put(tv, corner[f[0]], col), put(tv, corner[f[1]], col), put(tv, corner[f[2]], col);
+            put(tv, corner[f[0]], col), put(tv, corner[f[2]], col), put(tv, corner[f[3]], col);
+            for (int e = 0; e < 4; e++) put(lv, corner[f[e]], col), put(lv, corner[f[(e + 1) % 4]], col);
+        }
+    };
+    if (g.kind() == GameKind::ZA) {  // (Z-A: its trigger zones - za_events - the ones of this map: Lumiose's field is "t1")
+        ZaEvents &ze = za_events();
+        ze.load(g, err);
+        const std::string &sp = level_->scene_path;
+        size_t a0 = sp.find("/area/"), e0 = a0 == std::string::npos ? a0 : sp.find('/', a0 + 6);
+        std::string map = e0 == std::string::npos ? "" : sp.substr(a0 + 6, e0 - a0 - 6);
+        for (const ZaZone &z : ze.zones(g)) {
+            if (z.map != map) continue;
+            bool story = false;
+            std::string runs;
+            for (const ZaTrigger *t : ze.triggers_at(z.name))
+                for (const ZaRule &r : t->rules)
+                    for (const ZaCmd &c : r.cmds)
+                        if (c.id == 22 && !c.params.empty()) { story |= c.params[0].rfind("Ev_m", 0) == 0; if (runs.empty()) runs = c.params[0]; }
+            for (size_t k = 0; k < z.pos.size(); k++) {
+                if (std::isnan(z.pos[k][0])) continue;
+                EvBox b{z.name, {z.pos[k][0], z.pos[k][1] + z.size / 2, z.pos[k][2]}, {z.size, z.size / 2, z.size}, z.rot[k][1], story};
+                ev_boxes_.push_back(b);
+                bool sel = z.name == ev_sel_;
+                const float col[3] = {sel ? 1.0f : story ? 0.95f : 0.25f, sel ? 0.95f : story ? 0.55f : 0.55f, sel ? 0.3f : story ? 0.15f : 0.95f};
+                box(b, col);
+                ev_labels_.push_back(EvLabel{{b.c[0], b.c[1] + b.half[1] + 0.3f, b.c[2]}, z.name + (runs.empty() ? "" : "  -> " + runs)});
+            }
+        }
+    } else {
+    EventData &ed = event_data();
+    ed.load(g, err);
     for (const EvZone &z : ed.zones(g, level_->scene_path)) {
         bool story = false;
         for (const EvTrigger *t : ed.triggers_at(z.name))
@@ -903,6 +942,7 @@ void LevelView::build_events(Game &g) {
             put(lv, a, pc), put(lv, u, pc);
         }
         if (!p.points.empty()) ev_labels_.push_back(EvLabel{{p.points[0][0], p.points[0][1] + 1.3f, p.points[0][2]}, p.name});
+    }
     }
     auto upload = [](unsigned &vao, unsigned &vbo, const std::vector<float> &v) {
         if (!vao) ls_glGenVertexArrays(1, &vao), ls_glGenBuffers(1, &vbo);
@@ -1479,7 +1519,7 @@ bool LevelView::window(Game &g) {
     ImGui::Checkbox("Haze", &fog_);
     ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");
     flow(tick_w("Events"));
-    if (g.kind() == GameKind::Arceus) {
+    {   // (both games: Arceus's pos.bin zones, Z-A's placement_data zones)
         if (ImGui::Checkbox("Events", &ev_on_)) ev_built_ = false;
         ImGui::SetItemTooltip("Where events start (trigger zones: orange for the story's) and the paths characters walk.\n"
                               "Click a zone for its events (the Events panel).");

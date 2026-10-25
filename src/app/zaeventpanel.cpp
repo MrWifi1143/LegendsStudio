@@ -312,10 +312,18 @@ void quest_details(ZaEvents &ze, const ZaQuest &q, size_t qi) {
 }  // namespace
 
 void za_events_window(Game &g, LevelView &lv) {
-    (void)lv;
     ZaEvents &ze = za_events();
     std::string err;
     if (!ze.load(g, err)) { ImGui::TextDisabled("%s", err.c_str()); return; }
+    if (!lv.selected_zone().empty()) {  // (a zone clicked in the level: what starts there)
+        std::string z = lv.selected_zone();
+        ImGui::SeparatorText(("Zone " + z).c_str());
+        for (const ZaZone &zz : ze.zones(g))
+            if (zz.name == z && !zz.when.empty()) ImGui::TextDisabled("%s, there when %s", zz.shape.c_str(), ze.describe(std::vector<ZaGroup>{{zz.when[0]}}).c_str());
+        trigger_rows(ze, ze.triggers_at(z));
+        if (ImGui::SmallButton("Clear the zone")) lv.select_zone("");
+        ImGui::Separator();
+    }
     static const char *groups[] = {"Story phases", "Main story", "Requests", "DLC", "Other events", "Quests", "Triggers at..."};
     ImGui::SetNextItemWidth(160);
     ImGui::Combo("##zag", &g_za.group, groups, 7);
