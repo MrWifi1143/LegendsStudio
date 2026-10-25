@@ -504,16 +504,26 @@ int upvalue_reading(const LuaProto &f, const std::string &key) {
 }  // namespace
 
 bool EventData::new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
-                               bool run, std::string &err) {
+                               bool run, std::string &err, bool realtime) {
     if (pts.empty()) { err = "no points to walk"; return false; }
     // the template: a story event's script (an event proper: the player held, the characters ready) whose code has
     // FObjMove and FObjMoveWait - Haxe leaves out what a script doesn't use, so EmptyEvent's has neither
-    const char *const like[] = {"ev_main_012610", "ev_main_012800"};
+    // (real-time: the intro's walk to Jubilife, whose code has the RealTimeEventCommand ones and FObjMove)
+    std::vector<const char *> like = realtime ? std::vector<const char *>{"ev_main_001225"} : std::vector<const char *>{"ev_main_012610", "ev_main_012800"};
     std::string from;
     for (const char *l : like) for (const EvScript &sc : scripts_) if (sc.name == l && from.empty()) from = l;
     if (from.empty()) { err = "no event script to make it from"; return false; }
     if (!new_script(g, from, name, err)) return false;
     EvScriptEdit &e = edits_[lower(name)];
+    if (realtime) {  // (its PreBody names the NPC leading: the template's, Laventon, made this one)
+        std::vector<LuaProto *> st{&e.code};
+        while (!st.empty()) {
+            LuaProto *q = st.back();
+            st.pop_back();
+            for (LuaConst &k : q->k) if (k.kind == LuaConst::Str && k.s == "area00_npc_doctor") k.s = npc;
+            for (LuaProto &c : q->protos) st.push_back(&c);
+        }
+    }
     LuaProto *body = nullptr;
     for (const LuaMethod &m : e.methods) if (m.name == "Body") body = proto_at(e.code, m.path);
     if (!body) { err = from + " has no Body"; return false; }
@@ -525,9 +535,9 @@ bool EventData::new_walk_event(Game &g, const std::string &name, const std::stri
     char line[256];
     std::snprintf(line, sizeof line, "  local o = r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(\"%s\"))\n", npc.c_str());
     src += line;
-    for (const auto &p : pts) {
-        std::snprintf(line, sizeof line, "  r20.FieldObjectCommand.FObjMove(o, %.3f, %.3f, %.3f, %s)\n  r20.FieldObjectCommand.FObjMoveWait(o)\n",
-                      p[0], p[2], p[1], run ? "true" : "false");  // (FObjMove's order: x, z, y)
+    for (const auto &p : pts) {  // (FObjMove's order: x, z, y; real-time: waiting for the player to catch up too)
+        std::snprintf(line, sizeof line, "  r20.FieldObjectCommand.FObjMove(o, %.3f, %.3f, %.3f, %s)\n  %s\n", p[0], p[2], p[1], run ? "true" : "false",
+                      realtime ? "r20.RealTimeEventCommand.RTEvMovePointWait(o, true)" : "r20.FieldObjectCommand.FObjMoveWait(o)");
         src += line;
     }
     src += "  return 0\nend\n";

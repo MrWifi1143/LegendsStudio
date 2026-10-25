@@ -168,7 +168,7 @@ private:
     bool snap_to_nav(float p[3]) const;
     int route_npc_ = -1;
     std::vector<std::array<float, 3>> route_pts_;
-    bool route_run_ = false;
+    bool route_run_ = false, route_follow_ = true;  // (follow: a real-time event, the player keeping control)
     void route_ui(Game &g, float at_x, float at_y, int w, int h);
     void finish_route(Game &g);
     std::vector<std::string> nav_files_;  // (this level's first)

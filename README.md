@@ -144,7 +144,10 @@ trigger_global.bin, grown. Requests open only once the story allows them: before
 walks the NPC through them - written as Lua and compiled by the editor's own Lua 5.3 into the game's bytecode (a copy of
 a story event, its Body replaced: FObjMove + FObjMoveWait per point) - and a trigger: talking to the NPC runs it. The
 game's navigator finds the way between the points over the navmesh. Checked in the game: a new villager walked to the
-gate, across, and back. (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
+gate, across, and back. **You follow** (on by default): a real-time event, as the intro's walk to Jubilife with Laventon
+(Ev_main_001225) - started by call_real_time_event, you keep control and follow; the NPC waits for you to catch up
+(RTEvMovePointWait) and calls you back if you stray (Laventon's lines, for now). Checked in the game: the player walked
+behind the new villager the whole way. Off: a cutscene. (In Arceus, bin/field/param/placement/<area>/path/path.bin's paths are only Pokemon spawners'
 routes - no NPC uses one - so NPCs walk in events, as the game's own do.)
 
 **New events.** Everything is made from a copy, then changed:

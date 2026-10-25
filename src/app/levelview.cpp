@@ -615,6 +615,10 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
     ImGui::TextDisabled(nav_on_ && !nav_cpu_.empty() ? "Click the ground: points snap onto the navmesh." : "Click the ground (turn on Navmesh to snap onto it).");
     ImGui::Checkbox("Run", &route_run_);
     ImGui::SameLine();
+    ImGui::Checkbox("You follow", &route_follow_);
+    ImGui::SetItemTooltip("On: a real-time event, as in the intro's walk to Jubilife - you keep control and follow, the NPC waits\n"
+                          "for you and calls you back if you stray. Off: a cutscene (you wait while it walks)");
+    ImGui::SameLine();
     ImGui::BeginDisabled(route_pts_.empty());
     if (ImGui::Button("Done")) finish_route(g);
     ImGui::SetItemTooltip("A new event walking it through the points (the game finds the way between them over the navmesh),\nrun when you talk to it");
@@ -639,13 +643,16 @@ void LevelView::finish_route(Game &g) {
     const std::string file = EventData::own_trigger_path();
     std::vector<std::pair<std::string, Bytes>> before;
     if (const Bytes *b = ed.file_bytes(file)) before.push_back({file, *b});
-    if (!ed.new_walk_event(g, name, npc, route_pts_, route_run_, err)) { status = add_status = "Not made: " + err; return; }
+    if (!ed.new_walk_event(g, name, npc, route_pts_, route_run_, err, route_follow_)) { status = add_status = "Not made: " + err; return; }
     EvTriggerDef d;
-    d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;                    // (npc_talk)
-    d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});      // (call_event)
+    d.where_kind = 0xab00e1a6f5d27687ull, d.where = npc;  // (npc_talk)
+    if (route_follow_)  // (call_real_time_event, then finish_real_time_event: as the intro's trigger does)
+        d.actions.push_back({0x1608695374913ba9ull, {script_class(name), "TRUE"}}), d.actions.push_back({0x6c0a8d2940d8f34aull, {}});
+    else d.actions.push_back({0x466c5dfffa6047deull, {script_class(name)}});  // (call_event)
     if (ed.add_own_trigger(g, d, err) < 0) { status = add_status = "Not made: " + err; return; }
     event_files_step("walk route for " + npc, before);
-    status = add_status = "Talking to " + npc + " has them walk the route (" + name + ": its points in the Events panel's Edit values)";
+    status = add_status = "Talking to " + npc + (route_follow_ ? " has them lead you along the route (" : " has them walk the route (") + name +
+                          ": its points in the Events panel's Edit values)";
     route_npc_ = -1, route_pts_.clear();
 }
 
