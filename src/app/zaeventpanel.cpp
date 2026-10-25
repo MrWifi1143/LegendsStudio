@@ -4,9 +4,11 @@
 #include "zaeventpanel.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "../formats/za_events.h"
+#include "../formats/za_lua.h"
 #include "eventpanel.h"
 #include "imgui.h"
 #include "undo.h"
@@ -14,6 +16,8 @@
 namespace ls {
 
 namespace {
+
+Game *g_game = nullptr;  // (the open game: the script view reads with it)
 
 struct {
     int group = 0;            // 0 phases, 1 main story, 2 requests, 3 DLC, 4 other events, 5 quests, 6 triggers at a target
@@ -207,7 +211,15 @@ void event_details(ZaEvents &ze, const std::string &ev) {
             ImGui::TextDisabled("its step %u is done once it's over", s.progress);
         }
     ImGui::Spacing();
-    ImGui::TextDisabled("Its script is in script/lua/bin/release/event_ik/event_ik.blua (Lua 5.4, names hashed): not readable here yet.");
+    static std::string shown_of, text;
+    if (std::getenv("LS_TEST_ZASCRIPT")) ImGui::SetNextItemOpen(true, ImGuiCond_Once);  // (tests: shown open)
+    if (ImGui::CollapsingHeader("Its script (decompiled)")) {  // (event_ik.blua, Lua 5.4: read once - the first takes a moment)
+        if (shown_of != ev) text = za_event_script(*g_game, ev), shown_of = ev;
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+        ImGui::TextWrapped("Lua 5.4 from the game's bytecode; names recovered from their hashes where possible (C... / S... / F...: not yet).");
+        ImGui::PopStyleColor();
+        ImGui::InputTextMultiline("##zascript", text.data(), text.size() + 1, ImVec2(-1, std::max(300.0f, ImGui::GetContentRegionAvail().y)), ImGuiInputTextFlags_ReadOnly);
+    }
 }
 
 void phase_details(ZaEvents &ze, size_t i) {
@@ -312,6 +324,7 @@ void quest_details(ZaEvents &ze, const ZaQuest &q, size_t qi) {
 }  // namespace
 
 void za_events_window(Game &g, LevelView &lv) {
+    g_game = &g;
     ZaEvents &ze = za_events();
     std::string err;
     if (!ze.load(g, err)) { ImGui::TextDisabled("%s", err.c_str()); return; }

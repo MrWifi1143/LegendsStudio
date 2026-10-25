@@ -463,7 +463,15 @@ ZaLua &za_lua() {
 std::string za_event_script(Game &g, const std::string &event) {
     std::string err;
     if (!za_lua().load(g, err)) return "-- " + err + "\n";
-    return za_lua().script(event);
+    std::string s = za_lua().script(event);
+    // (the framework classes every event calls whose real names aren't known: names of the editor's, from what they do)
+    static const std::pair<const char *, const char *> alias[] = {
+        {"C0C062DE5AED06885", "Commands"}, {"C8B9E8071BDDC08BB", "Sound"}, {"CF74EC46ADA8DC783", "Message"}};
+    bool used = false;
+    for (auto &[h, n] : alias)
+        for (size_t p = s.find(h); p != std::string::npos; p = s.find(h, p + std::strlen(n))) s.replace(p, std::strlen(h), n), used = true;
+    if (used) s = "-- (Commands, Sound, Message: the editor's names for framework classes whose real names aren't known)\n" + s;
+    return s;
 }
 
 }  // namespace ls
