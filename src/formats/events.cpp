@@ -700,6 +700,7 @@ bool EventData::load(Game &g, std::string &err) {
 }
 
 void EventData::parse_triggers(const std::string &p) {
+    by_arg_ok_ = false;
     const std::string tp = "bin/event/event_progress/trigger/";
     {
         {
@@ -778,17 +779,24 @@ void EventData::after_load(Game &g, std::string &err) {
 }
 
 std::vector<const EvTrigger *> EventData::triggers_of(const std::string &script) const {
+    if (!by_arg_ok_) {  // (an argument naming it, or starting with it and a '_': ev_main_014800_talk_result)
+        by_arg_.clear();
+        for (size_t i = 0; i < triggers_.size(); i++)
+            for (const EvAction &a : triggers_[i].actions)
+                for (const std::string &x : a.args) {
+                    std::string l = lower(x);
+                    auto put = [&](const std::string &k) {
+                        std::vector<uint32_t> &v = by_arg_[k];
+                        if (v.empty() || v.back() != (uint32_t)i) v.push_back((uint32_t)i);
+                    };
+                    put(l);
+                    for (size_t k = 1; k < l.size(); k++) if (l[k] == '_') put(l.substr(0, k));
+                }
+        by_arg_ok_ = true;
+    }
     std::vector<const EvTrigger *> out;
-    std::string want = lower(script);
-    for (const EvTrigger &t : triggers_)
-        for (const EvAction &a : t.actions) {
-            bool hit = false;
-            for (const std::string &x : a.args) {
-                std::string l = lower(x);
-                hit |= l == want || (l.rfind(want, 0) == 0 && l.size() > want.size() && l[want.size()] == '_');  // (ev_main_014800_talk_result)
-            }
-            if (hit) { out.push_back(&t); break; }
-        }
+    auto it = by_arg_.find(lower(script));
+    if (it != by_arg_.end()) for (uint32_t i : it->second) out.push_back(&triggers_[i]);
     return out;
 }
 
@@ -828,6 +836,7 @@ bool EventData::set_string(const std::string &file, size_t slot, std::string &s,
     auto it = trig_bytes_.find(file);
     if (it == trig_bytes_.end() || !fb::set_string(it->second, slot, v)) return false;
     s = v;
+    by_arg_ok_ = false;
     dirty_.insert(file);
     names_.emplace(fnv1a64(v), v);
     return true;

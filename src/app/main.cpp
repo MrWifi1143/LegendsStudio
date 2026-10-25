@@ -149,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.18.0-alpha";
+static const char *kVersion = "0.18.1-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1119,15 +1119,24 @@ std::string mod_name() {
 // under the menu: the game, the mod, saving, the editors
 void toolbar() {
     ImGuiViewport *vp = ImGui::GetMainViewport();
-    float h = ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.y * 1.2f;
+    static int rows = 1;  // (last frame's: the bar grows when a narrow window wraps it)
+    float h = rows * ImGui::GetFrameHeight() + (rows - 1) * ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y * 1.2f;
+    int wraps = 0;
+    // (an item goes on the line before it only when it fits, else it starts the next line)
+    auto flow = [&wraps](float w, float gap = -1) {
+        float sp = gap >= 0 ? gap : ImGui::GetStyle().ItemSpacing.x;
+        if (ImGui::GetItemRectMax().x + sp + w <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine(0, sp);
+        else wraps++;
+    };
+    auto bw = [](const char *l) { return ImGui::CalcTextSize(l, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2; };
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 4));
     if (ImGui::BeginViewportSideBar("##toolbar", vp, ImGuiDir_Up, h, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar * 0)) {
         bool za = g.game && g.game->kind() == GameKind::ZA, pla = g.game && g.game->kind() == GameKind::Arceus;
         ImGui::BeginDisabled(g.busy);
         if (ui_toggle("Legends: Z-A", za, "Open Pokemon Legends: Z-A (its romfs folder is set in Settings)") && !za) open_game(GameKind::ZA);
-        ImGui::SameLine(0, 2);
+        flow(bw("Legends: Arceus"), 2);
         if (ui_toggle("Legends: Arceus", pla, "Open Pokemon Legends: Arceus") && !pla) open_game(GameKind::Arceus);
-        ImGui::SameLine(0, 18);
+        flow(ImGui::CalcTextSize("Mod").x + 8 + 190, 18);
         ImGui::BeginDisabled(!g.game);
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("Mod");
@@ -1142,42 +1151,42 @@ void toolbar() {
             if (ImGui::Selectable("New mod...")) g.show_new_mod = true;
             ImGui::EndCombo();
         }
-        ImGui::SameLine();
         bool unsaved = anything_unsaved();
+        flow(bw("Save *"));
         if (ui_toggle(unsaved ? "Save *" : "Save", unsaved, "Save every change into the mod (Ctrl+S)")) save_all();
-        ImGui::SameLine(0, 2);
+        flow(bw("Undo"), 2);
         ImGui::BeginDisabled(!undo_stack().can_undo());
         if (ImGui::Button("Undo")) do_undo();
         ImGui::EndDisabled();
         ui_tip(undo_stack().can_undo() ? ("Undo " + undo_stack().undo_label() + " (Ctrl+Z)").c_str() : "Undo (Ctrl+Z)");
-        ImGui::SameLine(0, 2);
+        flow(bw("Redo"), 2);
         ImGui::BeginDisabled(!undo_stack().can_redo());
         if (ImGui::Button("Redo")) do_redo();
         ImGui::EndDisabled();
         ui_tip(undo_stack().can_redo() ? ("Redo " + undo_stack().redo_label() + " (Ctrl+Y)").c_str() : "Redo (Ctrl+Y)");
-        ImGui::SameLine(0, 18);
+        flow(bw("Play"), 18);
         if (ImGui::Button("Play")) play_game(nullptr);
         ui_tip("Start the game with this mod (everything saved into it first), from the recomp folder in Settings.\n"
                "Right-click a spot in the level for Play here: the player is put there once the level has loaded.");
-        ImGui::SameLine();
+        flow(bw("Open scene..."));
         if (ImGui::Button(pla ? "Open area..." : "Open scene...")) g.show_open_scene = true;
         ui_tip("The level editor: a scene (Z-A) or an area (Arceus)");
-        ImGui::SameLine();
+        flow(bw("Models"));
         if (ImGui::Button("Models")) {
             g.type_filter = FkModel, g.shown_dirty = true;
             std::snprintf(g.filter, sizeof g.filter, "%s", za ? "ik_pokemon/data/" : "bin/pokemon/");
         }
         ui_tip("List the Pokemon models (double-click one for the animation editor)");
-        ImGui::SameLine();
+        flow(bw("Textures"));
         if (ImGui::Button("Textures")) g.type_filter = FkTexture, g.shown_dirty = true;
         ui_tip("List the textures (select one to see it, export it or replace it)");
-        ImGui::SameLine();
+        flow(bw("Home"));
         if (ImGui::Button("Home")) g.show_home = true, ImGui::SetWindowFocus("Home");
-        ImGui::SameLine();
+        flow(bw("Controls"));
         if (ImGui::Button("Controls")) g.show_controls = true, ImGui::SetWindowFocus("Controls");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
-        ImGui::SameLine(0, 18);
+        flow(ImGui::CalcTextSize("no Oodle decoder").x, 18);
         ImGui::AlignTextToFramePadding();
         bool oodle = oodle_available() || (g.game && !(za ? g.set.recomp_za : g.set.recomp_pla).empty());
         ImGui::TextColored(oodle ? ImVec4(.45f, .85f, .5f, 1) : ImVec4(1, .6f, .3f, 1), oodle ? "Oodle ready" : "no Oodle decoder");
@@ -1186,6 +1195,7 @@ void toolbar() {
     }
     ImGui::End();
     ImGui::PopStyleVar();
+    rows = 1 + wraps;
 }
 
 void status_bar() {
@@ -1204,10 +1214,20 @@ void status_bar() {
         {
             std::lock_guard<std::mutex> lk(g_log_lock);
             if (!g.log.empty()) {
-                const std::string &l = g.log.back();
+                // (the last log line at the right, after what's left of it: cut short with "..." when it doesn't fit)
+                std::string l = g.log.back();
+                float left = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + 20, room = ImGui::GetWindowWidth() - left - 12;
                 float w = ImGui::CalcTextSize(l.c_str()).x;
-                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 20, ImGui::GetWindowWidth() - w - 20));
-                ImGui::TextDisabled("%s", l.c_str());
+                if (w > room) {
+                    float dots = ImGui::CalcTextSize("...").x;
+                    while (!l.empty() && ImGui::CalcTextSize(l.c_str()).x + dots > room) l.resize(l.size() > 8 ? l.size() - 4 : 0);
+                    if (!l.empty()) l += "...";
+                    w = ImGui::CalcTextSize(l.c_str()).x;
+                }
+                if (!l.empty()) {
+                    ImGui::SameLine(std::max(left, ImGui::GetWindowWidth() - w - 12));
+                    ImGui::TextDisabled("%s", l.c_str());
+                }
             }
         }
     }

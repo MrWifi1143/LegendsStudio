@@ -1336,37 +1336,44 @@ bool LevelView::window(Game &g) {
     upload_some(g, 4);
     animate(ImGui::GetIO().DeltaTime);
     textures().pump(g, 8);
+    // (the toolbar flows: an item goes on the line before it only when it fits, else it starts the next line)
+    auto flow = [](float w) {
+        float right = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + w;
+        if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
+    };
+    auto tick_w = [](const char *l) { return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(l, nullptr, true).x; };
+    auto button_w = [](const char *l) { return ImGui::CalcTextSize(l, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2; };
     if (ImGui::RadioButton("Move (W)", op_ == 0)) op_ = 0;
-    ImGui::SameLine();
+    flow(tick_w("Rotate (E)"));
     if (ImGui::RadioButton("Rotate (E)", op_ == 1)) op_ = 1;
-    ImGui::SameLine();
+    flow(tick_w("Scale (R)"));
     if (ImGui::RadioButton("Scale (R)", op_ == 2)) op_ = 2;
-    ImGui::SameLine();
+    flow(tick_w("Local axes"));
     ImGui::Checkbox("Local axes", &local_);
-    ImGui::SameLine();
+    flow(tick_w("Helper meshes"));
     ImGui::Checkbox("Helper meshes", &helpers_);
-    ImGui::SameLine();
+    flow(tick_w("See inside"));
     ImGui::Checkbox("See inside", &see_in_);
-    ImGui::SameLine();
+    flow(tick_w("Textures"));
     ImGui::Checkbox("Textures", &textured_);
-    ImGui::SameLine();
+    flow(tick_w("Animate"));
     ImGui::Checkbox("Animate", &animate_);
     ImGui::SetItemTooltip("Characters and Pokemon near the camera (60 m) play their idle animations");
-    ImGui::SameLine();
+    flow(tick_w("Haze"));
     ImGui::Checkbox("Haze", &fog_);
     ImGui::SetItemTooltip("Distance haze (far things fade into the sky colour)");
-    ImGui::SameLine();
+    flow(tick_w("Events"));
     if (g.kind() == GameKind::Arceus) {
         if (ImGui::Checkbox("Events", &ev_on_)) ev_built_ = false;
         ImGui::SetItemTooltip("Where events start (trigger zones: orange for the story's) and the paths characters walk.\n"
                               "Click a zone for its events (the Events panel).");
-        ImGui::SameLine();
+        flow(tick_w("Navmesh"));
     }
     if (ImGui::Checkbox("Navmesh", &nav_on_) && nav_on_ && nav_files_.empty()) nav_files_ = navmesh_files(g, level_->scene_path);
     ImGui::SetItemTooltip("Where characters and Pokemon can walk (the game's navigation mesh): green low, blue high, "
                           "dark red edges where the walkable ground ends");
     if (nav_on_) {
-        ImGui::SameLine();
+        flow(220);
         ImGui::SetNextItemWidth(220);
         const char *cur = nav_file_ < (int)nav_files_.size() ? nav_files_[nav_file_].c_str() : "(none)";
         const char *base = std::strrchr(cur, '/');
@@ -1376,7 +1383,7 @@ bool LevelView::window(Game &g) {
             ImGui::EndCombo();
         }
         if (nav_meshes_ > 1) {
-            ImGui::SameLine();
+            flow(110);
             ImGui::SetNextItemWidth(110);
             std::string lbl = nav_mesh_ < 0 ? "all meshes" : "mesh " + std::to_string(nav_mesh_ + 1) + " / " + std::to_string(nav_meshes_);
             if (ImGui::BeginCombo("##navmesh", lbl.c_str())) {
@@ -1388,29 +1395,35 @@ bool LevelView::window(Game &g) {
             ImGui::SetItemTooltip("Arceus keeps two: one for people (the first), one for larger agents");
         }
         if (nav_loaded_ != nav_file_ || nav_loaded_mesh_ != nav_mesh_) load_navmesh(g);
-        ImGui::SameLine();
+        flow(ImGui::CalcTextSize(nav_status_.c_str()).x);
         ImGui::TextDisabled("%s", nav_status_.c_str());
     }
-    ImGui::SameLine();
+    flow(button_w("Frame (F)"));
     if (ImGui::Button("Frame (F)")) frame_selection();
-    ImGui::SameLine();
+    flow(button_w(" ? "));
     if (ImGui::Button(" ? ")) want_controls = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls");
-    ImGui::SameLine();
     int loaded = 0;
     for (const GpuModel &m : gpu_) loaded += m.tried;
-    if (textures().pending()) ImGui::TextDisabled("textures %zu loading  |", textures().pending()), ImGui::SameLine();
-    ImGui::TextDisabled("%s  |  %.0f fps  |  models %d / %zu  |  right-drag: look, hold right + WASD: fly, right-click: menu", status.c_str(), ImGui::GetIO().Framerate, loaded, gpu_.size());
+    {   // (the status line: wrapped, never past the window's edge)
+        char info[160];
+        std::snprintf(info, sizeof info, "  |  %.0f fps  |  models %d / %zu  |  right-drag: look, hold right + WASD: fly, right-click: menu",
+                      ImGui::GetIO().Framerate, loaded, gpu_.size());
+        std::string line = (textures().pending() ? "textures " + std::to_string(textures().pending()) + " loading  |  " : std::string()) + status + info;
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", line.c_str());
+        ImGui::PopStyleColor();
+    }
     if (has_npcs_) {  // which NPCs show
         ImGui::Checkbox("NPCs by story", &story_on_);
         ImGui::SetItemTooltip("Only the NPCs the story would show: at this phase, at this time of day (flags and quests count as met)");
-        ImGui::SameLine();
+        flow(260);
         ImGui::BeginDisabled(!story_on_);
         ImGui::SetNextItemWidth(260);
         if (g.kind() == GameKind::ZA) {
             ImGui::SliderInt("##phase", &story_.phase, 0, 200000, "phase %d");
             ImGui::SetItemTooltip("Z-A's story phase: about 10000 per chapter (100000: the end). Arrows step to the next phase the game uses.");
-            ImGui::SameLine();
+            flow(ImGui::GetFrameHeight() * 2 + 2);
             const std::vector<int> &mk = npc_data().phase_marks();
             if (ImGui::ArrowButton("##pp", ImGuiDir_Left)) {
                 auto it = std::lower_bound(mk.begin(), mk.end(), story_.phase);
@@ -1421,18 +1434,18 @@ bool LevelView::window(Game &g) {
                 auto it = std::upper_bound(mk.begin(), mk.end(), story_.phase);
                 if (it != mk.end()) story_.phase = *it;
             }
-            ImGui::SameLine();
+            flow(ImGui::CalcTextSize("chapter 00").x);
             ImGui::TextDisabled("chapter %d", story_.phase / 10000);
-            ImGui::SameLine();
+            flow(tick_w("Day"));
             if (ImGui::RadioButton("Day", story_.day)) story_.day = true;
-            ImGui::SameLine();
+            flow(tick_w("Night"));
             if (ImGui::RadioButton("Night", !story_.day)) story_.day = false;
         } else {
             ImGui::SliderInt("##phase", &story_.phase, 0, 100000, "story %d");
             ImGui::SetItemTooltip("Arceus's WPHA_STORY value: each NPC stands where its variant for this value puts it");
         }
         ImGui::EndDisabled();
-        ImGui::SameLine();
+        flow(150);
         ImGui::SetNextItemWidth(150);
         ImGui::SliderFloat("##near", &npc_radius_, 0, 300, npc_radius_ <= 0 ? "NPCs: any distance" : "NPCs within %.0f m");
         ImGui::SetItemTooltip("Only the NPCs this close to the camera (0: all)");

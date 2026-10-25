@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../vfs/game.h"
@@ -204,6 +205,10 @@ private:
     bool loaded_ = false;
     std::vector<EvScript> scripts_;
     std::vector<EvTrigger> triggers_;
+    // (triggers_of's index: each action argument, lowercased, and its prefixes ending before a '_' -> the triggers
+    // naming it, in order; rebuilt after the triggers or a string of theirs changed)
+    mutable std::unordered_map<std::string, std::vector<uint32_t>> by_arg_;
+    mutable bool by_arg_ok_ = false;
     std::string area_of(const std::string &script, int depth) const;
     std::map<std::string, std::vector<EvZone>> zones_;
     std::map<std::string, std::vector<EvPath>> paths_;
