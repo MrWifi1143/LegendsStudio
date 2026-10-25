@@ -8,6 +8,7 @@
 // the identifiers inside them), a short built-in list; what no candidate hashes to stays as it is.
 #pragma once
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,7 @@ public:
 
 private:
     void build_names();
+    void combine_names(const std::set<std::string> &ids);  // (S / F ids still unnamed: names made of parts of the others)
     bool loaded_ = false;
     Lua54Proto ev_, main_;
     std::vector<Lua54Proto> more_;  // (the other chunks: main_dynamic, dll_util)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -44,6 +45,20 @@ const char *const kLocalClass[][2] = {
     {"__cast", "Boot"}, {"__instanceof", "Boot"}, {"fromCharCode", "String"}, {"isNaN", "Math"}, {"parseFloat", "Std"},
     {"replace", "StringTools"}, {"thrown", "Exception"}, {"callStack", "CallStack"},
 };
+
+// words member names are made of (with the parts of the names found: joined two or three at a time, Z-A's commands
+// being named that way - Camera_Move_Angle, HideMessageWindow, FObj_LookAt_Pos)
+const char *const kParts =
+    "Talk Msg Message Wait Window Open Close Fade In Out Start End Camera Play Stop Sound Se SE Bgm BGM Voice Motion Anim "
+    "Effect Eff Flag Work Get Set Add Remove Reset Is Check Create Delete Load Unload Request Event Ev Pokemon Poke Player "
+    "Npc NPC Item Money Move Turn Look LookAt Face Emotion Balloon Icon Select Yes No Choice Menu Result Show Hide Visible "
+    "Invisible Enable Disable Obj Chr Char Model Pos Rot Ang Scale Time Frame Sec Speed Rate Blend Lock Unlock Input Pad "
+    "Key Button Screen Light Weather Demo Cut Scene Timeline Battle Btl Trainer Party Box Area Zone Map Field Warp Teleport "
+    "Async Sync For Finish Done Ready Name Id ID Num Count Index Value Param Text Label Sys System Global Local Me Ui UI Hud "
+    "HUD Log Debug Print Call Run Exec Jump Goto Spawn Despawn Appear Disappear Pause Resume Cancel Skip Next Prev Begin "
+    "Mode State Status Target Dir Direction Path Point Route Navi To From With Without All Each Off On Front Back Left "
+    "Right Up Down Head Body Eye Mouth Expression Lip Bone Attach Detach Parent Child Root World Offset Distance Range "
+    "Radius Angle Degree Radian Vec Vector Color Alpha Black White Interval Delay Timer Clock Day Night Hour Minute";
 
 bool hex_upper(const std::string &s, size_t from) {
     for (size_t k = from; k < s.size(); k++)
@@ -220,10 +235,73 @@ void ZaLua::build_names() {
             hit(id_of('C', fnv(main_pre, w)), "main." + w);
         }
     }
+    combine_names(ids);
     for (const char *c : kClasses) hit(id_of('C', fnv(kBasis, c)), c), hit(id_of('C', fnv(main_pre, c)), std::string("main.") + c);
     for (const std::string &p : pkgs) {  // (<pkg>.<Class>, main.<pkg>.<Class>)
         uint64_t a = fnv(kBasis, p + "."), b = fnv(main_pre, p + ".");
         for (const std::string &w : class_words) hit(id_of('C', fnv(a, w)), p + "." + w), hit(id_of('C', fnv(b, w)), "main." + p + "." + w);
+    }
+}
+
+void ZaLua::combine_names(const std::set<std::string> &ids) {
+    std::unordered_map<uint64_t, std::vector<std::string>> want;  // (hash -> the S / F ids still unnamed)
+    for (const std::string &id : ids)
+        if ((id[0] == 'S' || id[0] == 'F') && !names_.count(id)) want[std::stoull(id.substr(1), nullptr, 16)].push_back(id);
+    for (int round = 0; round < 2 && !want.empty(); round++) {
+        std::set<std::string> ps;
+        for (size_t i = 0, j; i < std::strlen(kParts); i = j + 1) {
+            j = std::strcspn(kParts + i, " ") + i;
+            ps.insert(std::string(kParts + i, j - i));
+        }
+        for (auto &[id, nm] : names_) {  // (the names found: their parts, at '_' and at capitals)
+            if (id[0] != 'S' && id[0] != 'F') continue;
+            for (size_t i = 0; i < nm.size();) {
+                size_t j = i + 1;
+                while (j < nm.size() && nm[j] != '_' && !std::isupper((unsigned char)nm[j])) j++;
+                if (nm[i] != '_') ps.insert(nm.substr(i, j - i));
+                i = j;
+            }
+            for (size_t i = 0, j; i <= nm.size(); i = j + 1) {
+                j = nm.find('_', i);
+                if (j == std::string::npos) j = nm.size();
+                if (j > i) ps.insert(nm.substr(i, j - i));
+            }
+        }
+        std::vector<std::string> parts(ps.begin(), ps.end());
+        std::vector<uint64_t> bloom(1 << 14, 0);  // (2^20 bits on the hashes' low bits: most candidates out at once)
+        for (auto &[h, v] : want) bloom[(h >> 6) & 0x3FFF] |= 1ull << (h & 63);
+        size_t found = 0;
+        auto test = [&](uint64_t h, const std::string &a, size_t b, size_t c, int sep) {  // (sep: joined with '_'; b / c: npos none)
+            if (!(bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1)) return;
+            auto it = want.find(h);
+            if (it == want.end()) return;
+            std::string t = a;
+            if (b != std::string::npos) t += (sep ? "_" : "") + parts[b];
+            if (c != std::string::npos) t += (sep ? "_" : "") + parts[c];
+            for (const std::string &id : it->second) names_[id] = t;
+            want.erase(it), found++;
+        };
+        const size_t none = std::string::npos;
+        auto grow = [&](const std::string &a, bool alone) {  // (a, then a + b, a + b + c)
+            uint64_t ha = fnv(kBasis, a), ha_ = fnv(ha, "_");
+            if (alone) test(ha, a, none, none, 0);
+            for (size_t b = 0; b < parts.size(); b++) {
+                uint64_t hab = fnv(ha, parts[b]), hab_ = fnv(ha_, parts[b]), hab__ = fnv(hab_, "_");
+                test(hab, a, b, none, 0), test(hab_, a, b, none, 1);
+                for (size_t c = 0; c < parts.size(); c++) test(fnv(hab, parts[c]), a, b, c, 0), test(fnv(hab__, parts[c]), a, b, c, 1);
+            }
+        };
+        for (const std::string &a : parts) grow(a, true);
+        std::set<std::string> heads;  // (the names found cut after their second part or later: FObj_Set, ShowMessage)
+        for (auto &[id, nm] : names_) {
+            if (id[0] != 'S' && id[0] != 'F') continue;
+            int n = 0;
+            for (size_t k = 1; k <= nm.size(); k++)
+                if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
+                    if (++n >= 2) heads.insert(nm.substr(0, k));
+        }
+        if (round == 0) for (const std::string &h : heads) grow(h, false);
+        if (!found) break;
     }
 }
 
