@@ -233,9 +233,11 @@ operator and values; "+ and" for presets: always, a flag set or not, a story pha
 lines it says (edit the text in any language, "+ line" for a new one, "+ Add a rule" for a new rule). Move NPCs with
 the gizmo like any object. Ctrl+S saves the NPC tables, the talk data and the text into the mod.
 
-**Which NPCs show**: the level toolbar's second row. Tick "NPCs by story" and pick a story phase (Z-A: 10000 a
-chapter, the arrows jump between the phases the game's conditions name; Arceus: the WPHA_STORY value) and day or
-night: only the NPCs the game would place then are drawn (conditions the editor can't know, flags and quests, count as
+**Which NPCs show**: the level toolbar's second row. Tick "NPCs by story" and pick the story point from its list (v0.37): every
+point the story goes through, each with what you're doing then - the quest / request and its objective ("10350 Escape
+from the Battle Zone!: Head to the safe spot...", "11600 In an Unfamiliar Land: Head to the Survey Corps quarters...")
+and the event it waits for. Type to search it (an event, a quest, a place, a flag), step with the arrows, or type the
+number itself. Then day or night (Z-A): only the NPCs the game would place then are drawn (conditions the editor can't know, flags and quests, count as
 met; Z-A's chapter layers follow the phase). "NPCs within X m" draws only the NPCs near the camera (0: any distance),
 which keeps a crowded Lumiose quick and readable.
 

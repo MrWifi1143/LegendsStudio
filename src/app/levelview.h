@@ -69,6 +69,7 @@ public:
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)
     void duplicate_selected(Game &g);
+    struct StoryPoint { int value = 0; std::string label, search; };  // (a point of the story to show the level at)
     void copy_selected();                        // (Ctrl+C: remembered for paste)
     void paste(Game &g, const float at[3]);      // (Ctrl+V: a copy of what was copied, placed at `at`)
     bool can_paste() const { return clip_.ok; }
@@ -144,6 +145,7 @@ private:
     void adopt();  // (after a level is loaded: its layers' chapters, the NPC filter)
     void model_picker(Game &g);
     float menu_point_[3] = {0, 0, 0};
+    void story_picker(Game &g);
     bool menu_point_ok_ = false, picker_open_ = false;
     struct Clip { bool ok = false; int scene = -1; std::string title; float pos[3] = {0, 0, 0}; } clip_;  // (the object copied: found again by these)
     char picker_filter_[128] = "";

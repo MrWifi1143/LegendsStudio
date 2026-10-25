@@ -3,6 +3,7 @@
 #include "../formats/events.h"
 #include "../formats/message.h"
 #include "../formats/npc.h"
+#include "../formats/quests.h"
 #include "../formats/terrain.h"
 #include "../formats/za_events.h"
 
@@ -19,6 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 // (after imgui.h)
 #include "ImGuizmo.h"
 #include "gl.h"
@@ -415,6 +417,205 @@ void LevelView::duplicate_selected(Game &g) {
     float off[3] = {1, 0, 0};  // (beside it, a metre along x: then move it with the gizmo)
     restructure(g, "duplicate " + object_title(level_->objects[k]), level_->objects[k].scene_file,
                 [k, off](Level &lv, std::string &err, int &nf, std::vector<uint32_t> &ne) { return lv.duplicate(k, off, err, &nf, &ne); });
+}
+
+static std::string plain_text(std::string t) {  // (a line without its [VAR ...] tags and line breaks)
+    for (size_t a = t.find('['); a != std::string::npos; a = t.find('[', a)) {
+        size_t b = t.find(']', a);
+        if (b == std::string::npos) break;
+        t.erase(a, b - a + 1);
+    }
+    for (char &c : t) if (c == '\n' || c == '\r') c = ' ';
+    while (t.find("  ") != std::string::npos) t.erase(t.find("  "), 1);
+    return t;
+}
+
+// the story's points to pick from: each phase the game goes through (Z-A's main story, Arceus's WPHA_STORY values), named
+// by the event it waits for ("10350  until Ev_m01_0150"), with what it waits for and does as words to search
+static const std::vector<LevelView::StoryPoint> &story_points(Game &g) {
+    static std::vector<LevelView::StoryPoint> pts;
+    static const Game *of = nullptr;
+    if (of == &g && !pts.empty()) return pts;
+    of = &g, pts.clear();
+    std::string err;
+    auto lower = [](std::string x) { for (char &c : x) c = (char)std::tolower((unsigned char)c); return x; };
+    if (g.kind() == GameKind::ZA) {
+        ZaEvents &ze = za_events();
+        if (!ze.load(g, err)) return pts;
+        // what the player is doing while the story waits for an event: the quest step its flag finishes
+        std::map<std::string, std::string> step;  // ("flag_Ev_m01_0150" -> "Escape from the Battle Zone!: Head to the safe spot...")
+        auto line = [&](const std::string &label) {
+            for (const char *f : {"common/questlist_main", "common/questlist_sub", "common/questlist_mj", "sk/questlist_dlc"}) {
+                std::string path = std::string("ik_message/dat/English/") + f + ".dat";
+                if (MsgFile *mf = messages().get(g, path))
+                    for (size_t i = 0; i < mf->lines.size(); i++) if (mf->lines[i].label == label) return plain_text(messages().text(path, i));
+            }
+            return std::string();
+        };
+        for (const ZaQuest &q : ze.quests())
+            for (const ZaQuestStage &st : q.stages)
+                for (const ZaGroup &grp : st.done)
+                    for (const ZaCond &c : grp)
+                        for (const std::string &x : c.params)
+                            if (x.rfind("flag_Ev_", 0) == 0 && !step.count(x)) {
+                                std::string t = line(q.title), pu = line(st.purpose);
+                                if (!t.empty() || !pu.empty()) step[x] = t + (t.empty() || pu.empty() ? "" : ": ") + pu;
+                            }
+        for (const ZaPhase &p : ze.phases()) {
+            if (p.dlc) continue;  // (the DLC's phases count apart: not this number)
+            std::string until, doing;
+            for (const ZaGroup &grp : p.groups)
+                for (const ZaCond &c : grp)
+                    for (const std::string &x : c.params)
+                        if (x.rfind("flag_Ev_", 0) == 0) {
+                            until += (until.empty() ? "" : ", ") + x.substr(5);
+                            if (doing.empty() && step.count(x)) doing = step[x];
+                        }
+            std::string does;
+            for (const ZaCmd &c : p.cmds) does += (does.empty() ? "" : "; ") + ze.describe(c);
+            LevelView::StoryPoint sp{(int)p.number, std::to_string(p.number) + (doing.empty() ? "" : "  " + doing) + (until.empty() ? "" : "  (until " + until + ")"), ""};
+            sp.search = lower(sp.label + " " + ze.describe(p.groups) + " " + does);
+            pts.push_back(std::move(sp));
+        }
+    } else {
+        EventData &ed = event_data();
+        if (!ed.load(g, err)) return pts;
+        // Arceus moves a request on from triggers the story gates ("When you enter ... (WPHA_STORY 10000): ... advances
+        // the request main1-1") and from a phase's actions as it moves on (they count from the next phase): followed
+        // in story order, the objective open at each story value - of the main request moved on last
+        std::map<int, std::string> at_story;
+        QuestData &qd = quest_data();
+        std::vector<int> values;
+        for (const EvPhase &p : ed.phases(g)) values.push_back(p.phase);
+        std::sort(values.begin(), values.end());
+        if (qd.load(g, err)) {
+            struct Move { int v, prio; std::string op; };  // (prio 0: a phase's actions - before the triggers at v)
+            std::map<int, std::pair<int, std::string>> best;  // (story value -> the latest move's value, the objective)
+            auto moves_in = [](const std::string &d, const std::string &name, int v, int prio, std::vector<Move> &out) {
+                for (const char *op : {"starts the request ", "advances the request ", "sets the request's progress ", "completes the request "})
+                    for (size_t at = d.find(op + name); at != std::string::npos; at = d.find(op + name, at + 1)) {
+                        size_t e = at + std::strlen(op) + name.size();
+                        if (e < d.size() && (std::isalnum((unsigned char)d[e]) || d[e] == '-')) continue;
+                        out.push_back({v, prio, std::string(op) + d.substr(e, 6)});
+                    }
+            };
+            std::vector<EvPhase> &phs = ed.phases(g);
+            for (const Quest &q : qd.quests()) {
+                if (!q.main() || q.stages.empty()) continue;
+                std::vector<Move> moves;
+                for (const EvTrigger *t : qd.triggers(g, q)) {
+                    std::string d = ed.describe(*t);
+                    size_t w = d.find("(WPHA_STORY ");
+                    if (w != std::string::npos) moves_in(d, q.name, std::atoi(d.c_str() + w + 12), 1, moves);
+                }
+                for (size_t i = 0; i + 1 < phs.size(); i++) {
+                    std::string d = ed.describe(phs[i]);
+                    moves_in(d.substr(std::min(d.find(':'), d.size())), q.name, phs[i + 1].phase, 0, moves);
+                }
+                std::stable_sort(moves.begin(), moves.end(), [](const Move &x, const Move &y) { return x.v != y.v ? x.v < y.v : x.prio < y.prio; });
+                int stage = -1, last = -1;
+                size_t mi = 0;
+                std::string title = plain_text(qd.text(g, q, q.title));
+                auto apply = [&](const Move &m) {
+                    const std::string &o = m.op;
+                    if (o.rfind("starts", 0) == 0) stage = 0;
+                    else if (o.rfind("advances", 0) == 0) stage = std::min(stage + 1, (int)q.stages.size() - 1);
+                    else if (o.rfind("completes", 0) == 0) stage = (int)q.stages.size() - 1;
+                    else {
+                        int val = std::atoi(o.c_str() + std::strlen("sets the request's progress "));
+                        for (size_t k = 0; k < q.stages.size(); k++) if ((int)q.stages[k].value == val) stage = (int)k;
+                    }
+                    last = m.v;
+                };
+                for (int V : values) {
+                    while (mi < moves.size() && (moves[mi].v < V || (moves[mi].v == V && moves[mi].prio == 0))) apply(moves[mi++]);
+                    if (stage < 0 || q.stages[(size_t)stage].value == 255) continue;
+                    if (best.count(V) && best[V].first > last) continue;
+                    std::string ob = plain_text(qd.text(g, q, q.stages[(size_t)stage].objective));
+                    best[V] = {last, title + (ob.empty() ? "" : ": " + ob)};
+                }
+            }
+            for (auto &[v, x] : best) at_story[v] = x.second;
+        }
+        for (const EvPhase &p : ed.phases(g)) {
+            std::string d = ed.describe(p), until, doing;
+            for (size_t at = d.find("FEVE_EV"); at != std::string::npos && at < d.find(':'); at = d.find("FEVE_EV", at + 7)) {
+                size_t e = d.find("_END", at);
+                if (e == std::string::npos) continue;
+                until += (until.empty() ? "" : ", ") + lower("ev" + d.substr(at + 7, e - at - 7));
+            }
+            if (at_story.count(p.phase)) doing = at_story[p.phase];
+            std::string extra;  // (what it starts: a request)
+            size_t rq = d.find("starts the request ");
+            if (rq != std::string::npos) extra = "  -  starts " + d.substr(rq + 19, d.find_first_of(" ;", rq + 19) - rq - 19);
+            LevelView::StoryPoint sp{p.phase, std::to_string(p.phase) + (doing.empty() ? "" : "  " + doing) + (until.empty() ? "" : "  (until " + until + ")") + extra, ""};
+            sp.search = lower(sp.label + " " + d);
+            pts.push_back(std::move(sp));
+        }
+    }
+    std::stable_sort(pts.begin(), pts.end(), [](const LevelView::StoryPoint &x, const LevelView::StoryPoint &y) { return x.value < y.value; });
+    if (std::getenv("LS_TEST_STORYPOINTS"))  // (tests: the list printed)
+        for (size_t i = 0; i < pts.size(); i++) if (i < 12 || i % 40 == 0) std::printf("story point %zu/%zu: %s\n", i, pts.size(), pts[i].label.c_str());
+    return pts;
+}
+
+// the story point: a list of the game's (searchable: an event, a flag, a request), arrows to step through it, the
+// number itself to type
+void LevelView::story_picker(Game &g) {
+    auto flow = [](float w) {  // (as the toolbar's: on the line before when it fits)
+        float right = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + w;
+        if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
+    };
+    const std::vector<StoryPoint> &pts = story_points(g);
+    auto at = std::upper_bound(pts.begin(), pts.end(), story_.phase, [](int v, const StoryPoint &p) { return v < p.value; });
+    const StoryPoint *cur = at == pts.begin() ? nullptr : &*(at - 1);  // (the point it's in: the last one at or below)
+    flow(ImGui::GetFrameHeight() + 2);
+    if (ImGui::ArrowButton("##sp", ImGuiDir_Left) && cur) {
+        if (cur->value < story_.phase) story_.phase = cur->value;
+        else if (cur != &pts.front()) story_.phase = (cur - 1)->value;
+    }
+    ImGui::SetItemTooltip("The story point before");
+    std::string shown = cur ? (cur->value == story_.phase ? cur->label : std::to_string(story_.phase) + "  (in " + cur->label + ")") : "story " + std::to_string(story_.phase);
+    flow(360);
+    ImGui::SetNextItemWidth(360);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(520, 0), ImVec2(900, 520));
+    if (const char *t = std::getenv("LS_TEST_STORYOPEN")) {  // (tests: the list shown, searched for t, from frame 120)
+        static int f = 0;
+        if (++f == 120) ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID("##story")));
+        (void)t;
+    }
+    if (ImGui::BeginCombo("##story", shown.c_str(), ImGuiComboFlags_HeightLargest)) {
+        static char filter[96];
+        if (const char *t = std::getenv("LS_TEST_STORYOPEN"); t && ImGui::IsWindowAppearing()) std::snprintf(filter, sizeof filter, "%s", t);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##spf", "search: an event (m01_0150, ev012810), a flag, a request...", filter, sizeof filter);
+        std::string want = filter;
+        for (char &c : want) c = (char)std::tolower((unsigned char)c);
+        ImGui::BeginChild("##spl", ImVec2(0, 440));
+        for (const StoryPoint &p : pts) {
+            if (!want.empty() && p.search.find(want) == std::string::npos && std::to_string(p.value).find(want) == std::string::npos) continue;
+            bool sel = cur == &p;
+            if (ImGui::Selectable(p.label.c_str(), sel)) story_.phase = p.value, ImGui::CloseCurrentPopup();
+            if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(0.4f);
+        }
+        if (pts.empty()) ImGui::TextDisabled("The story's phases couldn't be read.");
+        ImGui::EndChild();
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip(g.kind() == GameKind::ZA ? "Z-A's story phase: the level as it is while the story waits for that event (pick one, or search)"
+                                                   : "Arceus's story value (WPHA_STORY): the level as it is while the story waits for that event (pick one, or search)");
+    flow(ImGui::GetFrameHeight() + 2);
+    if (ImGui::ArrowButton("##sn", ImGuiDir_Right)) {
+        auto nx = std::upper_bound(pts.begin(), pts.end(), story_.phase, [](int v, const StoryPoint &p) { return v < p.value; });
+        if (nx != pts.end()) story_.phase = nx->value;
+    }
+    ImGui::SetItemTooltip("The next story point");
+    flow(90);
+    ImGui::SetNextItemWidth(90);
+    ImGui::InputInt("##spn", &story_.phase, 0, 0);
+    ImGui::SetItemTooltip("The number itself");
+    story_.phase = std::max(0, story_.phase);
 }
 
 void LevelView::copy_selected() {
@@ -1694,30 +1895,14 @@ bool LevelView::window(Game &g) {
                               "While it's on, Play here also plays the game at this story point (a recomp with LARECOMP_STORY: LegendsA 0.5.1 on).");
         flow(260);
         ImGui::BeginDisabled(!story_on_);
-        ImGui::SetNextItemWidth(260);
+        story_picker(g);
         if (g.kind() == GameKind::ZA) {
-            ImGui::SliderInt("##phase", &story_.phase, 0, 200000, "phase %d");
-            ImGui::SetItemTooltip("Z-A's story phase: about 10000 per chapter (100000: the end). Arrows step to the next phase the game uses.");
-            flow(ImGui::GetFrameHeight() * 2 + 2);
-            const std::vector<int> &mk = npc_data().phase_marks();
-            if (ImGui::ArrowButton("##pp", ImGuiDir_Left)) {
-                auto it = std::lower_bound(mk.begin(), mk.end(), story_.phase);
-                if (it != mk.begin()) story_.phase = *--it;
-            }
-            ImGui::SameLine(0, 2);
-            if (ImGui::ArrowButton("##pn", ImGuiDir_Right)) {
-                auto it = std::upper_bound(mk.begin(), mk.end(), story_.phase);
-                if (it != mk.end()) story_.phase = *it;
-            }
             flow(ImGui::CalcTextSize("chapter 00").x);
             ImGui::TextDisabled("chapter %d", story_.phase / 10000);
             flow(tick_w("Day"));
             if (ImGui::RadioButton("Day", story_.day)) story_.day = true;
             flow(tick_w("Night"));
             if (ImGui::RadioButton("Night", !story_.day)) story_.day = false;
-        } else {
-            ImGui::SliderInt("##phase", &story_.phase, 0, 100000, "story %d");
-            ImGui::SetItemTooltip("Arceus's WPHA_STORY value: each NPC stands where its variant for this value puts it");
         }
         ImGui::EndDisabled();
         flow(150);
