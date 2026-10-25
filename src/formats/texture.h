@@ -16,7 +16,7 @@ namespace ls {
 struct TexFormat {
     uint32_t bw = 1, bh = 1, bpp = 4;  // block size in pixels, bytes per block
     bool srgb = false;
-    enum Kind { Unknown, RGBA8, BGRA8, R8, RG8, BC1, BC2, BC3, BC4, BC5, BC6H, BC7, ASTC } kind = Unknown;
+    enum Kind { Unknown, RGBA8, BGRA8, R8, RG8, R16F, RGB10A2, BC1, BC2, BC3, BC4, BC5, BC6H, BC7, ASTC } kind = Unknown;
     bool sign = false;  // (BC4 / BC5 / BC6H signed)
     const char *name = "?";
 };
@@ -39,10 +39,14 @@ struct Bntx {
     bool mip_linear(int t, int mip, int layer, Bytes &out, uint32_t &w, uint32_t &h, std::string &err) const;
     // decoded to RGBA8 (all the formats the games use)
     bool rgba(int t, int mip, std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, std::string &err) const;
+    // one mip of one layer written back from its unswizzled form (as mip_linear gives it), in place: same size
+    bool mip_store(int t, int mip, int layer, const Bytes &linear, std::string &err);
     // the file with texture t replaced by an RGBA image (mips generated, as many as the original has room for)
     bool replaced(int t, const uint8_t *rgba, uint32_t w, uint32_t h, Bytes &out, std::string &err) const;
 };
 
+float half_to_float(uint16_t h);
+uint16_t float_to_half(float f);
 bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w, uint32_t h, std::vector<uint8_t> &rgba,
                    std::string &err);
 

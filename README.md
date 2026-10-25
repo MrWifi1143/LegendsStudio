@@ -245,6 +245,13 @@ species, form, levels or odds there (undoable): Z-A's encounter entries are shar
 use the one you change. Only species the game has models for are offered (Z-A has no Snorlax, for one: its loading
 would wait for it forever).
 
+### Terrain (Arceus)
+Tick **Sculpt** in the level toolbar and paint the ground with the left mouse button: **Raise**, **Lower**, **Smooth**
+or **Flatten** (to the height where the stroke began), with a radius and a strength. Each stroke is one undo step. Ctrl+S
+writes the changed chunks into the mod - all three copies the game keeps of the ground: its heightfield (`.trhf`, what
+you walk on), its height map (what's drawn) and its normal map (its lighting, worked out again from the new slopes).
+Checked in game: the player walks on the new hill. The CLI has `terrainbump <area> <x> <z> <radius> <metres> [mode]`.
+
 ### Navmeshes
 The level toolbar's **Navmesh** draws the game's navigation mesh over the level: where characters and Pokémon can walk
 (green low, blue high; dark red edges where the walkable ground ends). The combo beside it picks the file (the level's

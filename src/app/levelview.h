@@ -188,6 +188,20 @@ private:
     std::vector<float> nav_cpu_;  // (the navmesh shown: its triangles, 9 floats each, for snapping points onto it)
     bool snap_to_nav(float p[3]) const;
     int route_npc_ = -1;
+    // Arceus's terrain sculpted (formats/terrain): the brush, a stroke's chunks as they were (one undo step a stroke)
+    bool sculpt_ = false, stroking_ = false;
+    int sculpt_mode_ = 0;
+    float sculpt_radius_ = 8, sculpt_strength_ = 3, sculpt_level_ = 0;
+    struct ChunkState { int chunk; Bytes hf, lh, ln; };
+    std::vector<ChunkState> stroke_before_;
+    void sculpt_ui(Game &g);
+public:
+    // (tests: one stroke of the brush at x z - raise by metres)
+    void sculpt_test(Game &g, float x, float z, float metres) { sculpt_ = true; float p[3] = {x, 0, z}; sculpt_at(g, p, metres / sculpt_strength_); sculpt_end(); }
+private:
+    void sculpt_at(Game &g, const float p[3], float dt);
+    void sculpt_refresh(int chunk, uint32_t x0, uint32_t z0, uint32_t x1, uint32_t z1);  // (the terrain mesh's vertices there)
+    void sculpt_end();
     std::vector<std::array<float, 3>> route_pts_;
     bool route_run_ = false, route_follow_ = true;  // (follow: a real-time event, the player keeping control)
     std::vector<std::string> route_lines_;           // (per point: said as the NPC sets off for it)

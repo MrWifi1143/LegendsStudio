@@ -35,6 +35,7 @@
 #include "formats/places.h"
 #include "formats/pokemon.h"
 #include "formats/quests.h"
+#include "formats/terrain.h"
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
@@ -1293,6 +1294,64 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "packtex" && argc - a > 2) {  // packtex <gfpak (romfs path)>: its textures - their names, formats and sizes
+        Gfpak pk;
+        if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::map<std::string, int> fmts;
+        for (size_t i = 0; i < pk.entries().size(); i++) {
+            Bytes b;
+            Bntx t;
+            std::string e2;
+            if (!pk.read(i, b, e2) || !t.parse(b, e2) || t.tex.empty()) continue;
+            const TexInfo &ti = t.tex[0];
+            std::string f = tex_format(ti.format).name;
+            fmts[f]++;
+            if (argc - a > 3 && f != argv[a + 3]) continue;
+            std::printf("%-40s %-8s %ux%u mips %u\n", ti.name.c_str(), f.c_str(), ti.width, ti.height, ti.mips);
+        }
+        for (auto &[f, n] : fmts) std::printf("  %s: %d\n", f.c_str(), n);
+    } else if (cmd == "terraincheck" && argc - a > 2) {  // terraincheck <chunk base>: its heightfield against its heightmap and normal map
+        std::string base = argv[a + 2];
+        Bytes hf, hm, nm;
+        auto rd = [&](const std::string &p, Bytes &b) { int i = g.find(fnv1a64(p)); return i >= 0 && g.read(g.files()[i], b, err); };
+        if (!rd(base + ".trhf", hf) || !rd(base + "_heightmap.bntx", hm) || !rd(base + "_normalmap.bntx", nm)) { std::fprintf(stderr, "missing: %s\n", err.c_str()); return 1; }
+        fb::Table h = fb::Table::root(fb::Buf{hf.data(), hf.size()});
+        fb::Table cell = h.table(1);
+        float cx = cell.scalar<float>(0, 1), cy = cell.scalar<float>(1, 1), cz = cell.scalar<float>(2, 1);
+        uint32_t nx = h.scalar<uint32_t>(3);
+        fb::Vec hv = h.vec(5);
+        Bntx bh, bn;
+        Bytes lh, ln;
+        uint32_t w, hh;
+        if (!bh.parse(hm, err) || !bh.mip_linear(0, 0, 0, lh, w, hh, err) || !bn.parse(nm, err) || !bn.mip_linear(0, 0, 0, ln, w, hh, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        auto H = [&](uint32_t x, uint32_t z) { return hv.scalar<float>(z * nx + x); };
+        std::vector<uint32_t> zs = {200u, 512u, 700u}, xs = {300u, 512u, 800u};
+        if (argc - a > 4) xs = {(uint32_t)std::atoi(argv[a + 3])}, zs = {(uint32_t)std::atoi(argv[a + 4])};  // (one sample: x z)
+        for (uint32_t z : zs)
+            for (uint32_t x : xs) {
+                uint16_t t;
+                std::memcpy(&t, &lh[(z * w + x) * 2], 2);
+                uint32_t v;
+                std::memcpy(&v, &ln[(z * w + x) * 4], 4);
+                float n0 = (v & 1023) / 1023.0f * 2 - 1, n1 = ((v >> 10) & 1023) / 1023.0f * 2 - 1, n2 = ((v >> 20) & 1023) / 1023.0f * 2 - 1;
+                float dx = (H(x + 1, z) - H(x - 1, z)) * cy / (2 * cx), dz = (H(x, z + 1) - H(x, z - 1)) * cy / (2 * cz), l = std::sqrt(dx * dx + 1 + dz * dz);
+                std::printf("(%u,%u) hf %.5f map %.5f | normal stored %.3f %.3f %.3f a%u, from heights %.3f %.3f %.3f\n", x, z, H(x, z), half_to_float(t), n0, n1, n2, v >> 30,
+                            -dx / l, 1 / l, -dz / l);
+            }
+    } else if (cmd == "terrainbump" && argc - a > 6) {
+        // --mod <dir> terrainbump <Arceus area> x z radius metres [raise|lower|smooth|flatten]: the terrain sculpted (its
+        // heightfield, heightmap and normal map)
+        TerrainEdit &te = terrain_edit();
+        if (!te.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        float px = (float)std::atof(argv[a + 3]), pz = (float)std::atof(argv[a + 4]), rad = (float)std::atof(argv[a + 5]), st = (float)std::atof(argv[a + 6]);
+        std::string m = argc - a > 7 ? argv[a + 7] : "raise";
+        TerrainEdit::Mode mode = m == "lower" ? TerrainEdit::Lower : m == "smooth" ? TerrainEdit::Smooth : m == "flatten" ? TerrainEdit::Flatten : TerrainEdit::Raise;
+        float before = te.height_at(px, pz);
+        auto ch = te.brush(px, pz, rad, st, mode, before);
+        if (ch.empty()) { std::fprintf(stderr, "no terrain there\n"); return 1; }
+        std::printf("height at %.1f %.1f: %.2f -> %.2f (%zu chunk(s))\n", px, pz, before, te.height_at(px, pz), ch.size());
+        if (!te.save(g, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("saved into the mod\n");
     } else if (cmd == "npcrm" && argc - a > 3) {  // --mod <dir> npcrm <Arceus area> <npc>: the NPC out of its npc.bin
         Level lv;
         if (!lv.load_area(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

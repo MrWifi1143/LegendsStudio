@@ -35,6 +35,7 @@
 #include "formats/texture.h"
 #include "texcache.h"
 #include "formats/arceus_items.h"
+#include "formats/terrain.h"
 #include "formats/trtml.h"
 #include "formats/arceus_tables.h"
 #include "formats/za_events.h"
@@ -155,7 +156,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.31.1-alpha";
+static const char *kVersion = "0.32.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1271,7 +1272,7 @@ void play_game(const float *at, int story) {
     else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty() || za_events().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty() || za_events().dirty() || terrain_edit().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1304,6 +1305,11 @@ void save_all() {  // (Ctrl+S)
     if (event_data().dirty()) {
         any = true;
         if (event_data().save(*g.game, err)) logf("Saved the event edits (triggers, scripts) into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (terrain_edit().dirty()) {
+        any = true;
+        if (terrain_edit().save(*g.game, err)) logf("Saved the terrain (its heights, heightmap and normal map) into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     if (za_events().dirty()) {
@@ -1698,6 +1704,14 @@ int main(int argc, char **argv) {
         float at[3];
         if (std::sscanf(tp, "%f %f %f", &at[0], &at[1], &at[2]) == 3) play_game(at, g.lv.story_point());
         else play_game(nullptr);
+    }
+    if (const char *tsc = std::getenv("LS_TEST_SCULPT"); tsc && g.lv.is_open()) {  // (tests: "x z metres": one brush stroke, then saved)
+        float x = 0, z = 0, m = 2;
+        std::sscanf(tsc, "%f %f %f", &x, &z, &m);
+        float before = terrain_edit().loaded() ? terrain_edit().height_at(x, z) : NAN;
+        g.lv.sculpt_test(*g.game, x, z, m);
+        logf("sculpt test: %.2f -> %.2f at %.1f %.1f (dirty %d)", before, terrain_edit().height_at(x, z), x, z, terrain_edit().dirty());
+        if (std::getenv("LS_TEST_SCULPT_SAVE")) save_all();
     }
     if (const char *ts = std::getenv("LS_TEST_TABLESET"); ts && g.sel_has_schema) {  // (tests: "<doc path>=<value>" on the selected table)
         std::string a = ts;

@@ -17,6 +17,8 @@ TexFormat tex_format(uint32_t code) {
     switch (type) {
     case 0x02: set(TexFormat::R8, 1, 1, 1, "R8"); break;
     case 0x09: set(TexFormat::RG8, 1, 1, 2, "RG8"); break;
+    case 0x0a: if (data == 5) set(TexFormat::R16F, 1, 1, 2, "R16F"); break;  // (Arceus's terrain heightmaps)
+    case 0x0e: set(TexFormat::RGB10A2, 1, 1, 4, "RGB10A2"); break;           // (their normal maps)
     case 0x0b: set(TexFormat::RGBA8, 1, 1, 4, "RGBA8"); break;
     case 0x0c: set(TexFormat::BGRA8, 1, 1, 4, "BGRA8"); break;
     case 0x1a: set(TexFormat::BC1, 4, 4, 8, "BC1"); break;
@@ -111,6 +113,49 @@ bool Bntx::mip_linear(int t, int mip, int layer, Bytes &out, uint32_t &w, uint32
             std::memcpy(&out[y * row + x], src + gob_offset(x, y, width_gobs, bh), n);
         }
     return true;
+}
+
+bool Bntx::mip_store(int t, int mip, int layer, const Bytes &in, std::string &err) {
+    if (t < 0 || t >= (int)tex.size()) { err = "no such texture"; return false; }
+    const TexInfo &ti = tex[t];
+    TexFormat f = tex_format(ti.format);
+    if (f.kind == TexFormat::Unknown || mip < 0 || mip >= (int)ti.mips) { err = "no such mip / format"; return false; }
+    uint32_t w = std::max(1u, ti.width >> mip), h = std::max(1u, ti.height >> mip);
+    size_t wb = (w + f.bw - 1) / f.bw, hb = (h + f.bh - 1) / f.bh, row = wb * f.bpp;
+    if (in.size() != row * hb) { err = "the image isn't that mip's size"; return false; }
+    size_t base = (size_t)ti.mip_offsets[mip];
+    if (layer > 0) base += (size_t)layer * (ti.image_size / ti.layers);
+    if (ti.tile == 1) {
+        size_t pitch = (row + 31) / 32 * 32;
+        if (base + pitch * (hb - 1) + row > file.size()) { err = "texture data cut short"; return false; }
+        for (size_t y = 0; y < hb; y++) std::memcpy(&file[base + y * pitch], &in[y * row], row);
+        return true;
+    }
+    size_t bh = mip_block_height(hb, (size_t)1 << ti.bh_log2), width_gobs = (row + 63) / 64;
+    size_t size = width_gobs * 512 * bh * ((hb + 8 * bh - 1) / (8 * bh));
+    if (base + size > file.size()) { err = "texture data cut short"; return false; }
+    for (size_t y = 0; y < hb; y++)
+        for (size_t x = 0; x < row; x += 16) std::memcpy(&file[base + gob_offset(x, y, width_gobs, bh)], &in[y * row + x], std::min<size_t>(16, row - x));
+    return true;
+}
+
+float half_to_float(uint16_t h) {
+    uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? std::ldexp((float)m, -24) : e == 31 ? (m ? NAN : INFINITY) : std::ldexp((float)(m | 1024), (int)e - 25);
+    return s ? -v : v;
+}
+
+uint16_t float_to_half(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    uint32_t s = (x >> 16) & 0x8000;
+    int e = (int)((x >> 23) & 255) - 127 + 15;
+    uint32_t m = x & 0x7fffff;
+    if (e <= 0) return (uint16_t)s;  // (too small: zero)
+    if (e >= 31) return (uint16_t)(s | 0x7c00);
+    uint32_t r = s | (uint32_t)e << 10 | m >> 13;
+    if (m & 0x1000) r++;  // (rounded)
+    return (uint16_t)r;
 }
 
 // ---- block decoders ----
@@ -282,6 +327,16 @@ bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w,
             case TexFormat::BGRA8: o[0] = s[2], o[1] = s[1], o[2] = s[0], o[3] = s[3]; break;
             case TexFormat::R8: o[0] = o[1] = o[2] = s[0]; break;
             case TexFormat::RG8: o[0] = s[0], o[1] = s[1], o[2] = 0; break;
+            case TexFormat::R16F: {  // (a height 0..1, shown grey)
+                float v = half_to_float((uint16_t)(s[0] | s[1] << 8));
+                o[0] = o[1] = o[2] = (uint8_t)std::clamp(v * 255.0f, 0.0f, 255.0f);
+                break;
+            }
+            case TexFormat::RGB10A2: {
+                uint32_t v = (uint32_t)s[0] | s[1] << 8 | s[2] << 16 | (uint32_t)s[3] << 24;
+                o[0] = (uint8_t)((v & 1023) >> 2), o[1] = (uint8_t)(((v >> 10) & 1023) >> 2), o[2] = (uint8_t)(((v >> 20) & 1023) >> 2), o[3] = (uint8_t)((v >> 30) * 85);
+                break;
+            }
             default: err = "format not decoded"; return false;
             }
         }

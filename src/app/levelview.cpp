@@ -3,6 +3,7 @@
 #include "../formats/events.h"
 #include "../formats/message.h"
 #include "../formats/npc.h"
+#include "../formats/terrain.h"
 #include "../formats/za_events.h"
 
 #include "evplay.h"
@@ -553,6 +554,95 @@ bool LevelView::set_npc_name(Game &g, int k, uint64_t name_label) {
                            [changed] { for (auto &[d, i, b, a] : changed) messages().set(d, i, a); }});
     status = "Name set" + (changed.empty() ? std::string() : ": " + std::to_string(changed.size()) + " of its lines' name boxes too");
     return true;
+}
+
+// ---- terrain sculpting (Arceus)
+void LevelView::sculpt_ui(Game &g) {
+    if (!level_ || g.kind() != GameKind::Arceus) return;
+    if (ImGui::Checkbox("Sculpt", &sculpt_) && sculpt_) {
+        std::string err;
+        if (terrain_edit().area() != level_->scene_path && !terrain_edit().load(g, level_->scene_path, err)) sculpt_ = false, status = "Can't sculpt: " + err;
+        else status = "Sculpt: hold the left button on the terrain (its heights, as drawn and as walked on, and its normal map)";
+    }
+    ImGui::SetItemTooltip("Raise, lower, smooth or flatten the terrain with the mouse (Ctrl+S saves it into the mod)");
+    if (!sculpt_) return;
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    ImGui::Combo("##sm", &sculpt_mode_, "Raise\0Lower\0Smooth\0Flatten\0");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110);
+    ImGui::SliderFloat("##sr", &sculpt_radius_, 1, 60, "radius %.0f m");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(130);
+    ImGui::SliderFloat("##ss", &sculpt_strength_, 0.2f, 20, sculpt_mode_ >= 2 ? "strength %.1f" : "%.1f m/s");
+}
+
+void LevelView::sculpt_at(Game &g, const float p[3], float dt) {
+    TerrainEdit &te = terrain_edit();
+    std::string err;
+    if (te.area() != level_->scene_path && !te.load(g, level_->scene_path, err)) { status = err; sculpt_ = false; return; }
+    if (!stroking_) {
+        stroking_ = true;
+        stroke_before_.clear();
+        sculpt_level_ = te.height_at(p[0], p[2]);  // (flatten: to where the stroke began)
+    }
+    auto mode = (TerrainEdit::Mode)sculpt_mode_;
+    float st = mode == TerrainEdit::Raise || mode == TerrainEdit::Lower ? sculpt_strength_ * dt : std::min(1.0f, sculpt_strength_ * dt);
+    // (the chunks it will touch, as they were, kept once a stroke)
+    for (size_t k = 0; k < te.chunks().size(); k++) {
+        const TerrainChunk &c = te.chunks()[k];
+        if (p[0] + sculpt_radius_ < c.ox || p[2] + sculpt_radius_ < c.oz || p[0] - sculpt_radius_ > c.ox + (c.nx - 1) * c.cx ||
+            p[2] - sculpt_radius_ > c.oz + (c.nz - 1) * c.cz) continue;
+        if (std::none_of(stroke_before_.begin(), stroke_before_.end(), [&](const ChunkState &s) { return s.chunk == (int)k; }))
+            stroke_before_.push_back(ChunkState{(int)k, c.hf, c.lh, c.ln});
+    }
+    for (const TerrainEdit::Changed &ch : te.brush(p[0], p[2], sculpt_radius_, st, mode, sculpt_level_)) sculpt_refresh(ch.chunk, ch.x0, ch.z0, ch.x1, ch.z1);
+}
+
+void LevelView::sculpt_refresh(int chunk, uint32_t x0, uint32_t z0, uint32_t x1, uint32_t z1) {
+    TerrainEdit &te = terrain_edit();
+    if (chunk < 0 || chunk >= (int)te.chunks().size() || !level_) return;
+    const TerrainChunk &c = te.chunks()[(size_t)chunk];
+    for (const LevelObject &o : level_->objects) {
+        if (o.type != "terrain" || o.model != c.base + ".trhf" || o.model_id < 0 || o.model_id >= (int)gpu_.size()) continue;
+        GpuModel &gm = gpu_[(size_t)o.model_id];
+        if (!gm.ok || gm.pos.size() != (size_t)c.nx * c.nz * 3) continue;  // (a mesh of every sample: rows map one to one)
+        ls_glBindBuffer(GL_ARRAY_BUFFER, gm.vbo);
+        std::vector<float> row((size_t)(x1 - x0 + 1) * 8);
+        for (uint32_t z = z0; z <= z1; z++) {
+            for (uint32_t x = x0; x <= x1; x++) {
+                float y = c.height(x, z), *v = &row[(size_t)(x - x0) * 8];
+                float dx = (c.height(std::min(x + 1, c.nx - 1), z) - c.height(x ? x - 1 : 0, z)) / (2 * c.cx);
+                float dz = (c.height(x, std::min(z + 1, c.nz - 1)) - c.height(x, z ? z - 1 : 0)) / (2 * c.cz);
+                float l = std::sqrt(dx * dx + 1 + dz * dz);
+                v[0] = x * c.cx, v[1] = y, v[2] = z * c.cz, v[3] = -dx / l, v[4] = 1 / l, v[5] = -dz / l;
+                v[6] = (float)x / (float)(c.nx - 1), v[7] = (float)z / (float)(c.nz - 1);
+                gm.pos[((size_t)z * c.nx + x) * 3 + 1] = y;  // (picking sees it too)
+            }
+            ls_glBufferSubData(GL_ARRAY_BUFFER, (long)(((size_t)z * c.nx + x0) * 32), (long)(row.size() * 4), row.data());
+        }
+    }
+}
+
+void LevelView::sculpt_end() {
+    stroking_ = false;
+    TerrainEdit &te = terrain_edit();
+    std::vector<ChunkState> before = std::move(stroke_before_), after;
+    for (const ChunkState &s : before) {
+        const TerrainChunk &c = te.chunks()[(size_t)s.chunk];
+        after.push_back(ChunkState{s.chunk, c.hf, c.lh, c.ln});
+    }
+    if (before.empty()) return;
+    auto put = [this](const std::vector<ChunkState> &v) {
+        TerrainEdit &t = terrain_edit();
+        for (const ChunkState &s : v) {
+            if (s.chunk >= (int)t.chunks().size()) continue;
+            TerrainChunk &c = t.chunks()[(size_t)s.chunk];
+            c.hf = s.hf, c.lh = s.lh, c.ln = s.ln, c.dirty = true;
+            sculpt_refresh(s.chunk, 0, 0, c.nx - 1, c.nz - 1);
+        }
+    };
+    undo_stack().push({"sculpt the terrain", UndoOwner::Level, [put, before] { put(before); }, [put, after] { put(after); }});
 }
 
 // (an addition to the event files: undone by putting their bytes back)
@@ -1554,6 +1644,10 @@ bool LevelView::window(Game &g) {
         flow(ImGui::CalcTextSize(nav_status_.c_str()).x);
         ImGui::TextDisabled("%s", nav_status_.c_str());
     }
+    if (g.kind() == GameKind::Arceus) {
+        flow(tick_w("Sculpt"));
+        sculpt_ui(g);
+    }
     flow(button_w("Frame (F)"));
     if (ImGui::Button("Frame (F)")) frame_selection();
     flow(button_w(" ? "));
@@ -1694,7 +1788,29 @@ bool LevelView::window(Game &g) {
         on_gizmo = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
     }
     if (route_npc_ >= 0) route_ui(g, at.x, at.y, w, h);
-    if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && route_npc_ >= 0) {  // (a route's next point)
+    if (sculpt_ && g.kind() == GameKind::Arceus) {  // (sculpting: the left button paints the brush; its circle on the ground)
+        float p[3];
+        bool on = hovered && pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h, p) >= 0;
+        if (on) {
+            float view[16], proj[16], vp[16];
+            view_proj(w, h, view, proj);
+            mat_mul(proj, view, vp);
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            ImVec2 pts[48];
+            int n = 0;
+            for (int k = 0; k < 48; k++) {
+                float a = k / 48.0f * 6.2831853f, q[3] = {p[0] + std::cos(a) * sculpt_radius_, 0, p[2] + std::sin(a) * sculpt_radius_};
+                float hh = terrain_edit().loaded() ? terrain_edit().height_at(q[0], q[2]) : NAN;
+                q[1] = std::isnan(hh) ? p[1] : hh + 0.2f;
+                float c[4];
+                for (int r = 0; r < 4; r++) c[r] = vp[r] * q[0] + vp[4 + r] * q[1] + vp[8 + r] * q[2] + vp[12 + r];
+                if (c[3] > 0.05f) pts[n++] = ImVec2(at.x + (c[0] / c[3] * 0.5f + 0.5f) * w, at.y + (0.5f - c[1] / c[3] * 0.5f) * h);
+            }
+            if (n > 2) dl->AddPolyline(pts, n, IM_COL32(255, 220, 90, 230), ImDrawFlags_Closed, 2.0f);
+        }
+        if (on && !on_gizmo && ImGui::IsMouseDown(ImGuiMouseButton_Left)) sculpt_at(g, p, io.DeltaTime);
+        if (stroking_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) sculpt_end();
+    } else if (hovered && !on_gizmo && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && route_npc_ >= 0) {  // (a route's next point)
         float p[3];
         if (pick(io.MousePos.x - at.x, io.MousePos.y - at.y, w, h, p) >= 0) {
             snap_to_nav(p);
