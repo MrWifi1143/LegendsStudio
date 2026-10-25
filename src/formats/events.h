@@ -88,6 +88,14 @@ struct EvScriptEdit {
     LuaListing listing;
     std::vector<LuaMethod> methods;  // (the event class's own)
     bool dirty = false;
+    std::map<std::string, std::string> sources;  // (method name -> the Lua source the user wrote for it, when any)
+};
+
+// a command a script's chunk defines (r20.MessageCommand.ChrMsgAuto = function(a0, a1, a2...)): what its code can call
+struct EvCommandInfo {
+    std::string cls, name;  // "MessageCommand", "ChrMsgAuto"
+    int nparams = 0;
+    bool varargs = false;
 };
 
 // a trigger to write: what starts it, its conditions (kind, comparison, work / from / to), its actions (kind, arguments)
@@ -153,6 +161,19 @@ public:
     // a value of it changed (in place, or a constant of its own when others share it); the listing and text follow
     bool set_value(EvScriptEdit &e, const LuaKRef &r, const LuaConst &v, std::string &err);
     const LuaConst *value(const EvScriptEdit &e, const LuaKRef &r) const;
+    // ---- the script editor: a method of the script written as Lua and compiled into its bytecode
+    // the commands its own chunk defines (each script carries only the commands it uses), by class then name
+    std::vector<EvCommandInfo> script_commands(Game &g, const std::string &script);
+    // the method's code compiled from source and put in its place (the wrapper: a0 / self the event, H("name") a name
+    // hash, r20.<Class>.<Command>(...) the commands, _ENV for _G and coroutine; Body ends with return 0). The source is
+    // kept in e.sources and saved beside the mod. err: Lua's message, its line the source's own
+    bool set_method_source(Game &g, const std::string &script, const std::string &method, const std::string &source, std::string &err);
+    // the user's source for it (own = true), else a starter: its decompiled statements as comments, then return 0
+    std::string method_source(Game &g, const std::string &script, const std::string &method, bool &own);
+    const LuaProto *method_code(const EvScriptEdit &e, const std::string &method) const;  // (its function; nullptr no such method)
+    // a method's code and source put back (undo / redo): own false - no source of the user's
+    void restore_method(EvScriptEdit &e, const std::string &method, const LuaProto &code, const std::string &source, bool own);
+    std::string sources_dir(const Game &g) const;  // (<mods>/<name>/legends-studio/scripts, beside the mod's romfs; "" no mod)
     bool line_ref(Game &g, const std::string &label, std::string &file, size_t &line);  // (a message label's file and line)
     bool dirty() const {
         if (!dirty_.empty()) return true;
@@ -202,6 +223,8 @@ private:
     void parse_triggers(const std::string &file);
     void parse_phases();
     void after_load(Game &g, std::string &err);
+    void relist(EvScriptEdit &e);                   // (its code changed: listing, methods, the readable view again; dirty)
+    void load_sources(const Game &g, EvScriptEdit &e);  // (the user's saved sources for its methods, from sources_dir)
     bool loaded_ = false;
     std::vector<EvScript> scripts_;
     std::vector<EvTrigger> triggers_;

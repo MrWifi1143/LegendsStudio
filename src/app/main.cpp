@@ -1456,6 +1456,7 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--event-phase")) events_show_phases(std::atoi(argv[i + 1]));  // (the i-th story phase)
     }
     if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
+    if (std::getenv("LS_TEST_SCRIPTEDIT") && g.game) events_test_scriptedit(*g.game);  // ("<script>|<method>|<lua file>")
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
     if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();

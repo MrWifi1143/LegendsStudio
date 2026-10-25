@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <set>
 
@@ -301,6 +302,7 @@ bool EventData::new_script(Game &g, const std::string &from, const std::string &
     dirty_.insert(kScriptRecords);
     // the script: from's code with its class named for the new one
     EvScriptEdit e = *src;
+    e.sources.clear();  // (sources written for from's methods are from's)
     std::vector<LuaProto *> st{&e.code};
     int renamed = 0;
     while (!st.empty()) {
@@ -501,6 +503,54 @@ int upvalue_reading(const LuaProto &f, const std::string &key) {
     }
     return -1;
 }
+
+// the same, looked for in its inner functions too (a method compiled here reads the package in its H(): that one's
+// upvalue is one of f's own when it isn't a local of f's)
+int upvalue_reading_deep(const LuaProto &f, const std::string &key) {
+    int i = upvalue_reading(f, key);
+    if (i >= 0) return i;
+    for (const LuaProto &c : f.protos) {
+        int j = upvalue_reading_deep(c, key);
+        if (j >= 0 && j < (int)c.upvals.size() && c.upvals[(size_t)j].first == 0) return c.upvals[(size_t)j].second;
+    }
+    return -1;
+}
+
+void strip_debug(LuaProto &f) {  // (like the game's: no source, lines, local or upvalue names)
+    f.source.clear(), f.lines.clear(), f.locals.clear();
+    f.upnames = std::vector<std::string>(f.upvals.size());
+    for (LuaProto &c : f.protos) strip_debug(c);
+}
+
+// a chunk "local r20\nreturn function(a0) ... end" compiled, and its function put in place of `into` (a method of a
+// script), its upvalues those of `into` (r20: the command package, _ENV). what: the script, for the error.
+// new_walk_event's and set_method_source's
+bool replace_method(LuaProto *into, const std::string &chunk_src, const std::string &what, std::string &err) {
+    int up_pkg = upvalue_reading_deep(*into, "_FnvHash"), up_env = upvalue_reading_deep(*into, "FnvHash64");
+    if (up_pkg < 0) up_pkg = upvalue_reading_deep(*into, "FieldObjectCommand");
+    if (up_env < 0) up_env = upvalue_reading_deep(*into, "_G");
+    if (up_pkg < 0 || up_env < 0) { err = what + "'s code isn't as expected"; return false; }
+    LuaProto chunk;
+    if (!lua_compile(chunk_src, chunk, err)) return false;
+    if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
+    LuaProto fn = chunk.protos[0];
+    std::vector<std::pair<uint8_t, uint8_t>> ups;
+    for (size_t i = 0; i < fn.upvals.size(); i++) {
+        std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
+        if (nm == "r20") ups.push_back(into->upvals[(size_t)up_pkg]);
+        else if (nm == "_ENV") ups.push_back(into->upvals[(size_t)up_env]);
+        else { err = "an upvalue it can't have: " + nm; return false; }
+    }
+    fn.upvals = ups;
+    strip_debug(fn);
+    *into = std::move(fn);
+    return true;
+}
+
+// the wrapper a method's source is compiled in: a0 / self the event, H("name") a name hash (the chunk's r20 the
+// command package, FnvHash64 through _ENV). The source's line 1 is the chunk's 5th
+const char *kSourcePrelude = "local r20\nreturn function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n";
+const int kPreludeLines = 4;
 }  // namespace
 
 bool EventData::new_walk_event(Game &g, const std::string &name, const std::string &npc, const std::vector<std::array<float, 3>> &pts,
@@ -542,26 +592,7 @@ bool EventData::new_walk_event(Game &g, const std::string &name, const std::stri
     auto hash = [](const std::string &s) { return "r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(\"" + s + "\"))"; };
     // compiles fn's source and puts it in place of `into`, its upvalues those of `into` (r20: the command package, _ENV)
     auto replace = [&](LuaProto *into, const std::string &body_src) {
-        int up_pkg = upvalue_reading(*into, "_FnvHash"), up_env = upvalue_reading(*into, "FnvHash64");
-        if (up_pkg < 0) up_pkg = upvalue_reading(*into, "FieldObjectCommand");
-        if (up_env < 0) up_env = upvalue_reading(*into, "_G");
-        if (up_pkg < 0 || up_env < 0) { err = from + "'s code isn't as expected"; return false; }
-        LuaProto chunk;
-        if (!lua_compile("local r20\nreturn function(a0)\n" + body_src + "end\n", chunk, err)) return false;
-        if (chunk.protos.empty()) { err = "nothing compiled"; return false; }
-        LuaProto fn = chunk.protos[0];
-        std::vector<std::pair<uint8_t, uint8_t>> ups;
-        for (size_t i = 0; i < fn.upvals.size(); i++) {
-            std::string nm = i < fn.upnames.size() ? fn.upnames[i] : "";
-            if (nm == "r20") ups.push_back(into->upvals[(size_t)up_pkg]);
-            else if (nm == "_ENV") ups.push_back(into->upvals[(size_t)up_env]);
-            else { err = "an upvalue it can't have: " + nm; return false; }
-        }
-        fn.upvals = ups;
-        fn.upnames = std::vector<std::string>(ups.size());  // (stripped like the game's)
-        fn.source.clear(), fn.lines.clear(), fn.locals.clear();
-        *into = std::move(fn);
-        return true;
+        return replace_method(into, "local r20\nreturn function(a0)\n" + body_src + "end\n", from, err);
     };
     char buf[512];
     if (opt.realtime) {  // (PreBody: the NPC leading, and its come-back lines or none)
@@ -856,9 +887,129 @@ EvScriptEdit *EventData::script_edit(Game &g, const std::string &name) {
         e.listing = lua_listing(e.code);
         std::string want = lower(script_class(name));
         for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == want) e.methods.push_back(m);
+        load_sources(g, e);
         return &edits_.emplace(name, std::move(e)).first->second;
     }
     return nullptr;
+}
+
+void EventData::relist(EvScriptEdit &e) {
+    e.listing = lua_listing(e.code);
+    e.methods.clear();
+    std::string want = lower(script_class(e.name));
+    for (const LuaMethod &m : e.listing.methods) if (lower(m.cls) == want) e.methods.push_back(m);
+    e.dirty = true;
+    text_.erase(e.name);  // (the readable view: made again from the edited code)
+}
+
+std::string EventData::sources_dir(const Game &g) const {
+    std::string m = g.mod();
+    while (m.size() > 1 && m.back() == '/') m.pop_back();
+    if (m.empty()) return "";
+    std::filesystem::path p = std::filesystem::path(m).parent_path();  // (the mod's folder: its romfs's parent)
+    return ((p.empty() ? std::filesystem::path(".") : p) / "legends-studio" / "scripts").string();
+}
+
+void EventData::load_sources(const Game &g, EvScriptEdit &e) {
+    std::string dir = sources_dir(g), pre = e.name + ".";  // (<script>.<method>.lua)
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
+    for (const auto &f : std::filesystem::directory_iterator(dir, ec)) {
+        std::string fn = f.path().filename().string();
+        if (fn.rfind(pre, 0) != 0 || fn.size() < pre.size() + 5 || fn.compare(fn.size() - 4, 4, ".lua") != 0) continue;
+        Bytes b;
+        if (read_file(f.path().string(), b)) e.sources[fn.substr(pre.size(), fn.size() - pre.size() - 4)] = std::string(b.begin(), b.end());
+    }
+}
+
+const LuaProto *EventData::method_code(const EvScriptEdit &e, const std::string &method) const {
+    for (const LuaMethod &m : e.methods) if (m.name == method) return lua_proto(e.code, m.path);
+    return nullptr;
+}
+
+void EventData::restore_method(EvScriptEdit &e, const std::string &method, const LuaProto &code, const std::string &source, bool own) {
+    for (const LuaMethod &m : e.methods)
+        if (m.name == method) if (LuaProto *p = proto_at(e.code, m.path)) *p = code;
+    if (own) e.sources[method] = source;
+    else e.sources.erase(method);
+    relist(e);
+}
+
+bool EventData::set_method_source(Game &g, const std::string &script, const std::string &method, const std::string &source, std::string &err) {
+    EvScriptEdit *e = script_edit(g, script);
+    if (!e) { err = "no script " + script; return false; }
+    LuaProto *into = nullptr;
+    for (const LuaMethod &m : e->methods) if (m.name == method) into = proto_at(e->code, m.path);
+    if (!into) { err = script_class(script) + " has no method " + method; return false; }
+    if (!replace_method(into, kSourcePrelude + source + "\nend\n", script, err)) {
+        // Lua's "legends_studio:7: ... near ..." -> "line 3: ..." (the wrapper's lines before the source's taken off; an
+        // error at the wrapper's own end - a stray end in the source - told at the source's last line)
+        static const std::regex at(R"(legends_studio:(\d+):)");
+        std::smatch m;
+        int last = std::max(1, (int)std::count(source.begin(), source.end(), '\n') + (source.empty() || source.back() != '\n'));
+        if (std::regex_search(err, m, at)) err = "line " + std::to_string(std::clamp(std::atoi(m[1].str().c_str()) - kPreludeLines, 1, last)) + ":" + m.suffix().str();
+        return false;
+    }
+    e->sources[method] = source;
+    relist(*e);
+    return true;
+}
+
+std::string EventData::method_source(Game &g, const std::string &script, const std::string &method, bool &own) {
+    own = false;
+    EvScriptEdit *e = script_edit(g, script);
+    if (!e) return "";
+    auto it = e->sources.find(method);
+    if (it != e->sources.end()) { own = true; return it->second; }
+    // a starter: what the method does now, each statement a comment (a converter to source is on its way), then return 0
+    std::string out;
+    for (const LuaMethod &m : e->methods) {
+        if (m.name != method) continue;
+        auto st = e->listing.stmts.find(m.path);
+        if (st == e->listing.stmts.end()) continue;
+        for (const LuaStmt &s : st->second)
+            for (size_t a = 0; a <= s.text.size();) {
+                size_t z = s.text.find('\n', a);
+                if (z == std::string::npos) z = s.text.size();
+                out += (out.empty() ? "" : "\n") + std::string("-- ") + std::string((size_t)s.depth * 2, ' ') + s.text.substr(a, z - a);
+                a = z + 1;
+            }
+    }
+    return out + "\n\nreturn 0";
+}
+
+std::vector<EvCommandInfo> EventData::script_commands(Game &g, const std::string &script) {
+    std::vector<EvCommandInfo> out;
+    EvScriptEdit *e = script_edit(g, script);
+    if (!e) return out;
+    std::string src = lua_decompile(e->code);
+    // the package table's name (r20 mostly: the one _FnvHash is in), then its 'r20["Cls"]["Name"] = function(a0, ...)'
+    // lines at the chunk's top (the keys shown as .Name when the decompiler could: both forms)
+    static const std::regex pkg_re(R"rx((\br\d+)(?:\._FnvHash\b|\["_FnvHash"\]))rx"),
+        def(R"rx(^\s*(r\d+)(?:\.([A-Za-z_]\w*)|\["([A-Za-z_]\w*)"\])(?:\.([A-Za-z_]\w*)|\["([A-Za-z_]\w*)"\]) = function\(([^)]*)\)\s*$)rx");
+    std::smatch m;
+    std::string pkg;
+    if (std::regex_search(src, m, pkg_re)) pkg = m[1].str();
+    std::set<std::pair<std::string, std::string>> seen;
+    for (size_t a = 0; a < src.size();) {
+        size_t z = src.find('\n', a);
+        if (z == std::string::npos) z = src.size();
+        std::string l = src.substr(a, z - a);
+        a = z + 1;
+        if (l.find(" = function(") == std::string::npos || !std::regex_match(l, m, def)) continue;
+        if (!pkg.empty() && m[1].str() != pkg) continue;
+        EvCommandInfo c;
+        c.cls = m[2].matched ? m[2].str() : m[3].str();
+        c.name = m[4].matched ? m[4].str() : m[5].str();
+        if (!seen.insert({c.cls, c.name}).second) continue;
+        std::string args = m[6].str();
+        c.varargs = args.find("...") != std::string::npos;
+        for (size_t i = 0; i < args.size(); i++)
+            if (args[i] == 'a' && (i == 0 || args[i - 1] == ' ' || args[i - 1] == ',')) c.nparams++;
+        out.push_back(c);
+    }
+    std::sort(out.begin(), out.end(), [](const EvCommandInfo &x, const EvCommandInfo &y) { return x.cls != y.cls ? x.cls < y.cls : x.name < y.name; });
+    return out;
 }
 
 const LuaConst *EventData::value(const EvScriptEdit &e, const LuaKRef &r) const {
@@ -901,6 +1052,11 @@ bool EventData::save(Game &g, std::string &err) {
         if (fi < 0) fi = g.add_file(e.path);  // (a new script)
         g.names().add(e.path), g.refresh_names();
         if (!g.write_mod(g.files()[fi], lua_write(e.code), err)) return false;
+        std::string dir = sources_dir(g);  // (the user's source for a method: kept beside the mod, shown again when it's opened)
+        for (const auto &[method, src] : e.sources) {
+            std::string f = dir + "/" + e.name + "." + method + ".lua";
+            if (!dir.empty() && !write_file(f, (const uint8_t *)src.data(), src.size())) { err = "can't write " + f; return false; }
+        }
         e.dirty = false;
     }
     return true;

@@ -648,6 +648,22 @@ int main(int argc, char **argv) {
             // --mod <dir> events newscript <from> <name>: a new event script, a copy of from's (its class renamed)
             if (!ed.new_script(g, argv[a + 3], argv[a + 4], err) || !ed.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s made from %s - saved\n", argv[a + 4], argv[a + 3]);
+        } else if (cmd == "events" && argc - a > 5 && std::string(argv[a + 2]) == "setcode") {
+            // --mod <dir> events setcode <script> <method> <file.lua>: the method's code compiled from the file's Lua (the
+            // script editor's: self / a0 the event, H("name") a name hash, r20.<Class>.<Command>(...); Body ends return 0)
+            Bytes src;
+            if (!read_file(argv[a + 5], src)) { std::fprintf(stderr, "can't read %s\n", argv[a + 5]); return 1; }
+            if (!ed.set_method_source(g, argv[a + 3], argv[a + 4], std::string(src.begin(), src.end()), err) || !ed.save(g, err)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                return 1;
+            }
+            std::printf("%s.%s compiled - saved\n%s", argv[a + 3], argv[a + 4], ed.script_text(g, argv[a + 3]).c_str());
+        } else if (cmd == "events" && argc - a > 3 && std::string(argv[a + 2]) == "commands") {
+            // events commands <script>: the commands its chunk defines (all its code can call), with their parameter counts
+            if (!ed.script_edit(g, argv[a + 3])) { std::fprintf(stderr, "no script %s\n", argv[a + 3]); return 1; }
+            std::vector<EvCommandInfo> cs = ed.script_commands(g, argv[a + 3]);
+            for (const EvCommandInfo &c : cs) std::printf("%s.%s  %d%s\n", c.cls.c_str(), c.name.c_str(), c.nparams, c.varargs ? " + ..." : "");
+            std::printf("%zu commands\n", cs.size());
         } else if (cmd == "events" && argc - a > 4 && std::string(argv[a + 2]) == "addtrigger") {
             // --mod <dir> events addtrigger <where> <n>: a copy of the n-th trigger there, added to its file
             auto ts = ed.triggers_at(argv[a + 3]);
