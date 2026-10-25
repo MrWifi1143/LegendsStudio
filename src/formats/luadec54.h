@@ -67,6 +67,10 @@ std::string lua54_rename(const std::string &text, const Lua54Rename &rename);  /
 // one instruction's fields (sbx, sj, sb, sc: signed, their offsets taken off); op: lua54_op_name's index
 struct Lua54Ins { int op, a, k, b, c, bx, sbx, sj, sb, sc; };
 Lua54Ins lua54_decode(uint32_t i);
+// instructions made: iABC (k the flag bit), iABx, isJ (a jump by sj)
+uint32_t lua54_abc(int op, int a, int b, int c, int k = 0);
+uint32_t lua54_abx(int op, int a, int bx);
+uint32_t lua54_sj(int op, int sj);
 const char *lua54_op_name(int op);  // ("LOADK"; nullptr past the last)
 int lua54_op(const char *name);     // (the reverse: -1 unknown)
 

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 
 #include "../formats/message.h"
@@ -479,8 +480,67 @@ void trigger_rows(ZaEvents &ze, const std::vector<const ZaTrigger *> &ts) {
     }
 }
 
+// a new event: a copy of ev under its own name (formats/za_lua new_event), undoable; its triggers copied too when trig,
+// pointed at it. Selected
+bool new_event_from(Game &g, const std::string &ev, const std::string &name, bool trig, std::string &err) {
+    ZaLua &z = za_lua();
+    if (!z.load(g, err)) return false;
+    int serial = z.serial();
+    auto before = std::make_shared<ZaLua::Snapshot>(z.snapshot());
+    if (!z.new_event(ev, name, err)) return false;
+    auto after = std::make_shared<ZaLua::Snapshot>(z.snapshot());
+    g_script_gen++;
+    auto put = [serial](const std::shared_ptr<ZaLua::Snapshot> &s) {
+        if (za_lua().serial() != serial) return;
+        za_lua().restore(*s), g_script_gen++;
+    };
+    undo_stack().push({"new event " + name, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+    int nt = 0;
+    if (trig) {
+        ZaEvents &ze = za_events();
+        std::vector<std::pair<std::string, uint32_t>> ts;  // (pointers to triggers don't outlive a copy)
+        for (const ZaTrigger *t : ze.triggers_running(ev)) ts.push_back({t->path, t->entry});
+        for (auto &[path, entry] : ts) {
+            const ZaTrigger *t = nullptr;
+            for (const ZaTrigger &x : ze.triggers()) if (x.path == path && x.entry == entry) t = &x;
+            if (!t) continue;
+            Bytes tb = *ze.file_bytes(path);
+            int k = ze.duplicate_trigger(*t, err);
+            if (k < 0) continue;
+            ZaTrigger &c = const_cast<ZaTrigger &>(ze.triggers()[(size_t)k]);
+            for (ZaRule &r : c.rules)
+                for (ZaCmd &cmd : r.cmds)
+                    if (cmd.id == 22 && !cmd.params.empty() && cmd.params[0] == ev && !cmd.at_params.empty()) ze.set_string(c.path, cmd.at_params[0], cmd.params[0], name);
+            file_step("a trigger for " + name, path, tb), nt++;
+        }
+    }
+    g_za.group = group_of(name), g_za.sel = name;
+    g_status = "Event " + name + " made from " + ev + (nt ? ", with " + std::to_string(nt) + " trigger(s) running it" : std::string()) +
+               " - change it under Its script (Ctrl+S saves event_ik.blua and main.blua into the mod)";
+    err.clear();
+    return true;
+}
+
 void event_details(ZaEvents &ze, const std::string &ev) {
     ImGui::SeparatorText(ev.c_str());
+    {
+        static char nname[96];
+        static bool ntrig = true;
+        if (ImGui::SmallButton("New event from this one...")) std::snprintf(nname, sizeof nname, "%s_new", ev.c_str()), ImGui::OpenPopup("##zanewev");
+        ImGui::SetItemTooltip("An event of its own: a copy of this one's script under a new name, which triggers can run - then change its code and values");
+        if (ImGui::BeginPopup("##zanewev")) {
+            ImGui::SetNextItemWidth(300);
+            ImGui::InputText("name", nname, sizeof nname);
+            ImGui::Checkbox("its triggers too (running the new event)", &ntrig);
+            ImGui::SetItemTooltip("Copies of the triggers that start this event, starting the new one instead (then move them, or change what starts them)");
+            if (ImGui::Button("Make it")) {
+                std::string err;
+                if (!new_event_from(*g_game, ev, nname, ntrig, err)) g_status = "Not made: " + err;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
     ImGui::TextDisabled("Started by:");
     trigger_rows(ze, ze.triggers_running(ev));
     std::string flag = "flag_" + ev;  // (an event's own flag: what phases and quests wait for)
@@ -783,6 +843,17 @@ void za_events_window(Game &g, LevelView &lv) {
 }
 
 void za_events_select(const std::string &event) { g_za.group = group_of(event), g_za.sel = event; }
+
+// (tests: LS_TEST_ZANEW="<event>|<new name>" - a new event made as the button does, its triggers too)
+void za_events_test_new(Game &g) {
+    const char *spec = std::getenv("LS_TEST_ZANEW");
+    std::string s = spec ? spec : "", err;
+    size_t bar = s.find('|');
+    if (bar == std::string::npos) return;
+    if (!za_events().load(g, err)) { std::printf("new event test: %s\n", err.c_str()); return; }
+    bool ok = new_event_from(g, s.substr(0, bar), s.substr(bar + 1), true, err);
+    std::printf("new event test: %s\n", ok ? g_status.c_str() : err.c_str());
+}
 
 // (tests: LS_TEST_ZACODE="<event>|<method>|<lua file>" - that code applied through Apply's path)
 void za_events_test_code(Game &g) {

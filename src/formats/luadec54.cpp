@@ -1285,6 +1285,9 @@ std::string lua54_decompile_chunk(const Lua54Proto &main, const Lua54Rename &ren
 }
 
 Lua54Ins lua54_decode(uint32_t i) { return decode(i); }
+uint32_t lua54_abc(int op, int a, int b, int c, int k) { return (uint32_t)op | (uint32_t)a << 7 | (uint32_t)k << 15 | (uint32_t)b << 16 | (uint32_t)c << 24; }
+uint32_t lua54_abx(int op, int a, int bx) { return (uint32_t)op | (uint32_t)a << 7 | (uint32_t)bx << 15; }
+uint32_t lua54_sj(int op, int sj) { return (uint32_t)op | (uint32_t)(sj + 16777215) << 7; }
 const char *lua54_op_name(int op) { return op >= 0 && op < NOPS ? kOpName[op] : nullptr; }
 int lua54_op(const char *name) {
     for (int k = 0; k < NOPS; k++) if (!std::strcmp(kOpName[k], name)) return k;

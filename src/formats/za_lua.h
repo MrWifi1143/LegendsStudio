@@ -70,6 +70,14 @@ public:
     // it reads (the method's upvalues, any register of the chunk's main function its methods keep) found again, every
     // field it reads or calls checked to be one the game has. False (err: the compiler's message, the line in source)
     bool set_method_code(const std::string &event, const std::string &method, const std::string &source, std::string &err);
+    // a new event: a copy of event (its class's every function, the class id inside renamed) under name - its class
+    // built at the end of event_ik's main function as Haxe builds one, and name added to main.blua's factory (first),
+    // so a trigger running name makes it. Then edited like any other. False (err) when name is taken or not a name
+    bool new_event(const std::string &event, const std::string &name, std::string &err);
+    // (undo: both chunks as they were / are)
+    struct Snapshot { Lua54Proto ev, main; bool main_dirty = false; };
+    Snapshot snapshot() const { return Snapshot{ev_, main_, main_dirty_}; }
+    void restore(const Snapshot &s);
     const Lua54Proto *function(int fn) const { return fn >= 0 && fn < (int)ev_.protos.size() ? &ev_.protos[(size_t)fn] : nullptr; }
     void restore_function(int fn, const Lua54Proto &p);
     void reset() { *this = ZaLua(); }  // (another mod opened: read again on next use)
@@ -80,6 +88,8 @@ public:
     const Lua54Proto &main_chunk() const { return main_; }
 
 private:
+    void reindex();  // (the events, members, names: read again from the chunks)
+    bool main_dirty_ = false;
     void build_names();
     // a member's title, upvalue and parameter names (as script() writes it)
     std::string method_head(const std::string &cn, const Lua54Member &m, std::vector<std::string> &ups, std::vector<std::string> &params) const;

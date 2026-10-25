@@ -157,7 +157,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.39.0-alpha";
+static const char *kVersion = "0.40.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1320,7 +1320,7 @@ void save_all() {  // (Ctrl+S)
     }
     if (za_lua().dirty()) {
         any = true;
-        if (za_lua().save(*g.game, err)) logf("Saved the event scripts' values (event_ik.blua) into the mod");
+        if (za_lua().save(*g.game, err)) logf("Saved the event scripts (event_ik.blua; main.blua too when there are new events) into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     g.shown_dirty = true;
@@ -1693,6 +1693,7 @@ int main(int argc, char **argv) {
     if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
     if (std::getenv("LS_TEST_ZAVALUE") && g.game) za_events_test_value(*g.game);  // ("<event>|<statement>|<value #>|<value>")
     if (std::getenv("LS_TEST_ZACODE") && g.game) za_events_test_code(*g.game);
+    if (std::getenv("LS_TEST_ZANEW") && g.game) za_events_test_new(*g.game);
     if (std::getenv("LS_TEST_EVSAVE") && g.game) save_all();
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {

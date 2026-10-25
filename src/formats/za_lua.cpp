@@ -124,6 +124,22 @@ bool ZaLua::load(Game &g, std::string &err) {
     ZaLua z;
     if (!lua54_read(eb, z.ev_, err) || !lua54_read(mb, z.main_, err)) { err = "event scripts: " + err; return false; }
     *this = std::move(z);
+    for (const char *p : kMorePaths) {
+        Bytes b;
+        std::string e2;
+        Lua54Proto f;
+        if (read_path(g, p, b, e2) && lua54_read(b, f, e2)) more_.push_back(std::move(f));
+    }
+    static int loads = 0;
+    serial_ = ++loads;
+    reindex();
+    loaded_ = true;
+    return true;
+}
+
+void ZaLua::reindex() {
+    events_.clear(), event_at_.clear(), names_.clear(), refs_.clear(), by_class_.clear(), reg_names_.clear();
+    code_to_name_.clear(), code_to_id_.clear(), code_lits_.clear();
     // the factory: a string compared (EQ with the LOADK before it, or EQK), then within a few instructions a class
     // id and its "new"
     each_fn(main_, [&](const Lua54Proto &f) {
@@ -152,12 +168,6 @@ bool ZaLua::load(Game &g, std::string &err) {
             if (!cls.empty() && !event_at_.count(*nm)) event_at_[*nm] = events_.size(), events_.push_back(ZaLuaEvent{*nm, cls});
         }
     });
-    for (const char *p : kMorePaths) {
-        Bytes b;
-        std::string e2;
-        Lua54Proto f;
-        if (read_path(g, p, b, e2) && lua54_read(b, f, e2)) more_.push_back(std::move(f));
-    }
     {  // (event_ik's locals: "Boot" for the one __cast is stored into; "_hxClasses" for the one every class is)
         static const int SETFIELD = lua54_op("SETFIELD"), SETTABLE = lua54_op("SETTABLE"), LOADK = lua54_op("LOADK");
         std::map<int, std::set<std::string>> keys;
@@ -175,13 +185,165 @@ bool ZaLua::load(Game &g, std::string &err) {
             if (!reg_names_.count(r) && cls > 100) reg_names_[r] = "_hxClasses";
         }
     }
-    static int loads = 0;
-    serial_ = ++loads;
     ev_members_ = lua54_haxe_members(ev_);
     main_members_ = lua54_haxe_members(main_);
     for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);
     build_names();
-    loaded_ = true;
+}
+
+void ZaLua::restore(const Snapshot &s) {
+    ev_ = s.ev, main_ = s.main, main_dirty_ = s.main_dirty, dirty_ = true;
+    reindex();
+}
+
+namespace {
+std::string class_of(const ZaLua &z, const std::string &event);
+}
+
+bool ZaLua::new_event(const std::string &event, const std::string &name, std::string &err) {
+    if (!loaded_) { err = "the event scripts aren't read"; return false; }
+    std::string tmpl = class_of(*this, event);
+    if (tmpl.empty()) { err = "no event " + event; return false; }
+    bool ok_name = !name.empty() && (std::isalpha((unsigned char)name[0]) || name[0] == '_') &&
+                   std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum((unsigned char)c) || c == '_'; });
+    if (!ok_name) { err = "an event's name: letters, digits and _ (Ev_my_event_01)"; return false; }
+    if (this->event(name)) { err = name + " is taken"; return false; }
+    std::string id = id_of('C', fnv(kBasis, "event_ik." + name));  // (as the game's own: C + FNV-1a 64 of event_ik.<name>)
+    if (names_.count(id) || by_class_.count(id)) { err = name + "'s class is taken"; return false; }
+    static const int GETUPVAL = lua54_op("GETUPVAL"), LOADK = lua54_op("LOADK"), GETTABLE = lua54_op("GETTABLE"), SETTABLE = lua54_op("SETTABLE"),
+                     MOVE = lua54_op("MOVE"), CALL = lua54_op("CALL"), CLOSURE = lua54_op("CLOSURE"), LOADTRUE = lua54_op("LOADTRUE"),
+                     RETURN = lua54_op("RETURN"), EQ = lua54_op("EQ"), JMP = lua54_op("JMP"), GETFIELD = lua54_op("GETFIELD"),
+                     TAILCALL = lua54_op("TAILCALL");
+    Lua54Proto &m = ev_;
+    // the main function's registers Haxe builds classes with: its _hx_e (MOVE x+2 H; CALL - "_ENV[cls] = H()") and
+    // _hxClasses (SETTABLE R <cls> <class> - "R[cls] = cls"), found by the template's own lines
+    int kt = -1;
+    for (size_t k = 0; k < m.k.size() && kt < 0; k++) if (m.k[k].kind == LuaConst::Str && m.k[k].s == tmpl) kt = (int)k;
+    int hx_e = -1, hx_classes = -1;
+    std::map<int, std::string> held;  // (a register: the class id a LOADK put there)
+    for (size_t pc = 0; pc + 1 < m.code.size() && (hx_e < 0 || hx_classes < 0); pc++) {
+        Lua54Ins i = lua54_decode(m.code[pc]);
+        if (i.op == LOADK) { if (i.bx < (int)m.k.size() && m.k[(size_t)i.bx].kind == LuaConst::Str) held[i.a] = m.k[(size_t)i.bx].s; else held.erase(i.a); continue; }
+        if (i.op == MOVE && hx_e < 0 && held.count(i.a - 1) && held[i.a - 1] == tmpl) {
+            Lua54Ins c = lua54_decode(m.code[pc + 1]), st = pc + 2 < m.code.size() ? lua54_decode(m.code[pc + 2]) : Lua54Ins{};
+            if (c.op == CALL && c.a == i.a && st.op == SETTABLE && st.c == i.a) hx_e = i.b;
+        }
+        if (i.op == SETTABLE && hx_classes < 0 && held.count(i.b) && held[i.b] == tmpl && i.a < 57 && !i.k) hx_classes = i.a;
+        if (i.op != GETUPVAL && i.op != GETTABLE) held.erase(i.a);
+    }
+    if (kt < 0 || hx_e < 0 || hx_classes < 0) { err = event + "'s class isn't built as expected"; return false; }
+    // where: before the main function's last returns (and no jump goes past there)
+    size_t at = m.code.size();
+    while (at > 0 && lua54_decode(m.code[at - 1]).op == RETURN) at--;
+    for (size_t pc = 0; pc < at; pc++) {
+        Lua54Ins i = lua54_decode(m.code[pc]);
+        if (i.op == JMP && (long)pc + 1 + i.sj >= (long)at) { err = "event_ik's main function doesn't end as expected"; return false; }
+    }
+    auto K = [&](Lua54Proto &f, const std::string &s) {  // (a string constant's index: the one there, or a new one)
+        for (size_t k = 0; k < f.k.size(); k++) if (f.k[k].kind == LuaConst::Str && f.k[k].s == s) return (int)k;
+        LuaConst c;
+        c.kind = LuaConst::Str, c.s = s;
+        f.k.push_back(c);
+        return (int)f.k.size() - 1;
+    };
+    // the template's functions copied (its class id inside them: the new one's)
+    std::function<void(Lua54Proto &)> rename = [&](Lua54Proto &f) {
+        for (LuaConst &c : f.k) if (c.kind == LuaConst::Str && c.s == tmpl) c.s = id;
+        for (Lua54Proto &q : f.protos) rename(q);
+    };
+    std::vector<std::pair<Lua54Member, int>> copies;  // (the member, its copy's index in main's functions)
+    for (const Lua54Member &mb : members_of(tmpl)) {
+        if (mb.fn < 0 || mb.fn >= (int)m.protos.size()) continue;
+        Lua54Proto c = m.protos[(size_t)mb.fn];
+        rename(c);
+        m.protos.push_back(std::move(c));
+        copies.push_back({mb, (int)m.protos.size() - 1});
+    }
+    // the class built - the lines Haxe writes for one, in its order
+    int b = m.max_stack;
+    if (b + 6 > 250) { err = "event_ik's main function has no registers to spare"; return false; }
+    int kid = K(m, id), kproto = K(m, "prototype"), ktmpl = K(m, tmpl);
+    std::vector<uint32_t> code;
+    auto cls_in = [&](int r) { code.push_back(lua54_abc(GETUPVAL, r, 0, 0)), code.push_back(lua54_abx(LOADK, r + 1, kid)), code.push_back(lua54_abc(GETTABLE, r, r, r + 1)); };
+    auto set_kv = [&](int t, int key, int v) { code.push_back(lua54_abx(LOADK, t + 1, key)); (void)v; };
+    (void)set_kv;
+    // _ENV[id] = _hx_e()
+    code.push_back(lua54_abc(GETUPVAL, b, 0, 0)), code.push_back(lua54_abx(LOADK, b + 1, kid));
+    code.push_back(lua54_abc(MOVE, b + 2, hx_e, 0)), code.push_back(lua54_abc(CALL, b + 2, 1, 2)), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    for (auto &[mb, fi] : copies) {  // (statics: cls[key] = function)
+        if (mb.method) continue;
+        cls_in(b);
+        code.push_back(lua54_abx(LOADK, b + 1, K(m, mb.key))), code.push_back(lua54_abx(CLOSURE, b + 2, fi)), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    }
+    // _hxClasses[id] = cls
+    code.push_back(lua54_abx(LOADK, b, kid)), cls_in(b + 1), code.push_back(lua54_abc(SETTABLE, hx_classes, b, b + 1));
+    // cls.__name__ = true; cls.prototype = _hx_e()
+    cls_in(b), code.push_back(lua54_abx(LOADK, b + 1, K(m, "__name__"))), code.push_back(lua54_abc(LOADTRUE, b + 2, 0, 0)), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    cls_in(b), code.push_back(lua54_abx(LOADK, b + 1, kproto)), code.push_back(lua54_abc(MOVE, b + 2, hx_e, 0)), code.push_back(lua54_abc(CALL, b + 2, 1, 2));
+    code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    auto proto_in = [&](int r) { cls_in(r), code.push_back(lua54_abx(LOADK, r + 1, kproto)), code.push_back(lua54_abc(GETTABLE, r, r, r + 1)); };
+    for (auto &[mb, fi] : copies) {  // (methods: cls.prototype[key] = function)
+        if (!mb.method) continue;
+        proto_in(b);
+        code.push_back(lua54_abx(LOADK, b + 1, K(m, mb.key))), code.push_back(lua54_abx(CLOSURE, b + 2, fi)), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    }
+    // cls.prototype.__class__ = cls
+    proto_in(b), code.push_back(lua54_abx(LOADK, b + 1, K(m, "__class__"))), cls_in(b + 2), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    // cls.__super__ = <template>.__super__ (the template's own base)
+    int ksup = K(m, "__super__");
+    cls_in(b), code.push_back(lua54_abx(LOADK, b + 1, ksup));
+    code.push_back(lua54_abc(GETUPVAL, b + 2, 0, 0)), code.push_back(lua54_abx(LOADK, b + 3, ktmpl)), code.push_back(lua54_abc(GETTABLE, b + 2, b + 2, b + 3));
+    code.push_back(lua54_abx(LOADK, b + 3, ksup)), code.push_back(lua54_abc(GETTABLE, b + 2, b + 2, b + 3)), code.push_back(lua54_abc(SETTABLE, b, b + 1, b + 2));
+    // setmetatable(cls.prototype, getmetatable(<template>.prototype)) - its methods inherited as the template's are
+    code.push_back(lua54_abc(GETUPVAL, b, 0, 0)), code.push_back(lua54_abx(LOADK, b + 1, K(m, "setmetatable"))), code.push_back(lua54_abc(GETTABLE, b, b, b + 1));
+    proto_in(b + 1);
+    code.push_back(lua54_abc(GETUPVAL, b + 2, 0, 0)), code.push_back(lua54_abx(LOADK, b + 3, K(m, "getmetatable"))), code.push_back(lua54_abc(GETTABLE, b + 2, b + 2, b + 3));
+    code.push_back(lua54_abc(GETUPVAL, b + 3, 0, 0)), code.push_back(lua54_abx(LOADK, b + 4, ktmpl)), code.push_back(lua54_abc(GETTABLE, b + 3, b + 3, b + 4));
+    code.push_back(lua54_abx(LOADK, b + 4, kproto)), code.push_back(lua54_abc(GETTABLE, b + 3, b + 3, b + 4));
+    code.push_back(lua54_abc(CALL, b + 2, 2, 2)), code.push_back(lua54_abc(CALL, b, 3, 1));
+    // setmetatable(cls, {__index = <template>}): its static values (the main function's r57() sets them, before
+    // this) read through from the template's
+    static const int NEWTABLE = lua54_op("NEWTABLE"), EXTRAARG = lua54_op("EXTRAARG");
+    code.push_back(lua54_abc(GETUPVAL, b, 0, 0)), code.push_back(lua54_abx(LOADK, b + 1, K(m, "setmetatable"))), code.push_back(lua54_abc(GETTABLE, b, b, b + 1));
+    cls_in(b + 1);
+    code.push_back(lua54_abc(NEWTABLE, b + 2, 1, 0)), code.push_back(lua54_abx(EXTRAARG, 0, 0));
+    code.push_back(lua54_abx(LOADK, b + 3, K(m, "__index")));
+    code.push_back(lua54_abc(GETUPVAL, b + 4, 0, 0)), code.push_back(lua54_abx(LOADK, b + 5, ktmpl)), code.push_back(lua54_abc(GETTABLE, b + 4, b + 4, b + 5));
+    code.push_back(lua54_abc(SETTABLE, b + 2, b + 3, b + 4)), code.push_back(lua54_abc(CALL, b, 3, 1));
+    m.code.insert(m.code.begin() + (long)at, code.begin(), code.end());
+    m.max_stack = (uint8_t)(b + 6);
+    // the factory (main.blua): if a0 == name then return _ENV[id].new() end, first
+    const Lua54Proto *fp = nullptr;
+    std::vector<int> fpath;
+    {
+        int most = 0;
+        std::vector<int> path;
+        std::function<void(const Lua54Proto &)> go = [&](const Lua54Proto &f) {
+            int n = 0;
+            for (uint32_t c : f.code) {
+                Lua54Ins i = lua54_decode(c);
+                if (i.op == lua54_op("EQK") && i.b < (int)f.k.size() && f.k[(size_t)i.b].kind == LuaConst::Str && this->event(f.k[(size_t)i.b].s)) n++;
+            }
+            if (n > most) most = n, fpath = path, fp = &f;
+            for (size_t k = 0; k < f.protos.size(); k++) { path.push_back((int)k); go(f.protos[k]); path.pop_back(); }
+        };
+        go(main_);
+    }
+    if (!fp || fp->params < 1 || fp->vararg) { err = "main.blua's event factory isn't as expected"; return false; }
+    Lua54Proto *f = const_cast<Lua54Proto *>(lua54_proto(main_, fpath));
+    int knew = -1;
+    for (size_t k = 0; k < f->k.size() && k < 256; k++) if (f->k[k].kind == LuaConst::Str && f->k[k].s == "new") knew = (int)k;
+    if (knew < 0) { err = "main.blua's event factory isn't as expected (no \"new\")"; return false; }
+    std::vector<uint32_t> br = {
+        lua54_abx(LOADK, 1, K(*f, name)), lua54_abc(EQ, 0, 1, 0, 0), lua54_sj(JMP, 6),
+        lua54_abc(GETUPVAL, 1, 0, 0), lua54_abx(LOADK, 2, K(*f, id)), lua54_abc(GETTABLE, 1, 1, 2), lua54_abc(GETFIELD, 1, 1, knew),
+        lua54_abc(TAILCALL, 1, 1, 0), lua54_abc(RETURN, 1, 0, 0)};
+    f->code.insert(f->code.begin(), br.begin(), br.end());
+    if (f->max_stack < 3) f->max_stack = 3;
+    dirty_ = true, main_dirty_ = true;
+    reindex();
+    names_[id] = "event_ik." + name;  // (named: the factory names it too, should the hash candidates miss it)
+    if (!this->event(name)) { err = "the new event didn't read back"; return false; }
     return true;
 }
 
@@ -533,6 +695,13 @@ bool ZaLua::save(Game &g, std::string &err) {
     if (fi < 0) { err = std::string("no ") + kEventsPath; return false; }
     g.names().add(kEventsPath), g.refresh_names();
     if (!g.write_mod(g.files()[(size_t)fi], lua54_write(ev_), err)) return false;
+    if (main_dirty_) {  // (new events: the factory names them)
+        int mi = g.find(fnv1a64(kMainPath));
+        if (mi < 0) { err = std::string("no ") + kMainPath; return false; }
+        g.names().add(kMainPath), g.refresh_names();
+        if (!g.write_mod(g.files()[(size_t)mi], lua54_write(main_), err)) return false;
+        main_dirty_ = false;
+    }
     dirty_ = false;
     return true;
 }

@@ -495,6 +495,34 @@ int main(int argc, char **argv) {
         } else if (w == "chunk" && argc - a > 3) {  // (chunk main | events: the whole chunk decompiled, names resolved)
             bool ev = std::string(argv[a + 3]) == "events";
             std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);
+        } else if (w == "newevent" && argc - a > 4) {  // (--mod <dir> newevent <template event> <new name>: a copy of it, its own event; saved)
+            if (!z.new_event(argv[a + 3], argv[a + 4], err) || !z.save(g, err)) { std::fprintf(stderr, "not made: %s\n", err.c_str()); return 1; }
+            const ZaLuaEvent *e = z.event(argv[a + 4]);
+            std::printf("%s: class %s, %zu functions - saved (event_ik.blua, main.blua)\n%s", e->name.c_str(), e->cls.c_str(), z.members_of(e->cls).size(), z.script(e->name).c_str());
+        } else if (w == "factory") {  // (main.blua's function naming the events - the one comparing the most event names: where, a part of it)
+            std::vector<int> best;
+            int most = 0;
+            std::function<void(const Lua54Proto &, std::vector<int> &)> go = [&](const Lua54Proto &f, std::vector<int> &path) {
+                int n = 0;
+                for (uint32_t c : f.code) {
+                    Lua54Ins i = lua54_decode(c);
+                    if (i.op == lua54_op("EQK") && i.b < (int)f.k.size() && f.k[(size_t)i.b].kind == LuaConst::Str && z.event(f.k[(size_t)i.b].s)) n++;
+                    if (i.op == lua54_op("LOADK") && i.bx < (int)f.k.size() && f.k[(size_t)i.bx].kind == LuaConst::Str && z.event(f.k[(size_t)i.bx].s)) n++;
+                }
+                if (n > most) most = n, best = path;
+                for (size_t k = 0; k < f.protos.size(); k++) { path.push_back((int)k); go(f.protos[k], path); path.pop_back(); }
+            };
+            std::vector<int> path;
+            go(z.main_chunk(), path);
+            const Lua54Proto *f = lua54_proto(z.main_chunk(), best);
+            std::string ps;
+            for (int i : best) ps += "/" + std::to_string(i);
+            std::printf("main.blua function %s: %d event names, %zu instructions, %zu constants, %u params, %zu upvalues\n", ps.c_str(), most, f->code.size(), f->k.size(), f->params, f->upvals.size());
+            std::vector<std::string> ups;
+            for (size_t i = 0; i < f->upvals.size(); i++) ups.push_back("U" + std::to_string(i) + (f->upvals[i].instack ? "s" : "") + std::to_string(f->upvals[i].idx));
+            std::string text = lua54_decompile(*f, ups, 0, {}, [&](const std::string &id) { return z.name(id); });
+            std::fputs(text.substr(0, argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 3000).c_str(), stdout);
+            if (argc - a > 4) std::fputs(("\n...\n" + text.substr(text.size() > 1500 ? text.size() - 1500 : 0)).c_str(), stdout);
         } else if (w == "code" && argc - a > 4) {  // (code <event> <method>: the method's body as Lua to edit)
             std::string head, c = z.method_code(argv[a + 3], argv[a + 4], &head);
             if (c.empty()) { std::fprintf(stderr, "no method %s in %s\n", argv[a + 4], argv[a + 3]); return 1; }
