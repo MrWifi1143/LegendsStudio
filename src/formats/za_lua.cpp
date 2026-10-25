@@ -283,7 +283,7 @@ std::string ZaLua::script(const std::string &event, bool all) const {
         }
         if (p.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
         std::string mn = is_id(m.key) && !name(m.key).empty() ? name(m.key) : m.key;
-        o += "\nfunction " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")\n";
+        o += "\nfunction " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")  -- (event_ik function " + std::to_string(m.fn) + ")\n";
         o += lua54_decompile(p, ups, 1, params, rename);
         o += "end\n";
     }
