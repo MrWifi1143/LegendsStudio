@@ -266,14 +266,15 @@ void ZaEvents::index_runs() {
 const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
     if (zones_read_) return zones_;
     zones_read_ = true;
-    Bytes b;
+    zones_.clear();
+    Bytes &b = bytes_[zones_path()];  // (kept: zones moved are written into it)
     Scene sc;
     std::string err;
-    if (!read_path(g, "world/ik_scene/system/field_system/placement_data_/placement_data_0.trscn", b) || !sc.parse(b, err)) return zones_;
+    if ((b.empty() && !read_path(g, zones_path(), b)) || !sc.parse(b, err)) return zones_;
     // (the registries: told apart by what their rows hold - a template's name, variants, or a place)
     std::map<std::string, size_t> at;
     std::map<std::string, std::string> shape;
-    struct Place { float pos[3], rot[3]; float size; };
+    struct Place { float pos[3], rot[3]; float size; size_t at; };
     std::map<std::string, Place> places;
     std::function<void(const SceneEntry &)> walk = [&](const SceneEntry &e) {
         for (const SceneEntry &k : e.kids) walk(k);
@@ -287,7 +288,8 @@ const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
             if (name.empty()) continue;
             if (t.field_off(1) && t.field_off(2) && t.field_off(3) && name.size() > 4 && name.compare(name.size() - 4, 4, "_pos") == 0) {
                 Place p;  // ({0 name, 1 position, 2 rotation - structs of 3 floats - 3 [params]})
-                std::memcpy(p.pos, b.data() + e.data + t.pos + t.field_off(1), 12);
+                p.at = e.data + t.pos + t.field_off(1);
+                std::memcpy(p.pos, b.data() + p.at, 12);
                 std::memcpy(p.rot, b.data() + e.data + t.pos + t.field_off(2), 12);
                 p.size = 2.5f;
                 fb::Vec ps = t.vec(3);
@@ -305,7 +307,7 @@ const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
                 for (uint32_t k = 0; vs.fits(4) && k < vs.count; k++) {
                     fb::Table vt = vs.table(k), c = vt.table(1).table(1);
                     z.when.push_back(ZaCond{sv(c.string(0)), c.scalar<uint32_t>(1), strs(c, 2)});
-                    z.rot.push_back({0, 0, 0}), z.pos.push_back({NAN, NAN, NAN});
+                    z.rot.push_back({0, 0, 0}), z.pos.push_back({NAN, NAN, NAN}), z.at_pos.push_back(0);
                     at[sv(vt.string(0)) + "#" + std::to_string(zones_.size())] = k;
                 }
                 zones_.push_back(std::move(z));
@@ -325,10 +327,25 @@ const std::vector<ZaZone> &ZaEvents::zones(Game &g) {
             auto p = places.find(key.substr(0, hash));
             if (p == places.end() || k >= z.pos.size()) continue;
             for (int c = 0; c < 3; c++) z.pos[k][c] = p->second.pos[c], z.rot[k][c] = p->second.rot[c];
+            z.at_pos[k] = p->second.at;
             z.size = p->second.size;
         }
     }
     return zones_;
+}
+
+bool ZaEvents::set_zone_pos(Game &g, size_t zi, size_t k, const float p[3]) {
+    zones(g);
+    if (zi >= zones_.size() || k >= zones_[zi].at_pos.size() || !zones_[zi].at_pos[k]) return false;
+    Bytes &b = bytes_[zones_path()];
+    size_t at = zones_[zi].at_pos[k];
+    if (at + 12 > b.size()) return false;
+    std::memcpy(b.data() + at, p, 12);
+    for (int c = 0; c < 3; c++) zones_[zi].pos[k][c] = p[c];
+    for (ZaZone &z : zones_)  // (a place shared by another zone's variant moves with it)
+        for (size_t j = 0; j < z.at_pos.size(); j++) if (z.at_pos[j] == at) for (int c = 0; c < 3; c++) z.pos[j][c] = p[c];
+    dirty_.insert(zones_path());
+    return true;
 }
 
 bool ZaEvents::set_string(const std::string &path, size_t at, std::string &field, const std::string &v) {
@@ -351,6 +368,7 @@ void ZaEvents::restore_file(const std::string &path, const Bytes &b) {
     if (path.find("/trigger/") != std::string::npos) parse_triggers(path);
     else if (path.find("/phase/") != std::string::npos) parse_phases(path, path.find("dlc_") != std::string::npos);
     else if (path.find("/quest/") != std::string::npos) parse_quests(path);
+    else if (path == zones_path()) zones_read_ = false;  // (read again from the bytes put back)
     index_runs();
 }
 

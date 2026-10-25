@@ -1552,6 +1552,13 @@ int main(int argc, char **argv) {
                 if (n++ < 200) std::printf("[%s #%u] %s\n", t.file.c_str(), t.entry, d.c_str());
             }
             std::printf("%zu of %zu triggers, %zu events run, %zu phases, %zu quests\n", n, ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
+        } else if (what == "movezone" && argc - a > 6) {  // (--mod <dir> zaevents movezone <zone> x y z: its first place moved)
+            float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+            bool ok = false;
+            for (size_t zi = 0; zi < ze.zones(g).size() && !ok; zi++)
+                if (ze.zones(g)[zi].name == f) ok = ze.set_zone_pos(g, zi, 0, p);
+            if (!ok || !ze.save(g, err)) { std::fprintf(stderr, "not moved: %s\n", ok ? err.c_str() : "no such zone (or it has no place)"); return 1; }
+            std::printf("%s moved to %.2f %.2f %.2f - saved\n", f.c_str(), p[0], p[1], p[2]);
         } else if (what == "zones") {
             size_t n = 0, placed = 0;
             for (const ZaZone &z : ze.zones(g)) {

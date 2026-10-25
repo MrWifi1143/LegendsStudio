@@ -318,8 +318,23 @@ void za_events_window(Game &g, LevelView &lv) {
     if (!lv.selected_zone().empty()) {  // (a zone clicked in the level: what starts there)
         std::string z = lv.selected_zone();
         ImGui::SeparatorText(("Zone " + z).c_str());
-        for (const ZaZone &zz : ze.zones(g))
-            if (zz.name == z && !zz.when.empty()) ImGui::TextDisabled("%s, there when %s", zz.shape.c_str(), ze.describe(std::vector<ZaGroup>{{zz.when[0]}}).c_str());
+        for (size_t zi = 0; zi < ze.zones(g).size(); zi++) {
+            const ZaZone &zz = ze.zones(g)[zi];
+            if (zz.name != z) continue;
+            for (size_t k = 0; k < zz.when.size(); k++) {
+                ImGui::PushID((int)k);
+                ImGui::TextDisabled("%s, there when %s", zz.shape.c_str(), ze.describe(std::vector<ZaGroup>{{zz.when[k]}}).c_str());
+                if (k < zz.at_pos.size() && zz.at_pos[k]) {  // (its place: moved here, Enter applies)
+                    float p[3] = {zz.pos[k][0], zz.pos[k][1], zz.pos[k][2]};
+                    ImGui::SetNextItemWidth(280);
+                    if (ImGui::InputFloat3("position", p, "%.2f", ImGuiInputTextFlags_EnterReturnsTrue)) {
+                        Bytes before = *ze.file_bytes(ZaEvents::zones_path());
+                        if (ze.set_zone_pos(g, zi, k, p)) file_step("move zone " + z, ZaEvents::zones_path(), before), lv.show_events(true), g_status = "Zone " + z + " moved (Ctrl+S saves)";
+                    }
+                }
+                ImGui::PopID();
+            }
+        }
         trigger_rows(ze, ze.triggers_at(z));
         if (ImGui::SmallButton("Clear the zone")) lv.select_zone("");
         ImGui::Separator();
