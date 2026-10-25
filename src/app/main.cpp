@@ -33,6 +33,7 @@
 #include "formats/gltf.h"
 #include "formats/texture.h"
 #include "texcache.h"
+#include "formats/arceus_items.h"
 #include "formats/arceus_tables.h"
 #include "formats/za_events.h"
 #include "formats/importer.h"
@@ -152,7 +153,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.25.0-alpha";
+static const char *kVersion = "0.26.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -238,6 +239,7 @@ void select_file(int i) {
             g.sel_has_schema = true;
             g.schema_note = "the editor's own schema for this table (Arceus ships none): fields named from the data";
         }
+    if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat") g.sel_edit = g.sel_data;  // (the Items tab edits it)
     g.sel_tree = fb::inspect(g.sel_data.data(), g.sel_data.size());
     g.sel_is_fb = g.sel_tree.label == "root" && g.sel_tree.value.rfind("table", 0) == 0;
     // the file may name others: learn them
@@ -882,6 +884,64 @@ std::string id_name(const std::string &field, const std::string &value) {
     return m && i < m->lines.size() ? m->lines[i].text : "";
 }
 
+// Arceus's item.dat: every item by name, its record's numbers edited in place (formats/arceus_items)
+void items_tab() {
+    ItemTable it;
+    if (!it.parse(g.sel_edit)) { ImGui::TextDisabled("not the item table this editor knows"); return; }
+    MsgFile *names = messages().get(*g.game, "bin/message/English/common/itemname.dat");
+    static char filter[64] = "";
+    static int sel = -1;
+    if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
+    ImGui::SameLine();
+    if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
+    ImGui::SameLine();
+    ImGui::TextDisabled(g.sel_dirty ? "changed (not saved)" : "%zu items, %zu records", it.items, it.records);
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##if", "find an item", filter, sizeof filter);
+    ImGui::BeginChild("##il", ImVec2(0, 200), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY);
+    for (size_t i = 1; i < it.items; i++) {
+        if (it.record(g.sel_edit, i) < 0) continue;
+        std::string n = names && i < names->lines.size() ? names->lines[i].text : "";
+        if (n.empty() || n.find("[VAR") != std::string::npos) continue;  // (unused ids)
+        std::string low = n, f = filter;
+        for (char &c : low) c = (char)std::tolower((unsigned char)c);
+        for (char &c : f) c = (char)std::tolower((unsigned char)c);
+        if (!f.empty() && low.find(f) == std::string::npos) continue;
+        if (ImGui::Selectable((n + "##" + std::to_string(i)).c_str(), sel == (int)i)) sel = (int)i;
+    }
+    ImGui::EndChild();
+    long rec = sel > 0 ? it.record(g.sel_edit, (size_t)sel) : -1;
+    if (rec < 0) { ImGui::TextDisabled("Pick an item."); return; }
+    size_t shared = 0;
+    for (size_t i = 0; i < it.items; i++) shared += it.record(g.sel_edit, i) == rec;
+    ImGui::Text("#%d %s", sel, names && (size_t)sel < names->lines.size() ? names->lines[(size_t)sel].text.c_str() : "");
+    if (shared > 1) ImGui::TextColored(ImVec4(1, .7f, .35f, 1), "its record is shared by %zu items: a change applies to all of them", shared);
+    if (ImGui::BeginTable("##ifs", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        for (const ItemField &f : item_fields()) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(f.name);
+            ImGui::TableSetColumnIndex(1);
+            int v = (int)item_get(g.sel_edit, rec, f);
+            ImGui::SetNextItemWidth(110);
+            ImGui::PushID(f.off);
+            if (ImGui::InputInt("##v", &v, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue) && v >= 0) {
+                Bytes before = g.sel_edit;
+                item_set(g.sel_edit, rec, f, (uint32_t)v);
+                g.sel_dirty = true;
+                int s = g.selected;
+                Bytes after = g.sel_edit;
+                undo_stack().push({std::string("item ") + f.name, UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true; },
+                                   [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true; }});
+            }
+            ImGui::PopID();
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextDisabled("%s", f.note);
+        }
+        ImGui::EndTable();
+    }
+}
+
 void value_rows(const fb::Value &v, int depth) {
     ImGui::TableNextRow();
     ImGui::TableSetColumnIndex(0);
@@ -971,6 +1031,10 @@ void inspector_panel() {
         } else if (e && !e->err.empty()) ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", e->err.c_str());
     }
     if (ImGui::BeginTabBar("views")) {
+        if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat" && ImGui::BeginTabItem("Items")) {
+            items_tab();
+            ImGui::EndTabItem();
+        }
         if (g.sel_has_schema && ImGui::BeginTabItem("Table")) {
             if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
             ImGui::SameLine();

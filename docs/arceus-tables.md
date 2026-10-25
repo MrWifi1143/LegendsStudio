@@ -52,10 +52,10 @@ shop_icho_01 (berries)... unlocks FSYS_UPDATE_ITEM_SHOP_2..5 and the like. Price
 
 ## item.dat (not FlatBuffers)
 u16 counts (items 1,829, index 1,832, records 807, machines 200); at 0x48 u32 records offset (0x1414); 0x4C u16 index
-[item id -> record]; 0xE9C the Sword/Shield TM list; records of 60 bytes from 0x1414: 0x00 price, 0x08 Merit Point
+[item id -> record]; 0xE9C the Sword/Shield TM list; records of 60 bytes from 0x1414: 0x00 price (Poke Ball 200, Great Ball 600, Potion 200, Rare Candy 10000), 0x08 Merit Point
 price, 0x0C/0x0D held effect / argument, 0x0F natural gift power, 0x10 its type (low 5 bits), 0x12 fling power,
 0x16 pocket, 0x18 sort index, 0x1A icon item, 0x1C max stack, 0x20-0x3B use-effect parameters (0x31 HP restored).
-Not in the Tables view yet (a fixed-record editor).
+The Inspector's Items tab edits these.
 
 ## grow_table/grow_0N.bin
 101 u32: the total EXP at levels 0-100 for growth rate N (06 and 07 copy Medium Fast).
