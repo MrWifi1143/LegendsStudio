@@ -10,3 +10,4 @@ oo2core*
 liboo2core*
 build-win/
 build-*/
+luac.out
