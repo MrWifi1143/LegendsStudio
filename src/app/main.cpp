@@ -158,7 +158,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.43.0-alpha";
+static const char *kVersion = "0.44.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1047,6 +1047,29 @@ void sequence_tab() {
         undo_stack().push({what, UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true; },
                            [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true; }});
     };
+    // copies and removals: the command's bytes spliced in or out (undoable as the rest)
+    if (ImGui::SmallButton("Copy it")) {
+        Bytes before = g.sel_edit;
+        int k = bseq_duplicate(g.sel_edit, open_cmd);
+        if (k >= 0) step("copy a command", before), open_cmd = k;
+        return;
+    }
+    ImGui::SetItemTooltip("A copy just after it, on the same track: then change its frames and values (another sound, effect, camera cut...)");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy its track")) {
+        Bytes before = g.sel_edit;
+        int t = bseq_duplicate_track(g.sel_edit, c.track);
+        if (t >= 0) step("copy track " + std::to_string(c.track), before), logf("Track %u copied as track %d: change its model / effect and its position", c.track, t);
+        return;
+    }
+    ImGui::SetItemTooltip("Every command of track %u copied as a new track (a second model, character or effect like this one): then change what it shows and where", c.track);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Delete it")) {
+        Bytes before = g.sel_edit;
+        if (bseq_remove(g.sel_edit, open_cmd)) step("delete a command", before), open_cmd = -1;
+        return;
+    }
+    ImGui::SetItemTooltip("Out of the cutscene (a track's first command: what it is - its others then act on nothing)");
     int fr[2] = {(int)c.start, (int)c.end};
     ImGui::SetNextItemWidth(160);
     if (ImGui::InputInt2("start / end frame", fr, ImGuiInputTextFlags_EnterReturnsTrue) && fr[0] >= 0 && fr[1] >= 0) {

@@ -150,4 +150,43 @@ void bseq_set_frames(Bytes &file, const BseqCmd &c, uint32_t start, uint32_t end
     std::memcpy(file.data() + c.at, &start, 4), std::memcpy(file.data() + c.at + 4, &end, 4);
 }
 
+int bseq_duplicate(Bytes &file, int i, int track) {
+    Bseq q;
+    std::string err;
+    if (!q.parse(file, err) || i < 0 || i >= (int)q.cmds.size()) return -1;
+    const BseqCmd &c = q.cmds[(size_t)i];
+    size_t end = c.at_data + c.size;
+    Bytes one(file.begin() + (long)c.at, file.begin() + (long)end);
+    if (track >= 0) { uint32_t t = (uint32_t)track; std::memcpy(one.data() + 8, &t, 4); }
+    file.insert(file.begin() + (long)end, one.begin(), one.end());
+    return i + 1;
+}
+
+bool bseq_remove(Bytes &file, int i) {
+    Bseq q;
+    std::string err;
+    if (!q.parse(file, err) || i < 0 || i >= (int)q.cmds.size()) return false;
+    const BseqCmd &c = q.cmds[(size_t)i];
+    file.erase(file.begin() + (long)c.at, file.begin() + (long)(c.at_data + c.size));
+    return true;
+}
+
+int bseq_duplicate_track(Bytes &file, uint32_t track, int new_track) {
+    Bseq q;
+    std::string err;
+    if (!q.parse(file, err)) return -1;
+    std::vector<int> ids;
+    std::map<uint32_t, bool> used;
+    for (size_t i = 0; i < q.cmds.size(); i++) {
+        used[q.cmds[i].track] = true;
+        if (q.cmds[i].track == track) ids.push_back((int)i);
+    }
+    if (ids.empty()) return -1;
+    uint32_t nt = new_track >= 0 ? (uint32_t)new_track : 1000;
+    while (new_track < 0 && used.count(nt)) nt++;
+    // (each copy just after its original - from the last, so the earlier indices hold)
+    for (size_t k = ids.size(); k-- > 0;) bseq_duplicate(file, ids[k], (int)nt);
+    return (int)nt;
+}
+
 }  // namespace ls

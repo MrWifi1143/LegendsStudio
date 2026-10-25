@@ -1585,7 +1585,7 @@ int main(int argc, char **argv) {
                 std::printf("  %5u-%-5u track %-4u %-12s %s\n", c.start, c.end, c.track, *n ? n : id, bseq_summary(b.data() + c.at_data, c.size).c_str());
             }
         }
-    } else if (cmd == "bseqset" && argc - a > 5) {  // --mod <dir> bseqset <bseq> <command #> <part #> <value> | frames <start> <end>: in place, saved
+    } else if (cmd == "bseqset" && argc - a > 4) {  // --mod <dir> bseqset <bseq> <command #> <part #> <value> | frames <start> <end> | dup [track] | rm | track [new #]: saved
         int fi = g.find(fnv1a64(argv[a + 2]));
         Bytes b;
         Bseq q;
@@ -1593,7 +1593,11 @@ int main(int argc, char **argv) {
         size_t ci = (size_t)std::atol(argv[a + 3]);
         if (ci >= q.cmds.size()) { std::fprintf(stderr, "no command %zu\n", ci); return 1; }
         const BseqCmd &c = q.cmds[ci];
-        if (std::string(argv[a + 4]) == "frames" && argc - a > 6) bseq_set_frames(b, c, (uint32_t)std::atol(argv[a + 5]), (uint32_t)std::atol(argv[a + 6]));
+        std::string op = argv[a + 4];
+        if (op == "dup") { int k = bseq_duplicate(b, (int)ci, argc - a > 5 ? std::atoi(argv[a + 5]) : -1); ci = (size_t)std::max(k, 0); }  // (dup [track]: a copy after it)
+        else if (op == "rm") { bseq_remove(b, (int)ci); ci = ci ? ci - 1 : 0; }
+        else if (op == "track") std::printf("track %u copied as track %d\n", c.track, bseq_duplicate_track(b, c.track, argc - a > 5 ? std::atoi(argv[a + 5]) : -1));
+        else if (op == "frames" && argc - a > 6) bseq_set_frames(b, c, (uint32_t)std::atol(argv[a + 5]), (uint32_t)std::atol(argv[a + 6]));
         else {
             std::vector<BseqPart> ps = bseq_parts(b.data() + c.at_data, c.size);
             size_t pi = (size_t)std::atol(argv[a + 4]);

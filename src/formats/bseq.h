@@ -45,5 +45,11 @@ std::string bseq_summary(const uint8_t *data, uint32_t size);   // (its data in 
 // a part of a command's data set from text (a string: within its buffer, the rest zeros; a number), in place
 bool bseq_set(Bytes &file, const BseqCmd &c, const BseqPart &p, const std::string &value, std::string &err);
 void bseq_set_frames(Bytes &file, const BseqCmd &c, uint32_t start, uint32_t end);
+// commands added and taken out (the header counts neither them nor their bytes): a copy of command i put just after it
+// (track: the copy's, -1 the same) - its index; command i out; track t's every command copied as a new track (the
+// first number no track has from 1000 on, or as given) - that track, -1 when it has none
+int bseq_duplicate(Bytes &file, int i, int track = -1);
+bool bseq_remove(Bytes &file, int i);
+int bseq_duplicate_track(Bytes &file, uint32_t track, int new_track = -1);
 
 }  // namespace ls
