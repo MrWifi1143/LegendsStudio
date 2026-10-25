@@ -35,6 +35,7 @@
 #include "formats/texture.h"
 #include "texcache.h"
 #include "formats/arceus_items.h"
+#include "formats/trtml.h"
 #include "formats/arceus_tables.h"
 #include "formats/za_events.h"
 #include "formats/importer.h"
@@ -154,7 +155,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.29.0-alpha";
+static const char *kVersion = "0.30.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -241,6 +242,7 @@ void select_file(int i) {
             g.schema_note = "the editor's own schema for this table (Arceus ships none): fields named from the data";
         }
     if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat") g.sel_edit = g.sel_data;  // (the Items tab edits it)
+    if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trtml") == 0) g.sel_edit = g.sel_data;  // (the Timeline tab's)
     g.sel_tree = fb::inspect(g.sel_data.data(), g.sel_data.size());
     g.sel_is_fb = g.sel_tree.label == "root" && g.sel_tree.value.rfind("table", 0) == 0;
     // the file may name others: learn them
@@ -885,6 +887,74 @@ std::string id_name(const std::string &field, const std::string &value) {
     return m && i < m->lines.size() ? m->lines[i].text : "";
 }
 
+// a cutscene timeline (.trtml): its tracks as bars over a frame ruler, each clip's command and frames (edited in place)
+void timeline_tab() {
+    Timeline tl;
+    if (!tl.parse(g.sel_edit)) { ImGui::TextDisabled("not a timeline this editor reads"); return; }
+    if (ImGui::Button("Save to mod") && g.sel_dirty) save_table();
+    ImGui::SameLine();
+    if (ImGui::Button("Revert")) { g.sel_edit = g.sel_data; g.sel_dirty = false; }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%u frames (%.1f s at 30), %zu tracks%s", tl.length, tl.length / 30.0f, tl.tracks.size(), g.sel_dirty ? " - changed (not saved)" : "");
+    for (const std::string &s : tl.scenes) ImGui::TextDisabled("scene %s", s.c_str());
+    static int open_clip = -1;
+    float w = ImGui::GetContentRegionAvail().x, label_w = std::min(220.0f, w * 0.35f), bar_w = std::max(50.0f, w - label_w - 8);
+    float row = ImGui::GetTextLineHeight() + 4, scale = tl.length ? bar_w / (float)tl.length : 1;
+    ImGui::BeginChild("##tl", ImVec2(0, std::min(420.0f, (tl.tracks.size() + 1) * row + 12)), ImGuiChildFlags_Borders);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    int ci = 0;
+    for (size_t t = 0; t < tl.tracks.size(); t++) {
+        const TlTrack &tr = tl.tracks[t];
+        ImGui::TextUnformatted(tr.name.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (kind %u, %zu clips)", tr.name.c_str(), tr.kind, tr.clips.size());
+        ImGui::SameLine(label_w);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        dl->AddRectFilled(p, ImVec2(p.x + bar_w, p.y + row - 3), IM_COL32(255, 255, 255, 14));
+        for (const TlClip &c : tr.clips) {
+            float x0 = p.x + c.start * scale, x1 = std::max(x0 + 2, p.x + c.end * scale);
+            ImU32 col = c.command.rfind("Camera", 0) == 0 ? IM_COL32(90, 170, 255, 200) : c.command.rfind("Animation", 0) == 0 ? IM_COL32(120, 210, 120, 200)
+                      : c.command.rfind("Fade", 0) == 0 ? IM_COL32(220, 220, 220, 200) : IM_COL32(230, 160, 70, 200);
+            dl->AddRectFilled(ImVec2(x0, p.y + 1), ImVec2(x1, p.y + row - 4), col, 2);
+            ImGui::SetCursorScreenPos(ImVec2(x0, p.y));
+            ImGui::PushID(ci);
+            if (ImGui::InvisibleButton("##c", ImVec2(x1 - x0, row - 3))) open_clip = ci;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s\nframes %u - %u", c.command.c_str(), c.target.c_str(), c.start, c.end);
+            ImGui::PopID();
+            ci++;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(p.x - label_w, p.y + row));
+        ImGui::Dummy(ImVec2(1, 0));
+    }
+    ImGui::EndChild();
+    // the clip clicked: its frames (Enter applies), its parameters' names
+    ci = 0;
+    for (const TlTrack &tr : tl.tracks)
+        for (const TlClip &c : tr.clips) {
+            if (ci++ != open_clip) continue;
+            ImGui::SeparatorText((c.command + "  " + c.target).c_str());
+            for (int k = 0; k < 2; k++) {
+                size_t at = k ? c.at_end : c.at_start;
+                int v = (int)(k ? c.end : c.start);
+                ImGui::SetNextItemWidth(120);
+                ImGui::BeginDisabled(!at);
+                if (ImGui::InputInt(k ? "end frame" : "start frame", &v, 1, 10, ImGuiInputTextFlags_EnterReturnsTrue) && v >= 0 && at) {
+                    Bytes before = g.sel_edit;
+                    uint32_t u = (uint32_t)v;
+                    std::memcpy(g.sel_edit.data() + at, &u, 4);
+                    g.sel_dirty = true;
+                    int s = g.selected;
+                    Bytes after = g.sel_edit;
+                    undo_stack().push({"clip frames", UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true; },
+                                       [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true; }});
+                }
+                ImGui::EndDisabled();
+            }
+            std::string ps;
+            for (const std::string &p : c.params) ps += (ps.empty() ? "" : ", ") + p;
+            if (!ps.empty()) ImGui::TextDisabled("parameters: %s", ps.c_str());
+        }
+}
+
 // Arceus's item.dat: every item by name, its record's numbers edited in place (formats/arceus_items)
 void items_tab() {
     ItemTable it;
@@ -1060,6 +1130,10 @@ void inspector_panel() {
         } else if (e && !e->err.empty()) ImGui::TextColored(ImVec4(1, .55f, .4f, 1), "%s", e->err.c_str());
     }
     if (ImGui::BeginTabBar("views")) {
+        if (f.path.size() > 6 && f.path.compare(f.path.size() - 6, 6, ".trtml") == 0 && ImGui::BeginTabItem("Timeline")) {
+            timeline_tab();
+            ImGui::EndTabItem();
+        }
         if (g.game->kind() == GameKind::Arceus && f.path == "bin/pml/item/item.dat" && ImGui::BeginTabItem("Items")) {
             items_tab();
             ImGui::EndTabItem();
