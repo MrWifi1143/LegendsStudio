@@ -42,6 +42,8 @@
 #include "formats/za_events.h"
 #include "formats/evrun.h"
 #include "formats/luadec.h"
+#include "formats/luadec54.h"
+#include "formats/za_lua.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -415,6 +417,78 @@ int main(int argc, char **argv) {
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
         }
+    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
+        Bytes b;
+        std::string p = argv[a + 2], what = argc - a > 3 ? argv[a + 3] : "";
+        int fi = g.find(fnv1a64(p));
+        if (!(fi >= 0 ? g.read(g.files()[fi], b, err) : read_file(p, b))) { std::fprintf(stderr, "can't read %s\n", p.c_str()); return 1; }
+        Lua54Proto f;
+        if (!lua54_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<int> path;  // (an inner function: its indices from the chunk's, "735" or "735/0")
+        if (argc - a > 4) for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
+        const Lua54Proto *q = lua54_proto(f, path);
+        if (!q) { std::fprintf(stderr, "no such function\n"); return 1; }
+        if (what == "totals") {
+            Lua54Totals t = lua54_totals(f);
+            std::printf("main: %zu instructions, %zu constants, %zu functions, %zu upvalues\n", f.code.size(), f.k.size(), f.protos.size(), f.upvals.size());
+            std::printf("all: %zu functions, %zu instructions, %zu constants (%zu strings), %zu upvalues\n", t.functions, t.instructions, t.constants, t.strings, t.upvalues);
+        } else if (what == "dis") {
+            for (size_t k = 0; k < q->k.size(); k++) std::printf("   K%zu = %s\n", k, lua54_const_text(q->k[k]).c_str());
+            std::fputs(lua54_disassemble(*q).c_str(), stdout);
+        } else if (what == "fn") {
+            std::vector<std::string> ups;
+            for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
+            std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
+        } else std::fputs(lua54_decompile_chunk(f, {}, what == "locals").c_str(), stdout);  // (locals: Lua that runs)
+    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
+        ZaLua &z = za_lua();
+        if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string w = argv[a + 2];
+        auto pct = [](size_t n, size_t of) { return of ? 100.0 * (double)n / (double)of : 0.0; };
+        if (w == "stats") {
+            ZaLuaStats s = z.stats();
+            std::printf("events: %zu in the factory, %zu with their class in event_ik\n", s.events, s.events_found);
+            std::printf("classes: %zu of %zu named (%.1f%%; %zu by their hash, the rest by the factory); uses %zu of %zu (%.1f%%)\n", s.classes_named,
+                        s.classes, pct(s.classes_named, s.classes), s.classes_hashed, s.class_refs_named, s.class_refs, pct(s.class_refs_named, s.class_refs));
+            std::printf("members: %zu of %zu named (%.1f%%); uses %zu of %zu (%.1f%%)\n", s.members_named, s.members, pct(s.members_named, s.members),
+                        s.member_refs_named, s.member_refs, pct(s.member_refs_named, s.member_refs));
+            std::printf("natives: %zu of %zu named (%.1f%%); uses %zu of %zu (%.1f%%)\n", s.natives_named, s.natives, pct(s.natives_named, s.natives),
+                        s.native_refs_named, s.native_refs, pct(s.native_refs_named, s.native_refs));
+        } else if (w == "list") {
+            for (const ZaLuaEvent &e : z.events()) {
+                std::string full = z.full_name(e.cls);
+                std::printf("%-32s %s  %-10s %zu functions\n", e.name.c_str(), e.cls.c_str(), full.empty() || full[0] == '?' ? "(factory)" : "(hash)", z.members_of(e.cls).size());
+            }
+            std::printf("%zu events\n", z.events().size());
+        } else if (w == "check") {  // (every event decompiled: how much structure was found; check <dir>: each one's text saved too)
+            size_t fns = 0, lines = 0, gotos = 0, unknown = 0, ids = 0;
+            for (const ZaLuaEvent &e : z.events()) {
+                std::string t = z.script(e.name, true);
+                if (argc - a > 3) write_file(std::string(argv[a + 3]) + "/" + e.name + ".lua", (const uint8_t *)t.data(), t.size());
+                for (size_t p = 0; p < t.size();) {
+                    size_t q = t.find('\n', p);
+                    if (q == std::string::npos) q = t.size();
+                    std::string l = t.substr(p, q - p);
+                    p = q + 1, lines++;
+                    size_t s = l.find_first_not_of(' ');
+                    if (s == std::string::npos) continue;
+                    fns += l.compare(s, 9, "function ") == 0;
+                    gotos += l.find("goto L") != std::string::npos;
+                    unknown += s > 0 && l.compare(s, 3, "-- ") == 0;
+                    for (size_t k = 0; k + 17 <= l.size(); k++)
+                        if ((l[k] == 'C' || l[k] == 'S' || l[k] == 'F') && (k == 0 || !std::isalnum((unsigned char)l[k - 1])) &&
+                            std::all_of(l.begin() + (long)k + 1, l.begin() + (long)k + 17, [](char c) { return std::isdigit((unsigned char)c) || (c >= 'A' && c <= 'F'); }))
+                            ids++, k += 16;
+                }
+            }
+            std::printf("%zu events: %zu lines, %zu methods, %zu lines with a goto, %zu instructions not decompiled, %zu ids left unnamed\n",
+                        z.events().size(), lines, fns, gotos, unknown, ids);
+        } else if (w == "names") {  // (every id named: id, name)
+            for (auto &[id, nm] : z.names()) std::printf("%s %s\n", id.c_str(), nm.c_str());
+        } else if (w == "chunk" && argc - a > 3) {  // (chunk main | events: the whole chunk decompiled, names resolved)
+            bool ev = std::string(argv[a + 3]) == "events";
+            std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);
+        } else std::fputs(z.script(w, argc - a > 3 && std::string(argv[a + 3]) == "all").c_str(), stdout);
     } else if (cmd == "lua" && argc - a > 2) {  // lua <path.blua | local file> [dis]: an event script decompiled (dis: each function's instructions)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

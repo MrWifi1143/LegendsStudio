@@ -1,0 +1,469 @@
+#include "za_lua.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <set>
+#include <thread>
+#include <unordered_map>
+
+namespace ls {
+
+namespace {
+
+const char *const kEventsPath = "script/lua/bin/release/event_ik/event_ik.blua";
+const char *const kMainPath = "script/lua/bin/release/main/main.blua";
+const char *const kMorePaths[] = {"script/lua/bin/release/main_dynamic/main_dynamic.blua", "script/lua/bin/release/dll_util/dll_util.blua"};  // (their strings: more names)
+const char *const kMainBody = "FD8D5F3745B4B5174";  // (F + hash("mainBody"): every event's entry)
+
+// names no string of the chunks holds: Haxe's own, and ones worked out elsewhere (the research notes' list)
+const char *const kMembers[] = {
+    "mainBody", "OnEnd", "OnStart", "OnUpdate", "OnFinish", "new", "_new", "super", "toString", "iterator", "hasNext",
+    "next", "length", "push", "pop", "shift", "unshift", "get", "set", "exists", "remove", "keys", "concat", "join",
+    "indexOf", "copy", "splice", "slice", "map", "filter", "instance", "GetInstance", "Main", "main", "Start", "Stop",
+    "Wait", "Run", "Exec", "Execute", "Finalize", "Terminate", "Reset", "Clear", "Enter", "Exit", "Begin", "Load",
+    "Unload", "Open", "Close", "Show", "Hide", "Enable", "Disable", "Cancel", "Skip", "Talk", "Message", "Select",
+    "Yield", "yield", "Sleep", "Spawn", "Despawn", "Create", "Destroy", "Init", "Initialize", "Setup", "IsSetup",
+    "Update", "PreUpdate", "PostUpdate", "Suspend", "Resume", "Pause", "Play", "End", "IsFinished", "Move", "Detach",
+    "Info", "Warning", "Error", "Report", "Random", "Sign", "Lerp", "CatmullRom", "fmod", "DegreeToRadian",
+    "RadianToDegree", "Scene", "GetPos", "SetScale", "AddItem", "BattleStart", "Fade", "FadeIn", "FadeOut", "FadeWait",
+    "ExecuteScript", "CFunc_CallEvent", "CreatePartner", "CreateRotomPhoneLooseWait", "ShowMessageWindow",
+    "ShowContextMenu", "PlayAnimation", "PostEventGlobal", "LoadLightScene", "FixLight", "FixGameTime", "ResetParam",
+    "EnableInvisible", "DisableCulling", "EnableEyeAdaptation", "OverwriteAreaLight", "IsActivePlayingId",
+    "IsSkillSet", "GetLocalRotation", "SetLocalRotation", "GetWorldRotation", "AnshaLookAtMenu", "LookAt_ObjOfs",
+    "Camera_Shake", "AddChrLimitPriorityTag", "AddTag_NoRegisterPerception_ForEvent",
+};
+const char *const kClasses[] = {
+    "Std", "Math", "StringTools", "Reflect", "Type", "EReg", "Array", "String", "StringBuf", "Lambda", "Date", "Xml",
+    "haxe.Log", "haxe.ds.StringMap", "haxe.ds.IntMap", "haxe.ds.ObjectMap", "haxe.ds.List", "haxe.Exception",
+    "haxe.ValueException", "haxe.iterators.ArrayIterator", "haxe.iterators.ArrayKeyValueIterator", "lua.Boot",
+    "lua.UserData", "lua.Thread", "lua.Coroutine", "lua.PairTools", "Main",
+};
+
+// the chunk's locals holding Haxe's own classes (methods reach them as upvalues): known by a field stored into them
+const char *const kLocalClass[][2] = {
+    {"__cast", "Boot"}, {"__instanceof", "Boot"}, {"fromCharCode", "String"}, {"isNaN", "Math"}, {"parseFloat", "Std"},
+    {"replace", "StringTools"}, {"thrown", "Exception"}, {"callStack", "CallStack"},
+};
+
+// words member names are made of (with the parts of the names found: joined two or three at a time, Z-A's commands
+// being named that way - Camera_Move_Angle, HideMessageWindow, FObj_LookAt_Pos)
+const char *const kParts =
+    "Talk Msg Message Wait Window Open Close Fade In Out Start End Camera Play Stop Sound Se SE Bgm BGM Voice Motion Anim "
+    "Effect Eff Flag Work Get Set Add Remove Reset Is Check Create Delete Load Unload Request Event Ev Pokemon Poke Player "
+    "Npc NPC Item Money Move Turn Look LookAt Face Emotion Balloon Icon Select Yes No Choice Menu Result Show Hide Visible "
+    "Invisible Enable Disable Obj Chr Char Model Pos Rot Ang Scale Time Frame Sec Speed Rate Blend Lock Unlock Input Pad "
+    "Key Button Screen Light Weather Demo Cut Scene Timeline Battle Btl Trainer Party Box Area Zone Map Field Warp Teleport "
+    "Async Sync For Finish Done Ready Name Id ID Num Count Index Value Param Text Label Sys System Global Local Me Ui UI Hud "
+    "HUD Log Debug Print Call Run Exec Jump Goto Spawn Despawn Appear Disappear Pause Resume Cancel Skip Next Prev Begin "
+    "Mode State Status Target Dir Direction Path Point Route Navi To From With Without All Each Off On Front Back Left "
+    "Right Up Down Head Body Eye Mouth Expression Lip Bone Attach Detach Parent Child Root World Offset Distance Range "
+    "Radius Angle Degree Radian Vec Vector Color Alpha Black White Interval Delay Timer Clock Day Night Hour Minute "
+    "Change Facial Ex Once Loop Fix Free Release Hold Keep Clear Save Restore Push Pop Enter Leave Exit Speak Ask Confirm "
+    "Decide Display Draw Refresh Apply Mark Marker Pin Guide Arrow Nav Quest Mission Sub Main Story Phase Step Progress "
+    "Reward Give Take Receive Send Gift Trade Shop Buy Sell Bag Ball Catch Capture Heal Recover Sleep Wake Sit Stand Walk "
+    "Dash Ride Fly Swim Fall Mega Evolve Rotom Phone Partner Rival Member Team Group Fixed Free Rand Random Rate Ratio "
+    "Info Data List Table Array Tag Tags Type Kind Category Level Lv Exp Hp HP Stat Status Skill Waza Tokusei Ability";
+
+bool hex_upper(const std::string &s, size_t from) {
+    for (size_t k = from; k < s.size(); k++)
+        if (!((s[k] >= '0' && s[k] <= '9') || (s[k] >= 'A' && s[k] <= 'F'))) return false;
+    return true;
+}
+bool is_id(const std::string &s) { return s.size() == 17 && (s[0] == 'C' || s[0] == 'S' || s[0] == 'F') && hex_upper(s, 1); }
+bool is_native(const std::string &s) { return s.size() == 9 && (s[0] == 'c' || s[0] == 'f') && hex_upper(s, 1); }
+
+uint64_t fnv(uint64_t h, const std::string &s) {
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001B3ull;
+    return h;
+}
+const uint64_t kBasis = 0xCBF29CE484222645ull;
+uint32_t fnv32(const std::string &s) {
+    uint32_t h = 0x811C9DC5u;
+    for (unsigned char c : s) h = (h ^ c) * 0x01000193u;
+    return h;
+}
+std::string id_of(char k, uint64_t h) {
+    char b[24];
+    std::snprintf(b, sizeof b, "%c%016llX", k, (unsigned long long)h);
+    return b;
+}
+std::string native_of(char k, uint32_t h) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%c%08X", k, h);
+    return b;
+}
+std::string short_name(const std::string &full) {
+    size_t d = full.rfind('.');
+    return d == std::string::npos ? full : full.substr(d + 1);
+}
+
+void each_fn(const Lua54Proto &f, const std::function<void(const Lua54Proto &)> &fn) {
+    fn(f);
+    for (const Lua54Proto &p : f.protos) each_fn(p, fn);
+}
+
+bool read_path(Game &g, const std::string &p, Bytes &out, std::string &err) {
+    int fi = g.find(fnv1a64(p));
+    if (fi < 0) { err = "no " + p + " (not Z-A?)"; return false; }
+    return g.read(g.files()[fi], out, err);
+}
+
+}  // namespace
+
+bool ZaLua::load(Game &g, std::string &err) {
+    if (loaded_) return true;
+    Bytes eb, mb;
+    if (!read_path(g, kEventsPath, eb, err) || !read_path(g, kMainPath, mb, err)) return false;
+    ZaLua z;
+    if (!lua54_read(eb, z.ev_, err) || !lua54_read(mb, z.main_, err)) { err = "event scripts: " + err; return false; }
+    *this = std::move(z);
+    // the factory: a string compared (EQ with the LOADK before it, or EQK), then within a few instructions a class
+    // id and its "new"
+    each_fn(main_, [&](const Lua54Proto &f) {
+        auto str = [&](int k) -> const std::string * { return k >= 0 && k < (int)f.k.size() && f.k[k].kind == LuaConst::Str ? &f.k[k].s : nullptr; };
+        static const int EQ = lua54_op("EQ"), EQK = lua54_op("EQK"), LOADK = lua54_op("LOADK"), GETTABUP = lua54_op("GETTABUP"),
+                         GETFIELD = lua54_op("GETFIELD");
+        for (size_t pc = 0; pc < f.code.size(); pc++) {
+            Lua54Ins i = lua54_decode(f.code[pc]);
+            const std::string *nm = nullptr;
+            if (i.op == EQK) nm = str(i.b);
+            else if (i.op == EQ && pc > 0) {
+                Lua54Ins p = lua54_decode(f.code[pc - 1]);
+                if (p.op == LOADK && (p.a == i.a || p.a == i.b)) nm = str(p.bx);
+            }
+            if (!nm || nm->empty() || is_id(*nm)) continue;
+            std::string cls;
+            for (size_t q = pc + 2; q < std::min(pc + 8, f.code.size()) && cls.empty(); q++) {
+                Lua54Ins j = lua54_decode(f.code[q]);
+                const std::string *s = j.op == LOADK ? str(j.bx) : j.op == GETTABUP || j.op == GETFIELD ? str(j.c) : nullptr;
+                if (!s || s->size() != 17 || (*s)[0] != 'C' || !is_id(*s)) continue;
+                for (size_t r = q + 1; r < std::min(q + 4, f.code.size()); r++) {
+                    Lua54Ins n = lua54_decode(f.code[r]);
+                    if (n.op == GETFIELD && str(n.c) && *str(n.c) == "new") { cls = *s; break; }
+                }
+            }
+            if (!cls.empty() && !event_at_.count(*nm)) event_at_[*nm] = events_.size(), events_.push_back(ZaLuaEvent{*nm, cls});
+        }
+    });
+    for (const char *p : kMorePaths) {
+        Bytes b;
+        std::string e2;
+        Lua54Proto f;
+        if (read_path(g, p, b, e2) && lua54_read(b, f, e2)) more_.push_back(std::move(f));
+    }
+    {  // (event_ik's locals: "Boot" for the one __cast is stored into; "_hxClasses" for the one every class is)
+        static const int SETFIELD = lua54_op("SETFIELD"), SETTABLE = lua54_op("SETTABLE"), LOADK = lua54_op("LOADK");
+        std::map<int, std::set<std::string>> keys;
+        std::map<int, int> loaded;  // (register -> the constant a LOADK last put there: SETTABLE's keys past 255)
+        auto str = [&](int k) { return k >= 0 && k < (int)ev_.k.size() && ev_.k[(size_t)k].kind == LuaConst::Str; };
+        for (uint32_t c : ev_.code) {
+            Lua54Ins i = lua54_decode(c);
+            if (i.op == LOADK) loaded[i.a] = i.bx;
+            else if (i.op == SETFIELD && str(i.b)) keys[i.a].insert(ev_.k[(size_t)i.b].s);
+            else if (i.op == SETTABLE && loaded.count(i.b) && str(loaded[i.b])) keys[i.a].insert(ev_.k[(size_t)loaded[i.b]].s);
+        }
+        for (auto &[r, ks] : keys) {
+            for (auto &kc : kLocalClass) if (ks.count(kc[0])) { reg_names_[r] = kc[1]; break; }
+            size_t cls = (size_t)std::count_if(ks.begin(), ks.end(), [](const std::string &k) { return is_id(k) && k[0] == 'C'; });
+            if (!reg_names_.count(r) && cls > 100) reg_names_[r] = "_hxClasses";
+        }
+    }
+    ev_members_ = lua54_haxe_members(ev_);
+    main_members_ = lua54_haxe_members(main_);
+    for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);
+    build_names();
+    loaded_ = true;
+    return true;
+}
+
+void ZaLua::build_names() {
+    // the ids in use (and by how many functions)
+    std::set<std::string> ids, natives;
+    auto scan = [&](const Lua54Proto &f) {
+        for (const LuaConst &c : f.k) {
+            if (c.kind != LuaConst::Str) continue;
+            if (is_id(c.s)) ids.insert(c.s), refs_[c.s]++;
+            else if (is_native(c.s)) natives.insert(c.s), refs_[c.s]++;
+        }
+    };
+    each_fn(ev_, scan), each_fn(main_, scan);
+    // candidates: every string and the identifiers in it; packages: main.blua's lower-case ones
+    std::set<std::string> words, pkgs, class_words;
+    auto add = [&](const std::string &s, bool from_main) {
+        if (s.empty() || s.size() > 96 || is_id(s) || is_native(s)) return;
+        words.insert(s);
+        for (size_t i = 0; i < s.size();) {
+            if (!(std::isalpha((unsigned char)s[i]) || s[i] == '_')) { i++; continue; }
+            size_t j = i;
+            while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) j++;
+            std::string t = s.substr(i, j - i);
+            words.insert(t);
+            if (from_main) {
+                bool lower = std::all_of(t.begin(), t.end(), [](char c) { return std::islower((unsigned char)c) || std::isdigit((unsigned char)c) || c == '_'; });
+                if (lower && t.size() >= 2 && t.size() <= 20) pkgs.insert(t);
+                if (std::isupper((unsigned char)t[0])) class_words.insert(t);
+            }
+            i = j;
+        }
+    };
+    each_fn(ev_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, false); });
+    each_fn(main_, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, true); });
+    for (const Lua54Proto &m : more_) each_fn(m, [&](const Lua54Proto &f) { for (const LuaConst &c : f.k) if (c.kind == LuaConst::Str) add(c.s, true); });
+    for (const char *w : kMembers) words.insert(w);
+    pkgs.insert("event_ik"), pkgs.insert("main"), pkgs.insert("event");
+    auto hit = [&](const std::string &id, const std::string &name) {
+        if ((ids.count(id) || natives.count(id)) && !names_.count(id)) names_[id] = name;
+    };
+    // the factory's events first: their classes, "event_ik.<name>" when the hash agrees
+    for (const ZaLuaEvent &e : events_) {
+        std::string full = "event_ik." + e.name;
+        if (id_of('C', fnv(kBasis, full)) == e.cls) names_[e.cls] = full;
+        else if (!names_.count(e.cls)) names_[e.cls] = "?." + e.name;  // (named by the factory only: its package unknown)
+    }
+    const uint64_t ev_pre = fnv(kBasis, "event_ik."), main_pre = fnv(kBasis, "main.");
+    std::set<std::string> base = words;  // (Haxe's property accessors; the first letter's case the other way)
+    for (const std::string &w : base) {
+        words.insert("get_" + w), words.insert("set_" + w);
+        std::string v = w;
+        v[0] = std::isupper((unsigned char)v[0]) ? (char)std::tolower((unsigned char)v[0]) : (char)std::toupper((unsigned char)v[0]);
+        words.insert(v);
+    }
+    for (const std::string &w : words) {
+        uint64_t h = fnv(kBasis, w);
+        hit(id_of('S', h), w), hit(id_of('F', h), w);
+        hit(native_of('c', fnv32(w)), w), hit(native_of('f', fnv32(w)), w);
+        hit(native_of('c', (uint32_t)h), w), hit(native_of('f', (uint32_t)h), w);
+        hit(native_of('c', (uint32_t)(h >> 32)), w), hit(native_of('f', (uint32_t)(h >> 32)), w);
+        if (std::isupper((unsigned char)w[0])) {
+            hit(id_of('C', h), w);
+            hit(id_of('C', fnv(ev_pre, w)), "event_ik." + w);
+            hit(id_of('C', fnv(main_pre, w)), "main." + w);
+        }
+    }
+    std::set<std::string> wide;  // (every piece of every string, capitalized: "msg_select_bed_01" -> Msg, Select, Bed)
+    for (const std::string &w : base)
+        for (size_t i = 0; i < w.size();) {
+            if (!std::isalpha((unsigned char)w[i])) { i++; continue; }
+            size_t j = i;
+            while (j < w.size() && std::isalnum((unsigned char)w[j])) j++;
+            if (j - i >= 2 && j - i <= 14) {
+                std::string t = w.substr(i, j - i);
+                t[0] = (char)std::toupper((unsigned char)t[0]);
+                wide.insert(t);
+            }
+            i = j;
+        }
+    combine_names(ids, wide);
+    for (const char *c : kClasses) hit(id_of('C', fnv(kBasis, c)), c), hit(id_of('C', fnv(main_pre, c)), std::string("main.") + c);
+    for (const std::string &p : pkgs) {  // (<pkg>.<Class>, main.<pkg>.<Class>)
+        uint64_t a = fnv(kBasis, p + "."), b = fnv(main_pre, p + ".");
+        for (const std::string &w : class_words) hit(id_of('C', fnv(a, w)), p + "." + w), hit(id_of('C', fnv(b, w)), "main." + p + "." + w);
+    }
+}
+
+void ZaLua::combine_names(const std::set<std::string> &ids, const std::set<std::string> &wide) {
+    std::unordered_map<uint64_t, std::vector<std::string>> want;  // (hash -> the S / F ids still unnamed)
+    for (const std::string &id : ids)
+        if ((id[0] == 'S' || id[0] == 'F') && !names_.count(id)) want[std::stoull(id.substr(1), nullptr, 16)].push_back(id);
+    for (int round = 0; round < 3 && !want.empty(); round++) {
+        std::set<std::string> ps;
+        for (size_t i = 0, j; i < std::strlen(kParts); i = j + 1) {
+            j = std::strcspn(kParts + i, " ") + i;
+            ps.insert(std::string(kParts + i, j - i));
+        }
+        for (auto &[id, nm] : names_) {  // (the names found: their parts, at '_' and at capitals)
+            if (id[0] != 'S' && id[0] != 'F') continue;
+            for (size_t i = 0; i < nm.size();) {
+                size_t j = i + 1;
+                while (j < nm.size() && nm[j] != '_' && !std::isupper((unsigned char)nm[j])) j++;
+                if (nm[i] != '_') ps.insert(nm.substr(i, j - i));
+                i = j;
+            }
+            for (size_t i = 0, j; i <= nm.size(); i = j + 1) {
+                j = nm.find('_', i);
+                if (j == std::string::npos) j = nm.size();
+                if (j > i) ps.insert(nm.substr(i, j - i));
+            }
+        }
+        std::vector<std::string> parts(ps.begin(), ps.end());
+        std::vector<uint64_t> bloom(1 << 14, 0);  // (2^20 bits on the hashes' low bits: most candidates out at once)
+        for (auto &[h, v] : want) bloom[(h >> 6) & 0x3FFF] |= 1ull << (h & 63);
+        // the seeds: every part alone, then the names found cut after their second part or later
+        // (FObj_Set, ShowMessage); each grown by one and two parts, on every core
+        std::vector<std::pair<std::string, bool>> seeds;
+        for (const std::string &a : parts) seeds.push_back({a, true});
+        {
+            std::set<std::string> heads;
+            for (auto &[id, nm] : names_) {
+                if (id[0] != 'S' && id[0] != 'F') continue;
+                int n = 0;
+                for (size_t k = 1; k <= nm.size(); k++)
+                    if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
+                        if (++n >= 2) heads.insert(nm.substr(0, k));
+            }
+            for (const std::string &h : heads) seeds.push_back({h, false});
+        }
+        std::vector<std::vector<std::pair<uint64_t, std::string>>> hits(seeds.size());  // (per seed: deterministic order)
+        std::atomic<size_t> next{0};
+        auto work = [&]() {
+            const size_t none = std::string::npos;
+            for (size_t s; (s = next++) < seeds.size();) {
+                const std::string &a = seeds[s].first;
+                auto test = [&](uint64_t h, size_t b, size_t c, int sep) {  // (sep: joined with '_'; b / c: npos none)
+                    if (!(bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1) || !want.count(h)) return;
+                    std::string t = a;
+                    if (b != none) t += (sep ? "_" : "") + parts[b];
+                    if (c != none) t += (sep ? "_" : "") + parts[c];
+                    hits[s].push_back({h, t});
+                };
+                uint64_t ha = fnv(kBasis, a), ha_ = fnv(ha, "_");
+                if (seeds[s].second) test(ha, none, none, 0);
+                for (size_t b = 0; b < parts.size(); b++) {
+                    uint64_t hab = fnv(ha, parts[b]), hab_ = fnv(ha_, parts[b]), hab__ = fnv(hab_, "_");
+                    test(hab, b, none, 0), test(hab_, b, none, 1);
+                    for (size_t c = 0; c < parts.size(); c++) test(fnv(hab, parts[c]), b, c, 0), test(fnv(hab__, parts[c]), b, c, 1);
+                }
+            }
+        };
+        std::vector<std::thread> pool;
+        for (unsigned k = 1; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+        work();
+        for (std::thread &t : pool) t.join();
+        size_t found = 0;
+        for (auto &v : hits)
+            for (auto &[h, t] : v) {
+                auto it = want.find(h);
+                if (it == want.end()) continue;
+                for (const std::string &id : it->second) names_[id] = t;
+                want.erase(it), found++;
+            }
+        if (!found) break;
+    }
+    if (want.empty()) return;
+    // then two at a time from every piece of every string (Show + Bed...), and after the names' heads
+    std::vector<std::string> big(wide.begin(), wide.end()), seeds = big;
+    for (auto &[id, nm] : names_) {
+        if (id[0] != 'S' && id[0] != 'F') continue;
+        int n = 0;
+        for (size_t k = 1; k <= nm.size(); k++)
+            if (k == nm.size() || nm[k] == '_' || (std::isupper((unsigned char)nm[k]) && nm[k - 1] != '_' && !std::isupper((unsigned char)nm[k - 1])))
+                if (++n >= 1) seeds.push_back(nm.substr(0, k));
+    }
+    std::vector<uint64_t> bloom(1 << 14, 0);
+    for (auto &[h, v] : want) bloom[(h >> 6) & 0x3FFF] |= 1ull << (h & 63);
+    std::vector<std::vector<std::pair<uint64_t, std::string>>> hits(seeds.size());
+    std::atomic<size_t> next{0};
+    auto work = [&]() {
+        for (size_t s; (s = next++) < seeds.size();) {
+            uint64_t ha = fnv(kBasis, seeds[s]), ha_ = fnv(ha, "_");
+            for (const std::string &b : big)
+                for (uint64_t h : {fnv(ha, b), fnv(ha_, b)})
+                    if ((bloom[(h >> 6) & 0x3FFF] >> (h & 63) & 1) && want.count(h)) hits[s].push_back({h, seeds[s] + (h == fnv(ha, b) ? "" : "_") + b});
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned k = 1; k < std::max(1u, std::thread::hardware_concurrency()); k++) pool.emplace_back(work);
+    work();
+    for (std::thread &t : pool) t.join();
+    for (auto &v : hits)
+        for (auto &[h, t] : v) {
+            auto it = want.find(h);
+            if (it == want.end()) continue;
+            for (const std::string &id : it->second) names_[id] = t;
+            want.erase(it);
+        }
+}
+
+const ZaLuaEvent *ZaLua::event(const std::string &name) const {
+    auto it = event_at_.find(name);
+    return it == event_at_.end() ? nullptr : &events_[it->second];
+}
+
+std::string ZaLua::full_name(const std::string &id) const {
+    auto it = names_.find(id);
+    return it == names_.end() ? "" : it->second;
+}
+
+std::string ZaLua::name(const std::string &id) const {
+    std::string f = full_name(id);
+    return f.empty() || id[0] != 'C' ? f : short_name(f);
+}
+
+std::vector<Lua54Member> ZaLua::members_of(const std::string &cls) const {
+    std::vector<Lua54Member> v;
+    auto it = by_class_.find(cls);
+    if (it != by_class_.end()) for (size_t k : it->second) v.push_back(ev_members_[k]);
+    return v;
+}
+
+std::string ZaLua::script(const std::string &event, bool all) const {
+    std::string cls;
+    if (const ZaLuaEvent *e = this->event(event)) cls = e->cls;
+    else if (is_id(event) && event[0] == 'C') cls = event;
+    else for (auto &[id, nm] : names_) if (id[0] == 'C' && (nm == event || short_name(nm) == event)) { cls = id; break; }
+    if (cls.empty()) return "-- no event " + event + "\n";
+    std::vector<Lua54Member> ms = members_of(cls);
+    if (ms.empty()) return "-- " + event + ": class " + cls + " has no functions in event_ik\n";
+    // mainBody, the other methods, the statics; the constructor's (new, super) only with all
+    auto rank = [&](const Lua54Member &m) {
+        if (m.key == kMainBody) return 0;
+        if (m.method) return 1;
+        return m.key == "new" || m.key == "super" ? 3 : 2;
+    };
+    std::stable_sort(ms.begin(), ms.end(), [&](const Lua54Member &a, const Lua54Member &b) { return rank(a) < rank(b); });
+    Lua54Rename rename = [this](const std::string &id) { return name(id); };
+    std::string cn = name(cls).empty() ? cls : name(cls), full = full_name(cls);
+    std::string o = "-- " + cn + ": class " + cls + (full.empty() || full[0] == '?' ? "" : " (" + full + ")") + "\n";
+    for (const Lua54Member &m : ms) {
+        if (rank(m) == 3 && !all) continue;
+        if (m.fn < 0 || m.fn >= (int)ev_.protos.size()) continue;
+        const Lua54Proto &p = ev_.protos[(size_t)m.fn];
+        std::vector<std::string> ups, params;
+        for (const auto &u : p.upvals) {
+            auto rn = reg_names_.find(u.idx);
+            ups.push_back(!u.instack ? (u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx)) : rn != reg_names_.end() ? rn->second : "r" + std::to_string(u.idx));
+        }
+        std::string ps;
+        for (int a = 0; a < p.params; a++) {
+            params.push_back(m.method && a == 0 ? "self" : "a" + std::to_string(a));
+            if (!(m.method && a == 0)) ps += (ps.empty() ? "" : ", ") + params.back();
+        }
+        if (p.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
+        std::string mn = is_id(m.key) && !name(m.key).empty() ? name(m.key) : m.key;
+        o += "\nfunction " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")  -- (event_ik function " + std::to_string(m.fn) + ")\n";
+        o += lua54_decompile(p, ups, 1, params, rename);
+        o += "end\n";
+    }
+    return o;
+}
+
+ZaLuaStats ZaLua::stats() const {
+    ZaLuaStats s;
+    for (auto &[id, n] : refs_) {
+        bool named = names_.count(id) > 0;
+        if (id[0] == 'C') {
+            s.classes++, s.classes_named += named, s.class_refs += n, s.class_refs_named += named ? n : 0;
+            s.classes_hashed += named && names_.at(id)[0] != '?';
+        } else if (id[0] == 'S' || id[0] == 'F') s.members++, s.members_named += named, s.member_refs += n, s.member_refs_named += named ? n : 0;
+        else s.natives++, s.natives_named += named, s.native_refs += n, s.native_refs_named += named ? n : 0;
+    }
+    s.events = events_.size();
+    for (const ZaLuaEvent &e : events_) s.events_found += by_class_.count(e.cls) > 0;
+    return s;
+}
+
+ZaLua &za_lua() {
+    static ZaLua z;
+    return z;
+}
+
+std::string za_event_script(Game &g, const std::string &event) {
+    std::string err;
+    if (!za_lua().load(g, err)) return "-- " + err + "\n";
+    return za_lua().script(event);
+}
+
+}  // namespace ls
