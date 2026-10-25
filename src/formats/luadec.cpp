@@ -163,6 +163,13 @@ struct Fn {
     std::vector<LuaStmt> stmts;
     std::map<int, std::vector<std::pair<std::string, int>>> proto_calls;  // (register -> the methods its call result names)
 
+    // editable: Lua that compiles (lua_editable) - the registers declared local at the top, the hash idiom as H("x"),
+    // returns closed in do ... end when more follows, what can't be expressed marked "-- !!" (and listed in notes)
+    bool editable = false;
+    std::vector<std::string> *notes = nullptr;
+    mutable std::set<std::string> seen_regs;  // (the registers this function names: its locals)
+    int break_to = -1, loop_head = -1, loop_jmp = -1;  // (inside a loop: its exit, its head, its back-jump)
+
     Fn(const LuaProto &p, std::vector<std::string> ups, int d) : f(p), upname(std::move(ups)), depth(d) {
         for (uint32_t c : f.code) ins.push_back(decode(c));
     }
@@ -171,12 +178,16 @@ struct Fn {
         int n = 0;
         for (const auto &l : f.locals) {
             if (l.from <= pc && pc < l.to) {
-                if (n == r) return l.name;
+                if (n == r) { if (editable && r >= f.params) seen_regs.insert(l.name); return l.name; }
                 n++;
             }
         }
-        return r < f.params ? "a" + std::to_string(r) : "r" + std::to_string(r);
+        std::string nm = r < f.params ? "a" + std::to_string(r) : "r" + std::to_string(r);
+        if (editable && std::find(upname.begin(), upname.end(), nm) != upname.end()) nm += "_";  // (not the package's / an upvalue's name)
+        if (editable && r >= f.params) seen_regs.insert(nm);
+        return nm;
     }
+    void note(const std::string &s) { if (notes) notes->push_back(s); }
     std::string kstr(int i) const { return i < (int)f.k.size() ? lua_const_text(f.k[i]) : "K" + std::to_string(i); }
     const LuaConst *kc(int i) const { return i < (int)f.k.size() ? &f.k[i] : nullptr; }
 
@@ -241,16 +252,54 @@ struct Fn {
     }
 
     std::vector<int> block_start;  // (pc -> the start of its basic block)
+    std::vector<std::pair<int, int>> jumps;  // (every jump: from, to)
+    int jump_target(int pc) const {          // (-1: falls through only)
+        const Ins &i = ins[pc];
+        if (i.op == JMP || i.op == FORLOOP || i.op == FORPREP || i.op == TFORLOOP) return pc + 1 + i.sbx;
+        if (i.op == LOADBOOL && i.c) return pc + 2;
+        return -1;
+    }
+    int succs(int q, int out[2]) const {  // (where control goes after instruction q)
+        const Ins &j = ins[q];
+        int c = 0;
+        switch (j.op) {
+        case JMP: case FORPREP: out[c++] = q + 1 + j.sbx; break;
+        case FORLOOP: case TFORLOOP: out[c++] = q + 1, out[c++] = q + 1 + j.sbx; break;
+        case EQ: case LT: case LE: case TEST: case TESTSET: out[c++] = q + 1, out[c++] = q + 2; break;
+        case LOADBOOL: out[c++] = j.c ? q + 2 : q + 1; break;
+        case RETURN: case TAILCALL: break;
+        default: out[c++] = q + 1;
+        }
+        return c;
+    }
+    std::vector<int> mark;  // (live_from's visited set: a generation per search)
+    int gen = 0;
+    bool live_from(int from, int r, bool ctor) {  // (some path from instruction `from` reads r before writing it)
+        int n = (int)ins.size();
+        gen++;
+        std::vector<int> stack{from};
+        while (!stack.empty()) {
+            int q = stack.back();
+            stack.pop_back();
+            if (q < 0 || q >= n || mark[(size_t)q] == gen) continue;
+            mark[(size_t)q] = gen;
+            std::vector<int> rd, wr;
+            regs_of(q, rd, wr, !ctor);
+            if (std::find(rd.begin(), rd.end(), r) != rd.end()) return true;
+            if (std::find(wr.begin(), wr.end(), r) != wr.end()) continue;
+            int s[2];
+            for (int k = 0, c = succs(q, s); k < c; k++) stack.push_back(s[k]);
+        }
+        return false;
+    }
     void analyse() {
         int n = (int)ins.size();
         std::vector<char> leader(n + 1, 0);
         leader[0] = 1;
         for (int pc = 0; pc < n; pc++) {
             const Ins &i = ins[pc];
-            int t = -1;
-            if (i.op == JMP || i.op == FORLOOP || i.op == FORPREP || i.op == TFORLOOP) t = pc + 1 + i.sbx;
-            if (i.op == LOADBOOL && i.c) t = pc + 2;
-            if (t >= 0 && t <= n) leader[t] = 1, targets.insert(t);
+            int t = jump_target(pc);
+            if (t >= 0 && t <= n) leader[t] = 1, targets.insert(t), jumps.push_back({pc, t});
             if (t >= 0 || i.op == EQ || i.op == LT || i.op == LE || i.op == TEST || i.op == TESTSET || i.op == RETURN || i.op == TAILCALL)
                 if (pc + 1 <= n) leader[pc + 1] = 1;
         }
@@ -259,21 +308,25 @@ struct Fn {
             if (leader[pc]) s = pc;
             block_start[pc] = s;
         }
-        // uses of each definition: reads before the register is written again, inside the block; read in a later block: "many"
+        // uses of each definition: reads before the register is written again, inside the block; still live where the
+        // block ends (some path on reads it before writing it): "many"
         uses_at.assign(n, 0);
+        mark.assign((size_t)n, 0);
         for (int pc = 0; pc < n; pc++) {
             std::vector<int> rd, wr;
             regs_of(pc, rd, wr);
             if (wr.size() != 1) { uses_at[pc] = 99; continue; }
-            int r = wr[0], cnt = 0;
-            bool live = false, ctor = ins[pc].op == NEWTABLE;  // (a table's own field stores don't use it up)
-            for (int q = pc + 1; q < n; q++) {
+            int r = wr[0], cnt = 0, q = pc + 1;
+            bool live = false, written = false, ctor = ins[pc].op == NEWTABLE;  // (a table's own field stores don't use it up)
+            for (; q < n && block_start[q] == block_start[pc]; q++) {
                 std::vector<int> r2, w2;
                 regs_of(q, r2, w2, !ctor);
-                int c = (int)std::count(r2.begin(), r2.end(), r);
-                if (block_start[q] != block_start[pc]) { if (c) live = true; break; }
-                cnt += c;
-                if (std::find(w2.begin(), w2.end(), r) != w2.end()) break;
+                cnt += (int)std::count(r2.begin(), r2.end(), r);
+                if (std::find(w2.begin(), w2.end(), r) != w2.end()) { written = true; break; }
+            }
+            if (!written) {
+                int s[2];
+                for (int k = 0, c = succs(q - 1, s); k < c && !live; k++) live = live_from(s[k], r, ctor);
             }
             uses_at[pc] = live ? 99 : cnt;
         }
@@ -282,7 +335,8 @@ struct Fn {
     // ---- the statements of [s, e) with nesting
     std::string ind(int extra = 0) const { return std::string((size_t)(depth + extra) * 4, ' '); }
     int lvl = 0;  // (nesting inside this function)
-    void line(const std::string &s, const std::vector<KUse> &ks = {}) {
+    void line(std::string s, const std::vector<KUse> &ks = {}) {
+        if (editable && s.rfind("-- ", 0) == 0) { s = "-- !! " + s.substr(3); note(s.substr(6)); }  // (an instruction with no Lua for it)
         out += ind(lvl) + s + "\n";
         if (!recording) return;
         LuaStmt st;
@@ -387,7 +441,12 @@ struct Fn {
             if (!open_multi.empty()) { Expr m{open_multi}; m.ks = open_ks; arg(m); open_multi.clear(), open_ks.clear(); }
         }
         nargs = (int)args.size();
-        std::string s = fn.s + "(";
+        if (editable) {  // (the name-hash idiom: H("x") - the wrapper's local function)
+            if (args.size() == 1 && fn.s == "r20._FnvHash.FnvHash_Impl_._new" && args[0].rfind("FnvHash64.new(", 0) == 0 && args[0].back() == ')')
+                return "H(" + args[0].substr(14, args[0].size() - 15) + ")";
+            for (const std::string &x : args) if (x == "(self)") note("a method call's object was lost: " + fn.s + "(...)");
+        }
+        std::string s = paren(fn, 10) + "(";
         for (size_t k = 0; k < args.size(); k++) s += (k ? ", " : "") + args[k];
         return s + ")";
     }
@@ -403,29 +462,103 @@ struct Fn {
         const char *op = i.op == EQ ? (i.a ? "==" : "~=") : i.op == LT ? (i.a ? "<" : ">=") : (i.a ? "<=" : ">");
         return paren(l, 5) + " " + op + " " + paren(r, 5);
     }
-    static std::string negate(const std::string &c) { return "not (" + c + ")"; }
+    // the opposite condition: "not x" -> x, one comparison flipped, else not (...)
+    static std::string negate(const std::string &c) {
+        if (c.rfind("not ", 0) == 0) return c.substr(4);  // (cond_taken parenthesizes what the not applies to)
+        static const char *const ops[] = {"==", "~=", "<=", ">=", "<", ">"}, *const flip[] = {"~=", "==", ">", "<", ">=", "<="};
+        int depth = 0, found = -1;
+        size_t at = 0;
+        for (size_t i = 0; i < c.size(); i++) {  // (the one comparison outside parentheses and strings)
+            char ch = c[i];
+            if (ch == '"') { for (i++; i < c.size() && c[i] != '"'; i++) if (c[i] == '\\') i++; continue; }
+            if (ch == '(' || ch == '[' || ch == '{') depth++;
+            else if (ch == ')' || ch == ']' || ch == '}') depth--;
+            else if (depth == 0 && ch == ' ' && i + 1 < c.size()) {
+                for (int k = 0; k < 6; k++) {
+                    size_t l = std::strlen(ops[k]);
+                    if (c.compare(i + 1, l, ops[k]) == 0 && i + 1 + l < c.size() && c[i + 1 + l] == ' ') {
+                        if (found >= 0) return "not (" + c + ")";
+                        found = k, at = i + 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (found >= 0) return c.substr(0, at) + flip[found] + c.substr(at + std::strlen(ops[found]));
+        return "not (" + c + ")";
+    }
     bool is_cond(int pc) const {
         if (pc + 1 >= (int)ins.size() || ins[pc + 1].op != JMP) return false;
         int o = ins[pc].op;
         return o == EQ || o == LT || o == LE || o == TEST || o == TESTSET;
     }
-    bool jumps_within(int s, int e) const {  // (every jump in [s, e) lands in [s, e])
+    // every jump in [s, e) lands in [s, e] - or leaves the enclosing loop (break) / goes back to its head (goto its label)
+    bool jumps_within(int s, int e) const {
         for (int pc = s; pc < e; pc++) {
-            const Ins &i = ins[pc];
-            if (i.op == JMP || i.op == FORLOOP || i.op == FORPREP || i.op == TFORLOOP) {
-                int t = pc + 1 + i.sbx;
-                if (t < s || t > e) return false;
-            }
+            int t = jump_target(pc);
+            if (t >= 0 && (t < s || t > e) && t != break_to && t != loop_head && t != loop_jmp) return false;
         }
         return true;
     }
+    // a jump from outside [s, e) lands inside it: no block can hold it (head: at its start too - a loop's head gets its
+    // label before the loop, an if's body can't; except_from: the if's own jump)
+    bool entered(int s, int e, bool head = true, int except_from = -1) const {
+        for (auto [from, to] : jumps)
+            if ((from < s || from >= e) && from != except_from && (head ? to > s : to >= s) && to < e) return true;
+        return false;
+    }
+    // the loop starting at h: the last JMP back to h (its back-jump) when all of [h, that] jumps within itself; -1 none
+    int loop_end(int h, int e) const {
+        int q = -1;
+        for (auto [from, to] : jumps) if (to == h && from > h && from < e && ins[from].op == JMP) q = std::max(q, from);
+        if (q < 0 || !jumps_within(h, q + 1) || entered(h, q + 1)) return -1;
+        return q;
+    }
 
-    void range(int s, int e) {
+    void range(int s, int e, bool head = false) {  // (head: the label at s is the enclosing loop's, written before it)
         for (int pc = s; pc < e;) {
-            if (labels.count(pc)) { flush(pc); line("::L" + std::to_string(pc) + "::"); }
-            pc = step(pc, e);
+            if (labels.count(pc) && !(head && pc == s)) { flush(pc); line("::L" + std::to_string(pc) + "::"); }
+            int q = loop_end(pc, e);
+            pc = q >= 0 ? loop(pc, q) : step(pc, e);
         }
         flush(e);
+    }
+
+    // the loop [h, q] (q its back-jump to h): while true do ... end, its exits as break, its head's label kept outside
+    int loop(int h, int q) {
+        bool tail_cond = q > h && is_cond(q - 1);  // (the back-jump is a condition's: a do ... while)
+        int body_end = tail_cond ? q - 1 : q;
+        flush(h);
+        size_t mark_out = out.size(), mark_st = stmts.size();
+        line("while true do");
+        int save_b = break_to, save_h = loop_head, save_j = loop_jmp;
+        break_to = q + 1, loop_head = h, loop_jmp = q;
+        lvl++;
+        range(h, body_end, true);
+        if (labels.count(body_end)) line("::L" + std::to_string(body_end) + "::");  // (a continue: jumps to the back-jump)
+        if (tail_cond) {
+            std::string c = cond_taken(q - 1);
+            flush(q - 1);
+            line("if " + negate(c) + " then break end", cond_ks);
+        }
+        lvl--;
+        break_to = save_b, loop_head = save_h, loop_jmp = save_j;
+        line("end");
+        // the body opening with its exit condition: while <not it> do
+        std::string first = out.substr(mark_out);
+        size_t nl = first.find('\n');
+        std::string second = nl == std::string::npos ? "" : first.substr(nl + 1, first.find('\n', nl + 1) - nl - 1);
+        size_t ns = second.find_first_not_of(' ');
+        std::string t = ns == std::string::npos ? "" : second.substr(ns);
+        if (t.rfind("if ", 0) == 0 && t.size() > 17 && t.compare(t.size() - 15, 15, " then break end") == 0) {
+            std::string c = t.substr(3, t.size() - 18);
+            out = out.substr(0, mark_out) + ind(lvl) + "while " + negate(c) + " do\n" + first.substr(first.find('\n', nl + 1) + 1);
+            if (recording && stmts.size() > mark_st + 1) {
+                stmts[mark_st].text = "while " + negate(c) + " do", stmts[mark_st].ks = stmts[mark_st + 1].ks;
+                stmts.erase(stmts.begin() + (long)mark_st + 1);
+            }
+        }
+        return q + 1;
     }
 
     // one statement (or a nested construct) from pc; the pc after it
@@ -438,30 +571,17 @@ struct Fn {
             x.ks = cat({&l.ks, &r.ks});
             def(i.a, pc, x);
         };
-        // structured: if / else, while
+        // structured: if / else (loops: range() finds them at their head)
         if (is_cond(pc)) {
             int t = pc + 2 + ins[pc + 1].sbx;
-            // while: L: cond -> exit E; body; JMP L (the last of the body) - E just after it
-            if (t > pc + 2 && t <= e && ins[t - 1].op == JMP && t - 1 + 1 + ins[t - 1].sbx == block_start[pc] && targets.count(block_start[pc]) &&
-                jumps_within(pc + 2, t - 1) && block_start[pc] >= 0) {
-                // (only when the loop's head is this condition's block start and nothing else jumps there)
-                std::string c = cond_taken(pc);
-                flush(pc);
-                line("while " + negate(c) + " do", cond_ks);
-                lvl++;
-                range(pc + 2, t - 1);
-                lvl--;
-                line("end");
-                return t;
-            }
-            if (t > pc + 2 && t <= e && jumps_within(pc + 2, t)) {
+            if (t > pc + 2 && t <= e && jumps_within(pc + 2, t) && !entered(pc + 2, t, false)) {
                 std::string c = cond_taken(pc);
                 flush(pc);
                 // else: the block's last instruction jumps forward over it
                 int last = t - 1;
                 if (ins[last].op == JMP && last > pc + 1) {
                     int et = last + 1 + ins[last].sbx;
-                    if (et > t && et <= e && jumps_within(pc + 2, last) && jumps_within(t, et)) {
+                    if (et > t && et <= e && jumps_within(pc + 2, last) && jumps_within(t, et) && !entered(t, et, false, pc + 1)) {
                         line("if " + negate(c) + " then", cond_ks);
                         lvl++, range(pc + 2, last), lvl--;
                         line("else");
@@ -477,8 +597,7 @@ struct Fn {
             }
             std::string c = cond_taken(pc);
             flush(pc);
-            line("if " + c + " then goto L" + std::to_string(t) + " end", cond_ks);
-            needed.insert(t);
+            line("if " + c + " then " + jump_text(t) + " end", cond_ks);
             return pc + 2;
         }
         switch (i.op) {
@@ -493,7 +612,7 @@ struct Fn {
         }
         case LOADBOOL:
             def(i.a, pc, Expr{i.b ? "true" : "false", 10, false});
-            if (i.c) { flush(pc); line("goto L" + std::to_string(pc + 2)); }
+            if (i.c) { flush(pc); line(jump_text(pc + 2)); }
             break;
         case LOADNIL:
             if (i.b == 0) { def(i.a, pc, Expr{"nil"}); break; }
@@ -503,14 +622,15 @@ struct Fn {
         case GETTABUP: {
             std::string up = i.b < (int)upname.size() ? upname[i.b] : "U" + std::to_string(i.b);
             Expr k = rk(i.c, pc);
-            const LuaConst *c = (i.c & 0x100) ? kc(i.c & 0xFF) : nullptr;
+            int ki = (i.c & 0x100) ? (i.c & 0xFF) : k.kconst;  // (k.kconst: a key past RK's reach, loaded into a register)
+            const LuaConst *c = ki >= 0 ? kc(ki) : nullptr;
             if (up == "_ENV" && c && c->kind == LuaConst::Str && is_ident(c->s)) def(i.a, pc, Expr{c->s, 10, false});
-            else def(i.a, pc, Expr{index(Expr{up}, k, (i.c & 0x100) ? (i.c & 0xFF) : -1), 10, false});
+            else def(i.a, pc, Expr{index(Expr{up}, k, ki), 10, false});
             break;
         }
         case GETTABLE: {
             Expr t = use(i.b, pc), k = rk(i.c, pc);
-            Expr x{index(t, k, (i.c & 0x100) ? (i.c & 0xFF) : -1), 10, t.call || k.call};
+            Expr x{index(t, k, (i.c & 0x100) ? (i.c & 0xFF) : k.kconst), 10, t.call || k.call};  // (k.kconst: a key past RK's reach, loaded)
             x.ks = cat({&t.ks, &k.ks});
             def(i.a, pc, x);
             break;
@@ -518,10 +638,11 @@ struct Fn {
         case SETTABUP: {
             std::string up = i.a < (int)upname.size() ? upname[i.a] : "U" + std::to_string(i.a);
             Expr k = rk(i.b, pc), v = rk(i.c, pc, 'c');
-            const LuaConst *c = (i.b & 0x100) ? kc(i.b & 0xFF) : nullptr;
+            int ki = (i.b & 0x100) ? (i.b & 0xFF) : k.kconst;
+            const LuaConst *c = ki >= 0 ? kc(ki) : nullptr;
             flush_calls(pc);
             if (up == "_ENV" && c && c->kind == LuaConst::Str && is_ident(c->s)) line(c->s + " = " + v.s, v.ks);
-            else line(index(Expr{up}, k, (i.b & 0x100) ? (i.b & 0xFF) : -1) + " = " + v.s, v.ks);
+            else line(index(Expr{up}, k, ki) + " = " + v.s, v.ks);
             break;
         }
         case SETUPVAL: {
@@ -541,7 +662,7 @@ struct Fn {
             }
             Expr t = use(i.a, pc);
             flush_calls(pc);
-            const LuaConst *kcn = (i.b & 0x100) ? kc(i.b & 0xFF) : nullptr;
+            const LuaConst *kcn = (i.b & 0x100) ? kc(i.b & 0xFF) : k.kconst >= 0 ? kc(k.kconst) : nullptr;  // (k.kconst: a key past RK's reach, loaded)
             if (recording && sink && vreg >= 0 && kcn && kcn->kind == LuaConst::Str && kcn->s == "prototype" && proto_calls.count(vreg)) {
                 std::string cls = t.s.substr(t.s.rfind('.') == std::string::npos ? 0 : t.s.rfind('.') + 1);  // (a class's methods: "<...>.<Class>.prototype = ...")
                 for (auto &[nm, bx] : proto_calls[vreg]) {
@@ -551,19 +672,19 @@ struct Fn {
                 }
                 proto_calls.erase(vreg);
             }
-            line(index(t, k, (i.b & 0x100) ? (i.b & 0xFF) : -1) + " = " + v.s, cat({&t.ks, &v.ks}));
+            line(index(t, k, (i.b & 0x100) ? (i.b & 0xFF) : k.kconst) + " = " + v.s, cat({&t.ks, &v.ks}));
             break;
         }
         case NEWTABLE: def(i.a, pc, Expr{"{}"}, true); break;
         case SELF: {
             Expr o = use(i.b, pc), k = rk(i.c, pc);
-            const LuaConst *c = (i.c & 0x100) ? kc(i.c & 0xFF) : nullptr;
+            const LuaConst *c = (i.c & 0x100) ? kc(i.c & 0xFF) : k.kconst >= 0 ? kc(k.kconst) : nullptr;
             std::string m = c && c->kind == LuaConst::Str && is_ident(c->s) ? paren(o, 10) + ":" + c->s : paren(o, 10) + "[" + k.s + "]";
             if (i.a + 1 >= (int)pend.size()) pend.resize(i.a + 2);
             pend[i.a].has = true, pend[i.a].e = Expr{m, 10, false}, pend[i.a].table = false;  // (its object's calls run first anyway: not flushed)
             pend[i.a].e.ks = o.ks;
             pend[i.a + 1].has = true, pend[i.a + 1].e = Expr{"(self)"}, pend[i.a + 1].table = false;  // (dropped by the call)
-            self_at = i.a;
+            self_regs.insert(i.a);
             break;
         }
         case ADD: bin("+", 6); break;
@@ -600,13 +721,11 @@ struct Fn {
             int t = pc + 1 + i.sbx;
             flush(pc);
             if (t == pc + 1) break;
-            line("goto L" + std::to_string(t));
-            needed.insert(t);
+            line(jump_text(t));
             break;
         }
         case CALL: case TAILCALL: {
-            bool method = self_at == i.a;
-            self_at = -1;
+            bool method = self_regs.erase(i.a) > 0;  // (SELF put its object in a + 1: a method call)
             int nargs;
             std::vector<KUse> ks;
             std::vector<Expr> ax;
@@ -620,7 +739,7 @@ struct Fn {
                 }
                 if (!ms.empty()) proto_calls[i.a] = ms;
             }
-            if (i.op == TAILCALL) { flush(pc); line("return " + s, ks); break; }
+            if (i.op == TAILCALL) { flush(pc); line(ret_text("return " + s, pc, e), ks); break; }
             if (i.c == 1) { flush(pc); line(s, ks); }
             else if (i.c == 2) { Expr x{s, 10, true}; x.ks = ks; def(i.a, pc, x); }
             else if (i.c == 0) { flush_calls(pc); open_multi = s, open_reg = i.a, open_ks = ks; }  // (all its results: the next call's last arguments)
@@ -645,7 +764,7 @@ struct Fn {
             if (pc == n - 1 && v.empty()) break;  // (the implicit one at the end)
             std::string s = "return";
             for (size_t k = 0; k < v.size(); k++) s += (k ? ", " : " ") + v[k];
-            line(s, ks);
+            line(ret_text(s, pc, e), ks);
             break;
         }
         case FORPREP: {
@@ -682,8 +801,17 @@ struct Fn {
                     for (int r = i.a + 1; r <= i.a + cnt; r++) pend[i.a].items.push_back(use(r, pc).s);
                 break;
             }
-            flush(pc);
-            line("-- setlist " + reg(i.a, pc));
+            {  // (a table already written out: its items stored one by one)
+                std::vector<std::string> items;
+                if (i.b == 0) {
+                    for (int r = i.a + 1; r < open_reg; r++) items.push_back(use(r, pc).s);
+                    if (!open_multi.empty()) items.push_back(open_multi), open_multi.clear();
+                } else
+                    for (int r = i.a + 1; r <= i.a + i.b; r++) items.push_back(use(r, pc).s);
+                flush(pc);
+                int base = (i.c ? i.c - 1 : 0) * 50;  // (C: which block of 50; 0: EXTRAARG holds it - not seen here)
+                for (size_t k = 0; k < items.size(); k++) line(reg(i.a, pc) + "[" + std::to_string(base + (int)k + 1) + "] = " + items[k]);
+            }
             break;
         }
         case CLOSURE: {
@@ -697,11 +825,12 @@ struct Fn {
             }
             Fn inner(p, ups, depth + lvl + 1);
             inner.sink = sink, inner.path = path, inner.path.push_back(i.bx);
+            inner.editable = editable, inner.notes = notes;
             std::string params;
             for (int a = 0; a < p.params; a++) params += (a ? ", " : "") + inner.reg(a, 0);
             if (p.vararg) params += std::string(p.params ? ", " : "") + "...";
             std::string body = inner.run();
-            Expr fx{"function(" + params + ")\n" + body + ind(lvl) + "end", 10, false};
+            Expr fx{"function(" + params + ")\n" + body + ind(lvl) + "end", 9, false};  // (called at once: (function() ... end)())
             fx.closure = i.bx;
             def(i.a, pc, fx);
             break;
@@ -714,18 +843,42 @@ struct Fn {
         }
         return pc + 1;
     }
-    int self_at = -1;
+    std::set<int> self_regs;  // (registers a SELF loaded, their CALL still to come)
+
+    // a jump to t: break out of the loop, else goto its label (a jump to the back-jump: to the head it goes to)
+    std::string jump_text(int t) {
+        if (t == break_to) return "break";
+        if (t == loop_jmp) t = loop_head;
+        needed.insert(t);
+        return "goto L" + std::to_string(t);
+    }
+    // a return: closed in do ... end when it isn't its block's last statement (editable: Lua requires that)
+    std::string ret_text(const std::string &s, int pc, int e) const {
+        if (!editable) return s;
+        int n = (int)ins.size();
+        bool last = pc + 1 >= e || (pc + 2 == n && ins[n - 1].op == RETURN && ins[n - 1].b == 1 && !labels.count(n - 1));
+        return last ? s : "do " + s + " end";
+    }
 
     std::string run() {  // (twice: the first pass finds which labels the gotos need)
         analyse();
         for (int pass = 0; pass < 2; pass++) {
-            out.clear(), lvl = 0, open_multi.clear(), open_reg = -1, self_at = -1, open_ks.clear();
+            out.clear(), lvl = 0, open_multi.clear(), open_reg = -1, self_regs.clear(), open_ks.clear();
             recording = pass == 1 && sink, stmts.clear(), proto_calls.clear();
+            if (notes && depth == 0) notes->clear();
+            seen_regs.clear();
             labels = needed, needed.clear();
             pend.assign(std::max<int>(f.max_stack, 1) + 2, Pend{});
             range(0, (int)ins.size());
         }
         if (sink) sink->stmts[path] = stmts;
+        if (editable && !seen_regs.empty()) {  // (the registers as locals, declared before any label a goto could cross)
+            std::vector<std::string> v(seen_regs.begin(), seen_regs.end());
+            std::sort(v.begin(), v.end(), [](const std::string &a, const std::string &b) { return a.size() != b.size() ? a.size() < b.size() : a < b; });
+            std::string d = ind(0) + "local";
+            for (size_t k = 0; k < v.size(); k++) d += (k ? ", " : " ") + v[k];
+            out = d + "\n" + out;
+        }
         return out;
     }
 };
@@ -819,6 +972,59 @@ LuaListing lua_listing(const LuaProto &main) {
     LuaListing l;
     l.methods = std::move(sink.methods), l.stmts = std::move(sink.stmts);
     return l;
+}
+
+std::string lua_editable(const LuaProto &main, const std::vector<int> &path, std::string *notes) {
+    // the upvalue names down the path, as the decompiler gives them (the register at each CLOSURE, else the enclosing one's)
+    std::vector<std::string> ups = main.upnames.empty() ? std::vector<std::string>{"_ENV"} : main.upnames;
+    const LuaProto *p = &main;
+    for (int idx : path) {
+        if (idx < 0 || idx >= (int)p->protos.size()) return "-- !! no such function\n";
+        const LuaProto &c = p->protos[(size_t)idx];
+        int cpc = 0;
+        for (size_t pc = 0; pc < p->code.size(); pc++) { Ins d = decode(p->code[pc]); if (d.op == CLOSURE && d.bx == idx) { cpc = (int)pc; break; } }
+        Fn parent(*p, ups, 0);
+        std::vector<std::string> nu;
+        for (size_t u = 0; u < c.upvals.size(); u++) {
+            std::string nm = u < c.upnames.size() ? c.upnames[u] : "";
+            if (nm.empty()) nm = c.upvals[u].first ? parent.reg(c.upvals[u].second, cpc) : (c.upvals[u].second < ups.size() ? ups[c.upvals[u].second] : "U?");
+            nu.push_back(nm);
+        }
+        ups = nu, p = &c;
+    }
+    // the wrapper's upvalues: r20 the command package (the one read for _FnvHash / the <...>Command tables), _ENV the
+    // globals; any other is a chunk local the editor can't give it
+    int up_pkg = -1;
+    std::map<std::string, std::string> foreign;  // (upvalue -> what it's read for)
+    for (uint32_t ci : p->code) {
+        Ins d = decode(ci);
+        if (d.op != GETTABUP || !(d.c & 0x100) || (d.c & 0xFF) >= (int)p->k.size() || p->k[(size_t)(d.c & 0xFF)].kind != LuaConst::Str) continue;
+        const std::string &key = p->k[(size_t)(d.c & 0xFF)].s;
+        bool cmd = key == "_FnvHash" || (key.size() > 7 && key.compare(key.size() - 7, 7, "Command") == 0) || key == "MotionType";
+        if (cmd && up_pkg < 0) up_pkg = d.b;
+        if (d.b < (int)ups.size() && ups[(size_t)d.b] != "_ENV" && !foreign.count(ups[(size_t)d.b])) foreign[ups[(size_t)d.b]] = key;
+    }
+    if (up_pkg >= 0 && up_pkg < (int)ups.size()) foreign.erase(ups[(size_t)up_pkg]), ups[(size_t)up_pkg] = "r20";
+    std::vector<std::string> nl;
+    Fn fn(*p, ups, 0);
+    fn.editable = true, fn.notes = &nl;
+    std::string body = fn.run(), head;
+    if (p->params > 1) {
+        head += "local";
+        for (int a = 1; a < p->params; a++) head += (a > 1 ? ", a" : " a") + std::to_string(a);
+        head += "  -- !! the editor's wrapper passes only a0: these stay nil\n";
+        nl.push_back("the method takes " + std::to_string(p->params) + " parameters; the wrapper passes only a0");
+    }
+    for (auto &[nm, key] : foreign) {
+        head += "-- !! " + nm + " (read for " + key + ") is a local of the script's chunk the editor can't reach: only r20 and globals\n";
+        nl.push_back("upvalue " + nm + " (" + key + ") isn't reachable from the wrapper");
+    }
+    if (notes) {
+        std::set<std::string> seen;
+        notes->clear();
+        for (const std::string &s : nl) if (seen.insert(s).second) *notes += s + "\n";
+    }
+    return head + body;
 }
 
 const LuaProto *lua_proto(const LuaProto &main, const std::vector<int> &path) {

@@ -474,6 +474,8 @@ int dump_writer(lua_State *, const void *p, size_t n, void *ud) {
     return 0;
 }
 
+}  // namespace
+
 // Lua source compiled (the editor's Lua 5.3.6, as the game's: the same bytecode format) and read back
 bool lua_compile(const std::string &src, LuaProto &out, std::string &err) {
     lua_State *L = luaL_newstate();
@@ -486,6 +488,11 @@ bool lua_compile(const std::string &src, LuaProto &out, std::string &err) {
     return ok && lua_read(b, out, err);
 }
 
+std::string lua_method_chunk(const std::string &src) {
+    return "local r20\nreturn function(a0)\nlocal self = a0\nlocal function H(s) return r20._FnvHash.FnvHash_Impl_._new(FnvHash64.new(s)) end\n" + src + "\nend\n";
+}
+
+namespace {
 LuaProto *proto_at(LuaProto &main, const std::vector<int> &path) {
     LuaProto *p = &main;
     for (int i : path) { if (i < 0 || i >= (int)p->protos.size()) return nullptr; p = &p->protos[(size_t)i]; }
@@ -1130,10 +1137,23 @@ std::string haxe_pretty(const std::string &src, const std::string &cls) {
     }
     std::string out;
     for (M &m : ms) {
-        // the frame waits: rA = 0 ::Lx:: if rA >= N then goto Ly end ... coroutine.yield() goto Lx ::Ly:: -> Wait(N)
+        // the frame waits: rA = 0 while rA < N do rA = rA + 1 if ...IsSkip() then break end coroutine.yield() end -> Wait(N)
+        // (and the older goto form: rA = 0 ::Lx:: if rA >= N then goto Ly end ... coroutine.yield() goto Lx ::Ly::)
         std::vector<std::string> b;
         for (size_t i = 0; i < m.body.size(); i++) {
             std::string l = pretty_line(m.body[i]);
+            if (i + 5 < m.body.size()) {
+                std::smatch a, c;
+                std::string t0 = trim(m.body[i]), t1 = trim(m.body[i + 1]);
+                static const std::regex z(R"(^(\w+) = 0$)"), wh(R"(^while (\w+) < (\S+) do$)");
+                if (std::regex_match(t0, a, z) && std::regex_match(t1, c, wh) && c[1] == a[1] && trim(m.body[i + 2]) == a[1].str() + " = " + a[1].str() + " + 1" &&
+                    trim(m.body[i + 3]).find("IsSkip() then break end") != std::string::npos && trim(m.body[i + 4]) == "_G.coroutine.yield()" &&
+                    trim(m.body[i + 5]) == "end") {
+                    b.push_back(l.substr(0, l.size() - trim(l).size()) + "Wait(" + c[2].str() + ")");
+                    i += 5;
+                    continue;
+                }
+            }
             if (i + 7 < m.body.size()) {
                 std::smatch a, c;
                 std::string t0 = trim(m.body[i]), t2 = trim(m.body[i + 2]);
