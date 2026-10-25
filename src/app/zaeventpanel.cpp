@@ -7,7 +7,9 @@
 #include <cstring>
 
 #include "../formats/za_events.h"
+#include "eventpanel.h"
 #include "imgui.h"
+#include "undo.h"
 
 namespace ls {
 
@@ -33,16 +35,152 @@ int group_of(const std::string &ev) {
 
 void wrapped(const std::string &s) { ImGui::TextWrapped("%s", s.c_str()); }
 
-void trigger_rows(const ZaEvents &ze, const std::vector<const ZaTrigger *> &ts) {
-    if (ts.empty()) ImGui::TextDisabled("(none)");
-    for (const ZaTrigger *t : ts) {
-        ImGui::Bullet();
-        ImGui::TextWrapped("%s", ze.describe(*t).c_str());
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s, entry %u", t->path.c_str(), t->entry);
+std::string g_status;  // (the last edit's note)
+
+// an edit of a file: one undo step (its bytes before and after); the lists were read again
+void file_step(const std::string &label, const std::string &path, const Bytes &before) {
+    ZaEvents &ze = za_events();
+    const Bytes *now = ze.file_bytes(path);
+    if (!now) return;
+    Bytes after = *now;
+    auto put = [path](const Bytes &b) { za_events().restore_file(path, b); };
+    undo_stack().push({label, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+}
+
+// a text field written back on Enter (a string of the file, changed in place or appended)
+bool str_field(const char *id, const std::string &path, size_t at, std::string &field, float w = 220) {
+    char b[256];
+    std::snprintf(b, sizeof b, "%s", field.c_str());
+    ImGui::SetNextItemWidth(w);
+    if (!at) { ImGui::BeginDisabled(); ImGui::InputText(id, b, sizeof b); ImGui::EndDisabled(); return false; }
+    if (!ImGui::InputText(id, b, sizeof b, ImGuiInputTextFlags_EnterReturnsTrue) || field == b) return false;
+    ZaEvents &ze = za_events();
+    Bytes before = *ze.file_bytes(path);
+    if (!ze.set_string(path, at, field, b)) return false;
+    file_step(field + " (edit)", path, before);
+    return true;
+}
+
+bool num_field(const char *id, const std::string &path, size_t at, uint32_t &field, float w = 90) {
+    int v = (int)field;
+    ImGui::SetNextItemWidth(w);
+    if (!at) { ImGui::BeginDisabled(); ImGui::InputInt(id, &v, 0); ImGui::EndDisabled(); return false; }
+    if (!ImGui::InputInt(id, &v, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue) || v < 0 || (uint32_t)v == field) return false;
+    ZaEvents &ze = za_events();
+    Bytes before = *ze.file_bytes(path);
+    if (!ze.set_u32(path, at, field, (uint32_t)v)) return false;
+    file_step("a number (edit)", path, before);
+    return true;
+}
+
+void groups_editor(const std::string &path, std::vector<ZaGroup> &gs) {
+    static const char *ops = "always\0==\0!=\0<\0<=\0>\0>=\0in (open)\0in\0";
+    for (size_t gi = 0; gi < gs.size(); gi++)
+        for (size_t ci = 0; ci < gs[gi].size(); ci++) {
+            ZaCond &c = gs[gi][ci];
+            ImGui::PushID((int)(gi * 64 + ci));
+            ImGui::TextDisabled(ci ? "  or" : gi ? "and" : "if");
+            ImGui::SameLine();
+            str_field("##cn", path, c.at_name, c.name, 170);
+            ImGui::SameLine();
+            int op = (int)c.op;
+            ImGui::SetNextItemWidth(80);
+            if (c.at_op && ImGui::Combo("##op", &op, ops) && (uint32_t)op != c.op) {
+                ZaEvents &ze = za_events();
+                Bytes before = *ze.file_bytes(path);
+                if (ze.set_u32(path, c.at_op, c.op, (uint32_t)op)) file_step("a comparison", path, before);
+            }
+            for (size_t pi = 0; pi < c.params.size(); pi++) {
+                ImGui::SameLine();
+                ImGui::PushID((int)pi);
+                str_field("##cp", path, c.at_params[pi], c.params[pi], 170);
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+        }
+}
+
+void cmds_editor(const std::string &path, std::vector<ZaCmd> &cs) {
+    for (size_t k = 0; k < cs.size(); k++) {
+        ZaCmd &c = cs[k];
+        ImGui::PushID((int)k + 4000);
+        num_field("##id", path, c.at_id, c.id, 60);
+        ImGui::SameLine();
+        const char *n = za_cmd_name(c.id);
+        ImGui::TextDisabled("%-14s", n ? n : "?");
+        for (size_t pi = 0; pi < c.params.size(); pi++) {
+            ImGui::SameLine();
+            ImGui::PushID((int)pi);
+            str_field("##p", path, c.at_params[pi], c.params[pi], 170);
+            ImGui::PopID();
+        }
+        ImGui::PopID();
     }
 }
 
-void event_details(const ZaEvents &ze, const std::string &ev) {
+// a trigger's fields: what starts it (kind, targets), each rule's conditions and commands; Duplicate / Delete. true:
+// the triggers were read again (the caller's pointers are stale)
+bool trigger_editor(ZaTrigger &t) {
+    ZaEvents &ze = za_events();
+    ImGui::TextDisabled("kind");
+    ImGui::SameLine();
+    num_field("##kind", t.path, t.at_kind, t.kind, 60);
+    ImGui::SameLine();
+    const char *kn = za_kind_name(t.kind);
+    ImGui::TextDisabled("%s", kn ? kn : "?");
+    for (size_t i = 0; i < t.targets.size(); i++) {
+        ImGui::SameLine();
+        ImGui::PushID((int)i);
+        str_field("##tg", t.path, t.at_targets[i], t.targets[i]);
+        ImGui::PopID();
+    }
+    for (size_t r = 0; r < t.rules.size(); r++) {
+        ImGui::PushID((int)r + 100);
+        ImGui::SeparatorText(r ? "else" : "rule");
+        groups_editor(t.path, t.rules[r].groups);
+        ImGui::TextDisabled("then");
+        cmds_editor(t.path, t.rules[r].cmds);
+        ImGui::PopID();
+    }
+    std::string err;
+    if (ImGui::SmallButton("Duplicate this trigger")) {
+        Bytes before = *ze.file_bytes(t.path);
+        std::string path = t.path;
+        int k = ze.duplicate_trigger(t, err);
+        if (k < 0) g_status = err;
+        else file_step("a new trigger", path, before), g_status = "A copy added at the end of " + path + ": change what starts it and what it does";
+        return true;
+    }
+    ImGui::SetItemTooltip("A copy of this trigger in the same file, its strings its own: then change its target, conditions and commands");
+    ImGui::SameLine();
+    if (delete_button("za trigger " + t.path + "#" + std::to_string(t.entry), "Delete this trigger", "The trigger out of its file")) {
+        Bytes before = *ze.file_bytes(t.path);
+        std::string path = t.path;
+        if (!ze.remove_trigger(t, err)) g_status = err;
+        else file_step("delete a trigger", path, before), g_status = "A trigger of " + path + " deleted";
+        return true;
+    }
+    return false;
+}
+
+void trigger_rows(ZaEvents &ze, const std::vector<const ZaTrigger *> &ts) {
+    if (ts.empty()) ImGui::TextDisabled("(none)");
+    for (const ZaTrigger *t : ts) {
+        ImGui::PushID(t);
+        ImGui::Bullet();
+        ImGui::TextWrapped("%s", ze.describe(*t).c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s, entry %u", t->path.c_str(), t->entry);
+        bool stale = false;
+        if (ImGui::TreeNode("Edit this trigger")) {
+            stale = trigger_editor(const_cast<ZaTrigger &>(*t));
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+        if (stale) break;  // (the triggers were read again)
+    }
+}
+
+void event_details(ZaEvents &ze, const std::string &ev) {
     ImGui::SeparatorText(ev.c_str());
     ImGui::TextDisabled("Started by:");
     trigger_rows(ze, ze.triggers_running(ev));
@@ -72,7 +210,7 @@ void event_details(const ZaEvents &ze, const std::string &ev) {
     ImGui::TextDisabled("Its script is in script/lua/bin/release/event_ik/event_ik.blua (Lua 5.4, names hashed): not readable here yet.");
 }
 
-void phase_details(const ZaEvents &ze, size_t i) {
+void phase_details(ZaEvents &ze, size_t i) {
     const ZaPhase &p = ze.phases()[i];
     ImGui::SeparatorText(((p.dlc ? "DLC phase " : "Phase ") + std::to_string(p.number)).c_str());
     std::string w = ze.describe(p.groups);
@@ -89,9 +227,37 @@ void phase_details(const ZaEvents &ze, size_t i) {
     ImGui::TextDisabled("Then:");
     if (p.cmds.empty()) ImGui::TextDisabled("(nothing)");
     for (const ZaCmd &c : p.cmds) ImGui::Bullet(), ImGui::TextWrapped("%s", ze.describe(c).c_str());
+    if (ImGui::TreeNode("Edit this phase")) {
+        ZaPhase &e = const_cast<ZaPhase &>(p);
+        ImGui::TextDisabled("number");
+        ImGui::SameLine();
+        if (num_field("##pn", e.path, e.at_number, e.number)) g_status = "Phase renumbered: the story goes through them in number order";
+        ImGui::SeparatorText("moves on when");
+        groups_editor(e.path, e.groups);
+        ImGui::SeparatorText("then");
+        cmds_editor(e.path, e.cmds);
+        std::string err, path = e.path;
+        if (ImGui::SmallButton("Duplicate this phase")) {
+            Bytes before = *ze.file_bytes(path);
+            int k = ze.duplicate_phase(i, err);
+            if (k < 0) g_status = err;
+            else file_step("a new phase", path, before), g_za.sel = "#" + std::to_string(k), g_status = "Phase " + std::to_string(ze.phases()[(size_t)k].number) + " added: a copy, numbered just after it";
+            ImGui::TreePop();
+            return;
+        }
+        ImGui::SameLine();
+        if (delete_button("za phase " + path + "#" + std::to_string(e.entry), "Delete this phase", "The phase out of the story: it goes from the one before straight to the one after")) {
+            Bytes before = *ze.file_bytes(path);
+            if (!ze.remove_phase(i, err)) g_status = err;
+            else file_step("delete a phase", path, before), g_za.sel.clear(), g_status = "Phase deleted";
+            ImGui::TreePop();
+            return;
+        }
+        ImGui::TreePop();
+    }
 }
 
-void quest_details(const ZaEvents &ze, const ZaQuest &q) {
+void quest_details(ZaEvents &ze, const ZaQuest &q, size_t qi) {
     ImGui::SeparatorText(q.id.c_str());
     ImGui::Text("#%u  %s", q.number, q.title.c_str());
     ImGui::TextDisabled("progress in %s, its lines in %s", q.work.c_str(), q.msg_file.c_str());
@@ -109,9 +275,37 @@ void quest_details(const ZaEvents &ze, const ZaQuest &q) {
         for (const std::string &x : r.params) ps += " " + x;
         ImGui::Bullet(), ImGui::Text("%s%s", r.id == 1 ? "money" : r.id == 2 ? "item (no, count)" : r.id == 6 ? "momiji" : ("kind " + std::to_string(r.id)).c_str(), ps.c_str());
     }
-    ImGui::TextDisabled("Its triggers (trigger_%s):", q.id.c_str());
+    std::string id = q.id, path = q.path, err;
+    static char nid[32];
+    if (ImGui::Button("New quest from this one")) {
+        for (int n = 901; n < 1000; n++) {  // (a free id: sub_0901, sub_0902...)
+            std::snprintf(nid, sizeof nid, "sub_%04d", n);
+            if (std::none_of(ze.quests().begin(), ze.quests().end(), [](const ZaQuest &x) { return x.id == nid; })) break;
+        }
+        ImGui::OpenPopup("##zaq");
+    }
+    ImGui::SetItemTooltip("A copy of this quest under an id of its own (its trigger file is trigger_<id>: make one from this quest's)");
+    if (ImGui::BeginPopup("##zaq")) {
+        ImGui::InputText("id", nid, sizeof nid);
+        if (ImGui::Button("Make it")) {
+            Bytes before = *ze.file_bytes(path);
+            int k = ze.duplicate_quest(qi, nid, err);
+            if (k < 0) g_status = err;
+            else file_step("a new quest", path, before), g_za.sel = nid, g_status = std::string("Quest ") + nid + " added (a copy of " + id + ")";
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (delete_button("za quest " + path + "#" + std::to_string(q.entry), "Delete this quest", "Out of its quest list (its triggers stay)")) {
+        Bytes before = *ze.file_bytes(path);
+        if (!ze.remove_quest(qi, err)) g_status = err;
+        else file_step("delete a quest", path, before), g_za.sel.clear(), g_status = "Quest " + id + " deleted";
+        return;
+    }
+    ImGui::TextDisabled("Its triggers (trigger_%s):", id.c_str());
     std::vector<const ZaTrigger *> ts;
-    for (const ZaTrigger &t : ze.triggers()) if (t.file == "trigger_" + q.id) ts.push_back(&t);
+    for (const ZaTrigger &t : ze.triggers()) if (t.file == "trigger_" + id) ts.push_back(&t);
     trigger_rows(ze, ts);
 }
 
@@ -128,8 +322,9 @@ void za_events_window(Game &g, LevelView &lv) {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##zaf", g_za.group == 6 ? "an NPC / zone name (npc_main_..., pos_t1_...)" : "filter", g_za.filter, sizeof g_za.filter);
-    ImGui::TextDisabled("%zu triggers, %zu events, %zu phases, %zu quests - the game's data, read-only for now", ze.triggers().size(), ze.events().size(),
-                        ze.phases().size(), ze.quests().size());
+    ImGui::TextDisabled("%zu triggers, %zu events, %zu phases, %zu quests - edit one under its Edit tree (Enter applies; Ctrl+S saves)",
+                        ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
+    if (!g_status.empty()) ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.55f, 1), "%s", g_status.c_str());
     float w = ImGui::GetContentRegionAvail().x;
     ImGui::BeginChild("##zal", ImVec2(std::max(220.0f, w * 0.34f), 0), ImGuiChildFlags_Borders);
     if (g_za.group == 0) {
@@ -159,7 +354,7 @@ void za_events_window(Game &g, LevelView &lv) {
         if (i < ze.phases().size()) phase_details(ze, i);
     } else if (g_za.group >= 1 && g_za.group <= 4 && !g_za.sel.empty()) event_details(ze, g_za.sel);
     else if (g_za.group == 5) {
-        for (const ZaQuest &q : ze.quests()) if (q.id == g_za.sel) { quest_details(ze, q); break; }
+        for (size_t qi = 0; qi < ze.quests().size(); qi++) if (ze.quests()[qi].id == g_za.sel) { quest_details(ze, ze.quests()[qi], qi); break; }
     } else if (g_za.group == 6 && g_za.filter[0]) {
         ImGui::SeparatorText(g_za.filter);
         trigger_rows(ze, ze.triggers_at(g_za.filter));

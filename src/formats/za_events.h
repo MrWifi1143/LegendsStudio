@@ -12,6 +12,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,9 +21,10 @@
 
 namespace ls {
 
-struct ZaCond { std::string name; uint32_t op = 0; std::vector<std::string> params; };
+// (at_*: where a value sits in its file - a string's offset slot, a number's bytes - for editing in place; 0 none)
+struct ZaCond { std::string name; uint32_t op = 0; std::vector<std::string> params; size_t at_name = 0, at_op = 0; std::vector<size_t> at_params; };
 using ZaGroup = std::vector<ZaCond>;  // (any of them)
-struct ZaCmd { uint32_t id = 0; std::vector<std::string> params; };
+struct ZaCmd { uint32_t id = 0; std::vector<std::string> params; size_t at_id = 0; std::vector<size_t> at_params; };
 struct ZaRule { std::vector<ZaGroup> groups; std::vector<ZaCmd> cmds; };  // (every group: then the commands)
 
 struct ZaTrigger {
@@ -31,11 +33,14 @@ struct ZaTrigger {
     uint32_t kind = 0;
     std::vector<std::string> targets;
     std::vector<ZaRule> rules;
+    size_t at_kind = 0;
+    std::vector<size_t> at_targets;
 };
 
 struct ZaPhase {
     std::string path;
     uint32_t entry = 0, number = 0;
+    size_t at_number = 0;
     bool dlc = false;
     std::vector<ZaGroup> groups;
     std::vector<ZaCmd> cmds;
@@ -64,7 +69,27 @@ public:
     std::string describe(const std::vector<ZaGroup> &groups) const;
     std::string describe(const ZaCmd &c) const;
 
+    // editing (the game's file kept byte for byte but for the edit; saved into the mod):
+    bool set_string(const std::string &path, size_t slot, std::string &field, const std::string &v);  // (in place, or appended)
+    bool set_u32(const std::string &path, size_t at, uint32_t &field, uint32_t v);
+    int duplicate_trigger(const ZaTrigger &t, std::string &err);  // (a copy at the end of its file: its index in triggers())
+    bool remove_trigger(const ZaTrigger &t, std::string &err);
+    int duplicate_phase(size_t k, std::string &err);             // (phases()[k]'s copy; renumbered just after it)
+    bool remove_phase(size_t k, std::string &err);
+    int duplicate_quest(size_t k, const std::string &id, std::string &err);  // (quests()[k]'s copy, under a new id)
+    bool remove_quest(size_t k, std::string &err);
+    const Bytes *file_bytes(const std::string &path) const { auto it = bytes_.find(path); return it == bytes_.end() ? nullptr : &it->second; }
+    void restore_file(const std::string &path, const Bytes &b);  // (undo: a file's bytes back, read again)
+    bool dirty() const { return !dirty_.empty(); }
+    bool save(Game &g, std::string &err);
+
 private:
+    void parse_triggers(const std::string &path);
+    void parse_phases(const std::string &path, bool dlc);
+    void parse_quests(const std::string &path);
+    void index_runs();
+    std::map<std::string, Bytes> bytes_;
+    std::set<std::string> dirty_;
     bool loaded_ = false;
     std::vector<ZaTrigger> triggers_;
     std::vector<ZaPhase> phases_;

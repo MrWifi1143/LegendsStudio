@@ -34,6 +34,7 @@
 #include "formats/texture.h"
 #include "texcache.h"
 #include "formats/arceus_tables.h"
+#include "formats/za_events.h"
 #include "formats/importer.h"
 #include "levelview.h"
 #include "npcpanel.h"
@@ -151,7 +152,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.24.0-alpha";
+static const char *kVersion = "0.25.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1082,7 +1083,7 @@ void play_game(const float *at, int story) {
     else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 
-bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty(); }
+bool anything_unsaved() { return g.lv.dirty() || (g.av.is_open() && g.av.dirty()) || g.sel_dirty || npc_data().dirty() || messages().dirty() || pokemon_data().dirty() || event_data().dirty() || quest_data().dirty() || za_events().dirty(); }
 
 void save_all() {  // (Ctrl+S)
     if (!g.game) return;
@@ -1115,6 +1116,11 @@ void save_all() {  // (Ctrl+S)
     if (event_data().dirty()) {
         any = true;
         if (event_data().save(*g.game, err)) logf("Saved the event edits (triggers, scripts) into the mod");
+        else logf("Not saved: %s", err.c_str());
+    }
+    if (za_events().dirty()) {
+        any = true;
+        if (za_events().save(*g.game, err)) logf("Saved the story edits (triggers, phases, quests) into the mod");
         else logf("Not saved: %s", err.c_str());
     }
     g.shown_dirty = true;

@@ -1564,6 +1564,61 @@ int main(int argc, char **argv) {
                 for (const ZaQuestStage &s : q.stages) std::printf("   %3u  %s / %s  done when %s\n", s.progress, s.outline.c_str(), s.purpose.c_str(), ze.describe(s.done).c_str());
                 for (const ZaCmd &r : q.rewards) std::printf("   reward %s\n", ze.describe(r).c_str());
             }
+        } else if (what == "dup" || what == "rm" || what == "set") {
+            // --mod <dir> zaevents dup|rm trigger <file> <entry> | dup|rm phase <number> | dup quest <id> <new id> | rm quest <id>
+            //   | set target <file> <entry> <i> <value> | set param <file> <entry> <rule> <command> <i> <value>
+            std::string kind = argc - a > 3 ? argv[a + 3] : "";
+            auto trig = [&](const char *file, const char *entry) -> const ZaTrigger * {
+                for (const ZaTrigger &t : ze.triggers()) if (t.file == file && t.entry == (uint32_t)std::atoi(entry)) return &t;
+                return nullptr;
+            };
+            bool ok = false;
+            if (kind == "trigger" && argc - a > 5) {
+                const ZaTrigger *t = trig(argv[a + 4], argv[a + 5]);
+                if (!t) err = "no such trigger";
+                else if (what == "dup") { int k = ze.duplicate_trigger(*t, err); ok = k >= 0; if (ok) std::printf("copy: [%s #%u] %s\n", ze.triggers()[(size_t)k].file.c_str(), ze.triggers()[(size_t)k].entry, ze.describe(ze.triggers()[(size_t)k]).c_str()); }
+                else if (what == "rm") ok = ze.remove_trigger(*t, err);
+            } else if (kind == "phase" && argc - a > 4) {
+                size_t k = ze.phases().size();
+                for (size_t i = 0; i < ze.phases().size(); i++) if (!ze.phases()[i].dlc && ze.phases()[i].number == (uint32_t)std::atoi(argv[a + 4])) k = i;
+                if (k == ze.phases().size()) err = "no such phase";
+                else if (what == "dup") { int n = ze.duplicate_phase(k, err); ok = n >= 0; if (ok) std::printf("copy: phase %u\n", ze.phases()[(size_t)n].number); }
+                else if (what == "rm") ok = ze.remove_phase(k, err);
+            } else if (kind == "quest" && argc - a > 4) {
+                size_t k = ze.quests().size();
+                for (size_t i = 0; i < ze.quests().size(); i++) if (ze.quests()[i].id == argv[a + 4]) k = i;
+                if (k == ze.quests().size()) err = "no such quest";
+                else if (what == "dup" && argc - a > 5) { int n = ze.duplicate_quest(k, argv[a + 5], err); ok = n >= 0; if (ok) std::printf("copy: %s (%zu stages)\n", ze.quests()[(size_t)n].id.c_str(), ze.quests()[(size_t)n].stages.size()); }
+                else if (what == "rm") ok = ze.remove_quest(k, err);
+            } else if (what == "set" && kind == "target" && argc - a > 7) {
+                ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
+                size_t i = (size_t)std::atoi(argv[a + 6]);
+                ok = t && i < t->targets.size() && ze.set_string(t->path, t->at_targets[i], t->targets[i], argv[a + 7]);
+                if (ok) std::printf("%s\n", ze.describe(*t).c_str());
+            } else if (what == "set" && kind == "kind" && argc - a > 6) {  // (set kind <file> <entry> <kind>)
+                ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
+                ok = t && ze.set_u32(t->path, t->at_kind, t->kind, (uint32_t)std::atoi(argv[a + 6]));
+                if (ok) std::printf("%s\n", ze.describe(*t).c_str());
+            } else if (what == "set" && (kind == "condop" || kind == "condparam") && argc - a > 9) {
+                // (set condop <file> <entry> <rule> <group> <cond> <op> | set condparam <file> <entry> <rule> <group> <cond> <i> <value>)
+                ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
+                size_t r = (size_t)std::atoi(argv[a + 6]), gi = (size_t)std::atoi(argv[a + 7]), ci = (size_t)std::atoi(argv[a + 8]);
+                ok = t && r < t->rules.size() && gi < t->rules[r].groups.size() && ci < t->rules[r].groups[gi].size();
+                if (ok) {
+                    ZaCond &c = t->rules[r].groups[gi][ci];
+                    if (kind == "condop") ok = ze.set_u32(t->path, c.at_op, c.op, (uint32_t)std::atoi(argv[a + 9]));
+                    else { size_t i = (size_t)std::atoi(argv[a + 9]); ok = argc - a > 10 && i < c.params.size() && ze.set_string(t->path, c.at_params[i], c.params[i], argv[a + 10]); }
+                }
+                if (ok) std::printf("%s\n", ze.describe(*t).c_str());
+            } else if (what == "set" && kind == "param" && argc - a > 9) {
+                ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
+                size_t r = (size_t)std::atoi(argv[a + 6]), c = (size_t)std::atoi(argv[a + 7]), i = (size_t)std::atoi(argv[a + 8]);
+                ok = t && r < t->rules.size() && c < t->rules[r].cmds.size() && i < t->rules[r].cmds[c].params.size();
+                if (ok) { ZaCmd &cm = t->rules[r].cmds[c]; ok = ze.set_string(t->path, cm.at_params[i], cm.params[i], argv[a + 9]); }
+                if (ok) std::printf("%s\n", ze.describe(*t).c_str());
+            }
+            if (!ok || !ze.save(g, err)) { std::fprintf(stderr, "not done: %s\n", err.c_str()); return 1; }
+            std::printf("saved: %zu triggers, %zu phases, %zu quests\n", ze.triggers().size(), ze.phases().size(), ze.quests().size());
         } else if ((what == "event" || what == "at") && !f.empty()) {
             for (const ZaTrigger *t : what == "event" ? ze.triggers_running(f) : ze.triggers_at(f)) std::printf("[%s #%u] %s\n", t->file.c_str(), t->entry, ze.describe(*t).c_str());
         }
@@ -1812,10 +1867,12 @@ int main(int argc, char **argv) {
         g.names().add(path), g.names().add(path.substr(0, path.rfind('.')) + ".bfbs");  // (named: a mod's copy is read)
         g.refresh_names();
         int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
-        if (fi < 0 || si < 0) { std::fprintf(stderr, "no such file, or no .bfbs beside it\n"); return 1; }
+        const fb::Schema *own = si < 0 ? arceus_schema(path) : nullptr;  // (Arceus ships none: the editor's own)
+        if (fi < 0 || (si < 0 && !own)) { std::fprintf(stderr, "no such file, or no schema for it\n"); return 1; }
         Bytes d, sb;
         fb::Schema sc;
-        if (!g.read(g.files()[fi], d, err) || !g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) {
+        if (own) sc = *own;
+        if (!g.read(g.files()[fi], d, err) || (!own && (!g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)))) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
@@ -1832,10 +1889,12 @@ int main(int argc, char **argv) {
         g.names().add(path);
         g.refresh_names();
         int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
-        if (fi < 0 || si < 0) { std::fprintf(stderr, "no such file, or no .bfbs beside it\n"); return 1; }
+        const fb::Schema *own = si < 0 ? arceus_schema(path) : nullptr;  // (Arceus ships none: the editor's own)
+        if (fi < 0 || (si < 0 && !own)) { std::fprintf(stderr, "no such file, or no schema for it\n"); return 1; }
         Bytes d, sb;
         fb::Schema sc;
-        if (!g.read(g.files()[fi], d, err) || !g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) {
+        if (own) sc = *own;
+        if (!g.read(g.files()[fi], d, err) || (!own && (!g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)))) {
             std::fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }

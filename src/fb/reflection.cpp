@@ -110,6 +110,7 @@ bool Schema::from_text(const std::string &text, std::string &err) {
             if (i + 2 >= tok.size()) { err = "schema text: a field is cut short"; return false; }
             RField f;
             f.id = (uint16_t)std::atoi(tok[i].c_str());
+            f.offset = (uint16_t)(4 + 2 * f.id);  // (its vtable slot, as a .bfbs gives it: decode() reads the field by it)
             f.name = tok[i + 1];
             i += 2;
             bool vec = tok[i] == "[";
