@@ -968,21 +968,19 @@ std::string EventData::method_source(Game &g, const std::string &script, const s
     if (!e) return "";
     auto it = e->sources.find(method);
     if (it != e->sources.end()) { own = true; return it->second; }
-    // a starter: what the method does now, each statement a comment (a converter to source is on its way), then return 0
-    std::string out;
+    // what the method does now, as source that compiles again (lua_editable): its notes first, as comments
     for (const LuaMethod &m : e->methods) {
         if (m.name != method) continue;
-        auto st = e->listing.stmts.find(m.path);
-        if (st == e->listing.stmts.end()) continue;
-        for (const LuaStmt &s : st->second)
-            for (size_t a = 0; a <= s.text.size();) {
-                size_t z = s.text.find('\n', a);
-                if (z == std::string::npos) z = s.text.size();
-                out += (out.empty() ? "" : "\n") + std::string("-- ") + std::string((size_t)s.depth * 2, ' ') + s.text.substr(a, z - a);
-                a = z + 1;
-            }
+        std::string notes, src = lua_editable(e->code, m.path, &notes), out;
+        for (size_t a = 0; a < notes.size();) {
+            size_t z = notes.find('\n', a);
+            if (z == std::string::npos) z = notes.size();
+            if (z > a) out += "-- !! " + notes.substr(a, z - a) + "\n";
+            a = z + 1;
+        }
+        return out + src;
     }
-    return out + "\n\nreturn 0";
+    return "return 0";
 }
 
 std::vector<EvCommandInfo> EventData::script_commands(Game &g, const std::string &script) {
