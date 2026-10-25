@@ -70,7 +70,7 @@ bool wire(Game &g, const Quest &q, const std::string &area, const std::string &n
 }  // namespace
 
 void quests_window(Game &g, LevelView &lv) {
-    ImGui::Begin("Quests");
+    ImGui::Begin("Quests", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (g.kind() != GameKind::Arceus) {
         ImGui::TextWrapped("Legends: Arceus's requests are shown here. Z-A's missions: not readable yet.");
         ImGui::End();

@@ -331,7 +331,8 @@ static void spawner_editor(Game &g, LevelView &lv, int sel) {
         ImGui::EndDisabled();
         ImGui::SetItemTooltip("Arceus keeps the level range on the spawner (Enter applies)");
     }
-    if (ImGui::BeginTable("enc", pla ? 2 : 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+    float enc_h = (float)(s->encounters.size() + 1) * (ImGui::GetFrameHeight() + ImGui::GetStyle().CellPadding.y * 2) + ImGui::GetStyle().ScrollbarSize + 6;
+    if (ImGui::BeginTable("enc", pla ? 2 : 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX, ImVec2(0, enc_h))) {  // (scrolls sideways in a narrow panel)
         ImGui::TableSetupColumn(pla ? "Slot" : "Pokemon");
         if (!pla) {
             ImGui::TableSetupColumn("Form");
@@ -377,7 +378,7 @@ static void spawner_editor(Game &g, LevelView &lv, int sel) {
 }
 
 void npc_window(Game &g, LevelView &lv) {
-    ImGui::Begin("NPCs");
+    ImGui::Begin("NPCs", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     Level *lvl = lv.level();
     if (!lvl) {
         ImGui::TextWrapped(g.kind() == GameKind::ZA ? "Open Lumiose's field_ scene (Level > Open scene > field_0) or an area: its NPCs show here, with "
@@ -403,12 +404,19 @@ void npc_window(Game &g, LevelView &lv) {
             if (ImGui::Selectable(l.c_str(), l == lang)) lang = l;
         ImGui::EndCombo();
     }
-    std::vector<int> list;
-    for (size_t i = 0; i < lvl->objects.size(); i++) {
-        const LevelObject &o = lvl->objects[i];
-        if (o.type != want || !lvl->layers[o.layer].visible || lv.hidden((int)i)) continue;
-        if (!has_ci(o.name, filter) && !has_ci(o.note, filter)) continue;
-        list.push_back((int)i);
+    static std::vector<int> list;  // (rebuilt when the filter, the list's kind or what's shown changed)
+    static uint64_t list_key = 0;
+    uint64_t key = lv.shown_key() ^ lv.hidden_key() * 31 ^ (uint64_t)kind * 0x9e3779b97f4a7c15ull;
+    for (const char *c = filter; *c; c++) key = (key ^ (unsigned char)*c) * 0x100000001b3ull;
+    if (key != list_key) {
+        list_key = key;
+        list.clear();
+        for (size_t i = 0; i < lvl->objects.size(); i++) {
+            const LevelObject &o = lvl->objects[i];
+            if (o.type != want || !lvl->layers[o.layer].visible || lv.hidden((int)i)) continue;
+            if (!has_ci(o.name, filter) && !has_ci(o.note, filter)) continue;
+            list.push_back((int)i);
+        }
     }
     ImGui::TextDisabled(kind ? "%zu Pokemon spawners in the shown layers" : "%zu NPCs in the shown layers", list.size());
     float list_h = ImGui::GetContentRegionAvail().y;
@@ -442,7 +450,7 @@ void npc_window(Game &g, LevelView &lv) {
     }
     ImGui::End();
     // the selected NPC: its own panel
-    ImGui::Begin("NPC");
+    ImGui::Begin("NPC", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     int sel = lv.selected();
     if (sel >= 0 && sel < (int)lvl->objects.size() && lvl->objects[sel].type == "pokemon") {  // (a Pokemon spawner)
         spawner_editor(g, lv, sel);
@@ -540,7 +548,7 @@ void npc_window(Game &g, LevelView &lv) {
                 ImGui::EndCombo();
             }
             ImGui::SetItemTooltip("Who it is: the name over its lines (its talk events' and walk events' lines follow it)");
-            ImGui::SetNextItemWidth(180);
+            ImGui::SetNextItemWidth(std::max(80.0f, std::min(180.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Name it").x - 30)));
             ImGui::InputTextWithHint("##newname", "a new name", fresh, sizeof fresh);
             ImGui::SameLine();
             ImGui::BeginDisabled(!names || !fresh[0]);

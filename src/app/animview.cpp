@@ -420,7 +420,7 @@ void AnimView::windows(Game &g) {
     ImGui::End();
 
     if (raise == 5 || raise == 6) ImGui::SetNextWindowFocus();
-    ImGui::Begin("Bone");
+    ImGui::Begin("Bone", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (sel_ < 0) { ImGui::TextDisabled("Select a bone."); ImGui::End(); return; }
     Bone &b = skel_.bones[sel_];
     ImGui::Text("%s", b.name.c_str());
@@ -489,7 +489,7 @@ void AnimView::windows(Game &g) {
 // thumbnails of a material's textures, its colours editable (written into the .trmtr on save)
 void AnimView::textures_window() {
     if (focus_materials > 0 && --focus_materials == 0) ImGui::SetNextWindowFocus();  // (after the editor's own windows came up)
-    ImGui::Begin("Materials");
+    ImGui::Begin("Materials", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (!is_open()) { ImGui::TextDisabled("Open a model in the animation editor."); ImGui::End(); return; }
     std::map<std::string, bool> shown;
     for (size_t k = 0; k < model_.parts.size(); k++) {

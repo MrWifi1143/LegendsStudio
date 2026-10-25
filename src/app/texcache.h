@@ -26,6 +26,7 @@ public:
     void forget(const std::string &path);   // (read again: a custom texture went into the mod)
     void clear();
     size_t pending() const { return queue_.size(); }
+    uint64_t generation() const { return gen_ * 2 + enabled; }  // (changes when any texture's id may have: loaded, forgotten)
     size_t loaded() const { return map_.size() - queue_.size(); }
     bool enabled = true;
 
@@ -33,6 +34,7 @@ private:
     void load(Game &g, const std::string &path, Entry &e);
     std::unordered_map<std::string, Entry> map_;
     std::deque<std::string> queue_;
+    uint64_t gen_ = 1;
     int caps_ = -1;  // bit 0 S3TC, bit 1 BPTC
 };
 
@@ -64,6 +66,11 @@ struct DrawMaterial {
     std::array<std::string, 8> layer_tex;
     std::array<std::array<float, 4>, 8> layer_st{};
     int nlayers = 0;
+    // (its textures' GL ids, looked up by path once per TexCache::generation: a city's thousands of draws a frame
+    // don't hash their paths every time)
+    mutable uint64_t tex_gen = 0;
+    mutable unsigned tex_ids[14] = {};
+    unsigned tex(int slot, const std::string &path) const;  // (slot: 0 albedo, 1 layer mask, 2 colour table, 3 ao, 4/5 splats, 6.. layers)
 };
 DrawMaterial draw_material(const Material *m, const std::string &name);
 
@@ -72,6 +79,8 @@ public:
     void ensure();
     // mode 0: flat colour, 1: the material, 2: vertex colours (attribute 3)
     void use(const float mvp[16], const float model[16]);
+    // instanced: each copy's world matrix from attributes 4-7 (one per copy), placed by vp
+    void use_instanced(const float vp[16]);
     void set_flat(const float c[3], float lift = 0);
     void set_vertex_colors(bool lit = true);
     void set_material(const DrawMaterial &m, bool textured, const float tint[4] = nullptr);
@@ -85,6 +94,7 @@ private:
     unsigned prog_ = 0;
     int u_mvp = -1, u_model = -1, u_mode = -1, u_color = -1, u_base = -1, u_layer = -1, u_uvso = -1, u_has_alb = -1, u_has_lym = -1,
         u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
+    int u_vp = -1, u_inst = -1;
     int u_eye = -1, u_fog = -1, u_toon = -1, u_shadow = -1, u_has_ct = -1, u_ctidx = -1, u_ctdiv = -1, u_has_ao = -1;
     unsigned sky_vao_ = 0, sky_vbo_ = 0;
 };

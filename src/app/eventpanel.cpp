@@ -493,7 +493,7 @@ void events_select(const std::string &script) { g_ev.sel = script; }
 void events_show_phases(int i) { g_ev.group = 4, g_ev.phase_sel = i; }
 
 void events_window(Game &g, LevelView &lv, EventsAsk &ask) {
-    ImGui::Begin("Events");
+    ImGui::Begin("Events", nullptr, ImGuiWindowFlags_HorizontalScrollbar);  // (scrolls sideways when narrower than its widgets)
     if (g.kind() != GameKind::Arceus) {
         ImGui::TextWrapped("Legends: Arceus's events (its story, requests and the scripts they run) are shown here. "
                            "Z-A's run in the game's own code: not readable this way yet.");

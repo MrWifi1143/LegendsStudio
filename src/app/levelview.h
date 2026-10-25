@@ -56,6 +56,12 @@ public:
     void note_change(const char *what);  // (before the selection's placement changes: for undo)
     void sync_models();
     bool hidden(int obj) const;  // (the story / distance filter; an event playing may show or hide it)
+    // (what decides which objects show - the level, its layers' checkboxes, the story filter, the NPC distance (by the
+    // metre) - as one number: lists of the shown objects are rebuilt only when it changes; an event playing changes it
+    // every frame)
+    uint64_t shown_key() const;
+    uint64_t hidden_key() const { return hidden_key_; }  // (changes when the story / distance filter was redone)
+    void shown_changed() { hidden_key_ = obj_key_ = 0, shown_rev_++; }  // (something else it depends on changed: spawns, types)
     bool has_npcs() const { return has_npcs_; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
     void add_npcs(Game &g, Level &lv);
@@ -118,6 +124,7 @@ private:
         std::vector<GpuPart> parts;
         float lo[3], hi[3];
         bool tried = false, ok = false;
+        int8_t glows = -1;          // (has additive parts: -1 not looked yet)
         std::vector<float> pos;     // (kept for picking: the triangles under the mouse)
         std::vector<uint32_t> idx;
     };
@@ -146,6 +153,13 @@ private:
     int sel_ = -1;
     MatShader shader_;
     unsigned fbo_ = 0, tex_ = 0, depth_ = 0;
+    unsigned inst_vbo_ = 0;            // (each frame's visible copies' world matrices, by model: instanced draws)
+    std::vector<float> inst_;
+    std::vector<int> inst_order_, inst_start_;
+    struct DrawRec { int model, layer, owner; };  // (each object's, packed: a city's 142,000 objects are 768 bytes each)
+    std::vector<DrawRec> recs_;
+    uint64_t recs_key_ = 0;
+    int drawn_ = 0, culled_ = 0;       // (last frame: objects drawn, outside the view)
     int tw_ = 0, th_ = 0;
     bool textured_ = true;  // the game's textures (else a colour per material)
     // which NPCs show: by the story (a phase, day / night) and near the camera
@@ -154,6 +168,9 @@ private:
     StoryState story_;
     float npc_radius_ = 0;  // (metres; 0: all)
     std::vector<char> hidden_;
+    uint64_t hidden_key_ = 0, shown_rev_ = 0;
+    std::vector<int> obj_list_;        // (the Objects panel's rows, for obj_key_)
+    uint64_t obj_key_ = 0;
     std::vector<int> layer_chapter_;
     float target_[3] = {0, 0, 0}, yaw_ = 0.7f, pitch_ = 0.5f, dist_ = 60;
     int op_ = 0;            // 0 move, 1 rotate, 2 scale

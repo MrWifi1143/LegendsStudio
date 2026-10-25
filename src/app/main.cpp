@@ -149,7 +149,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.18.1-alpha";
+static const char *kVersion = "0.19.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -887,7 +887,7 @@ void value_rows(const fb::Value &v, int depth) {
 }
 
 void inspector_panel() {
-    ImGui::Begin("Inspector");
+    ImGui::Begin("Inspector", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (g.busy) { ImGui::End(); return; }
     if (!g.game || g.selected < 0) { ImGui::TextDisabled("Select a file."); ImGui::End(); return; }
     const FileRef &f = g.game->files()[g.selected];
@@ -1458,6 +1458,9 @@ int main(int argc, char **argv) {
     for (int i = 1; i + 1 < argc; i++)  // --object <name part>: select (and frame) a level object
         if (!std::strcmp(argv[i], "--object") && g.lv.is_open()) {
             int o = g.lv.find_object(argv[i + 1]);
+            if (o < 0 && std::string(argv[i + 1]).rfind("type:", 0) == 0)  // (tests: "type:pokemon" - the first of that type)
+                for (size_t k = 0; k < g.lv.level()->objects.size() && o < 0; k++)
+                    if (g.lv.level()->objects[k].type == argv[i + 1] + 5) o = (int)k;
             if (o >= 0) g.lv.select(o), g.lv.frame_selection();
             else logf("%s: no such object", argv[i + 1]);
         }

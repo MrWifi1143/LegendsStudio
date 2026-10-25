@@ -63,15 +63,27 @@ const TexCache::Entry *TexCache::entry(const std::string &path) const {
     return it == map_.end() ? nullptr : &it->second;
 }
 
+unsigned DrawMaterial::tex(int slot, const std::string &path) const {
+    uint64_t gen = textures().generation();
+    if (tex_gen != gen) {
+        tex_gen = gen;
+        for (unsigned &i : tex_ids) i = ~0u;
+    }
+    if (tex_ids[slot] == ~0u) tex_ids[slot] = textures().get(path);
+    return tex_ids[slot];
+}
+
 void TexCache::forget(const std::string &path) {
     auto it = map_.find(path);
     if (it == map_.end()) return;
+    gen_++;
     if (it->second.id) glDeleteTextures(1, &it->second.id);
     queue_.erase(std::remove(queue_.begin(), queue_.end(), path), queue_.end());
     map_.erase(it);
 }
 
 void TexCache::clear() {
+    gen_++;
     for (auto &[p, e] : map_) if (e.id) glDeleteTextures(1, &e.id);
     map_.clear();
     queue_.clear();
@@ -89,6 +101,7 @@ void TexCache::pump(Game &g, double budget_ms) {
 
 void TexCache::load(Game &g, const std::string &path, Entry &e) {
     e.done = true;
+    gen_++;
     if (caps_ < 0) {
         caps_ = 0;
         int n = 0;
@@ -242,17 +255,20 @@ in vec3 a_pos;
 in vec3 a_nrm;
 in vec2 a_uv;
 in vec3 a_col;
-uniform mat4 u_mvp, u_model;
+in vec4 a_i0, a_i1, a_i2, a_i3;  // (instanced: each copy's world matrix, by columns)
+uniform mat4 u_mvp, u_model, u_vp;
+uniform int u_inst;
 out vec3 v_n;
 out vec2 v_uv;
 out vec3 v_c;
 out vec3 v_w;
 void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
-    v_n = mat3(u_model) * a_nrm;
+    mat4 m = u_inst == 1 ? mat4(a_i0, a_i1, a_i2, a_i3) : u_model;
+    gl_Position = u_inst == 1 ? u_vp * (m * vec4(a_pos, 1.0)) : u_mvp * vec4(a_pos, 1.0);
+    v_n = mat3(m) * a_nrm;
     v_uv = vec2(a_uv.x, 1.0 - a_uv.y);  // (Trinity's v runs up from the image's bottom)
     v_c = a_col;
-    v_w = (u_model * vec4(a_pos, 1.0)).xyz;
+    v_w = (m * vec4(a_pos, 1.0)).xyz;
 }
 )";
 static const char *kFs = R"(#version 330 core
@@ -373,6 +389,7 @@ void MatShader::ensure() {
     ls_glBindAttribLocation(prog_, 1, "a_nrm");
     ls_glBindAttribLocation(prog_, 2, "a_uv");
     ls_glBindAttribLocation(prog_, 3, "a_col");
+    for (int i = 0; i < 4; i++) ls_glBindAttribLocation(prog_, 4 + i, ("a_i" + std::to_string(i)).c_str());
     ls_glLinkProgram(prog_);
     int ok = 0;
     ls_glGetProgramiv(prog_, GL_LINK_STATUS, &ok);
@@ -385,6 +402,7 @@ void MatShader::ensure() {
     u_st = u("u_st"), u_nlayers = u("u_nlayers");
     u_eye = u("u_eye"), u_fog = u("u_fog"), u_toon = u("u_toon"), u_shadow = u("u_shadow"), u_has_ct = u("u_has_ct");
     u_ctidx = u("u_ctidx"), u_ctdiv = u("u_ctdiv"), u_has_ao = u("u_has_ao");
+    u_vp = u("u_vp"), u_inst = u("u_inst");
     ls_glUseProgram(prog_);
     ls_glUniform1i(u_alb, 0);
     ls_glUniform1i(u_lym, 1);
@@ -396,8 +414,15 @@ void MatShader::ensure() {
     ls_glUseProgram(0);
 }
 
+void MatShader::use_instanced(const float vp[16]) {
+    ls_glUseProgram(prog_);
+    ls_glUniformMatrix4fv(u_vp, 1, GL_FALSE, vp);
+    ls_glUniform1i(u_inst, 1);
+}
+
 void MatShader::use(const float mvp[16], const float model[16]) {
     ls_glUseProgram(prog_);
+    ls_glUniform1i(u_inst, 0);
     ls_glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
     float id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     ls_glUniformMatrix4fv(u_model, 1, GL_FALSE, model ? model : id);
@@ -448,7 +473,7 @@ void MatShader::set_vertex_colors_alpha(float alpha) {
 
 void MatShader::set_material(const DrawMaterial &m, bool textured, const float tint[4]) {
     if (m.terrain && textured) {
-        unsigned s0 = textures().get(m.splat[0]), s1 = textures().get(m.splat[1]), t0 = textures().get(m.layer_tex[0]);
+        unsigned s0 = m.tex(4, m.splat[0]), s1 = m.tex(5, m.splat[1]), t0 = m.tex(6, m.layer_tex[0]);
         if (s0 && t0) {
             ls_glUniform1i(u_mode, 4);
             ls_glActiveTexture(GL_TEXTURE0 + 2);
@@ -458,7 +483,7 @@ void MatShader::set_material(const DrawMaterial &m, bool textured, const float t
             float st[32];
             for (int i = 0; i < 8; i++) {
                 ls_glActiveTexture(GL_TEXTURE0 + 4 + i);
-                glBindTexture(GL_TEXTURE_2D, i < m.nlayers ? textures().get(m.layer_tex[i]) : 0);
+                glBindTexture(GL_TEXTURE_2D, i < m.nlayers ? m.tex(6 + i, m.layer_tex[i]) : 0);
                 for (int c = 0; c < 4; c++) st[i * 4 + c] = m.layer_st[i][c];
                 if (st[i * 4] == 0) st[i * 4] = 4;
                 if (st[i * 4 + 1] == 0) st[i * 4 + 1] = 4;
@@ -471,7 +496,7 @@ void MatShader::set_material(const DrawMaterial &m, bool textured, const float t
             return;
         }
     }
-    unsigned alb = textured ? textures().get(m.albedo) : 0, lym = textured && m.layered ? textures().get(m.layer_mask) : 0;
+    unsigned alb = textured ? m.tex(0, m.albedo) : 0, lym = textured && m.layered ? m.tex(1, m.layer_mask) : 0;
     if (!alb && !(textured && m.layered && lym)) {  // (no texture (yet): its flat colour)
         float c[3] = {m.flat[0], m.flat[1], m.flat[2]};
         if (tint && tint[3] > 0) for (int i = 0; i < 3; i++) c[i] = c[i] * (1 - tint[3]) + tint[i] * tint[3];
@@ -496,7 +521,7 @@ void MatShader::set_material(const DrawMaterial &m, bool textured, const float t
     ls_glUniform1f(u_discard, m.discard);
     ls_glUniform1f(u_toon, m.toon ? 1.0f : 0.0f);
     ls_glUniform4fv(u_shadow, 1, m.shadow.data());
-    unsigned ct = m.color_table.empty() ? 0 : textures().get(m.color_table), ao = m.ao.empty() ? 0 : textures().get(m.ao);
+    unsigned ct = m.color_table.empty() ? 0 : m.tex(2, m.color_table), ao = m.ao.empty() ? 0 : m.tex(3, m.ao);
     ls_glActiveTexture(GL_TEXTURE0 + 12);
     glBindTexture(GL_TEXTURE_2D, ct);
     ls_glActiveTexture(GL_TEXTURE0 + 13);

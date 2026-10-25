@@ -145,10 +145,34 @@ void LevelView::refresh_spawners(Game &g) {
     }
     sync_models();
     hidden_.resize(L.objects.size(), 0);
+    shown_changed();
+}
+
+uint64_t LevelView::shown_key() const {
+    if (!level_) return 0;
+    uint64_t h = 0xcbf29ce484222645ull;
+    auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x100000001b3ull; h ^= h >> 29; };
+    mix((uint64_t)(uintptr_t)level_.get()), mix((uint64_t)(uintptr_t)level_->objects.data()), mix(level_->objects.size());
+    for (const LevelLayer &l : level_->layers) mix(l.visible);
+    mix(story_on_), mix((uint64_t)story_.phase), mix(story_.day), mix(shown_rev_);
+    uint32_t r;
+    std::memcpy(&r, &npc_radius_, 4);
+    mix(r);
+    if (npc_radius_ > 0) {  // (the camera, by the metre: NPCs come and go with it)
+        float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
+                        target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
+        for (float e : eye) mix((uint64_t)(int64_t)std::floor(e));
+    }
+    static uint64_t playing;
+    if (play_) mix(++playing);
+    return h;
 }
 
 void LevelView::update_hidden(Game &g) {
     Level &L = *level_;
+    uint64_t key = shown_key();
+    if (key == hidden_key_ && hidden_.size() == L.objects.size()) return;  // (nothing it depends on changed)
+    hidden_key_ = key;
     hidden_.assign(L.objects.size(), 0);
     float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
                     target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
@@ -314,6 +338,7 @@ bool LevelView::playing() const { return play_ != nullptr; }
 void LevelView::stop_event() { play_.reset(); }
 
 void LevelView::adopt() {
+    shown_changed();
     has_npcs_ = false;
     for (const LevelObject &o : level_->objects) has_npcs_ |= o.type == "npc" || o.type == "pokemon";
     layer_chapter_.clear();  // (Z-A's NPC spawner layers: their chapter, -1 for the ones always loaded; -2 not one)
@@ -1122,28 +1147,123 @@ void LevelView::render(int w, int h) {
     shader_.use(vp, nullptr);
     shader_.set_view(eye, fog_ ? 0.0009f : 0.0f);  // (a haze over the distance: ~half by 770 m)
     bool glow = false;  // (something has additive parts: their pass after the scene)
-    for (size_t i = 0; i < level_->objects.size(); i++) {
-        const LevelObject &o = level_->objects[i];
-        if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
-        const GpuModel &gm = gpu_[o.model_id];
-        if (gm.posed) {  // (its distance: whether it plays its idle next frame)
-            float d2 = 0;
-            for (int c = 0; c < 3; c++) d2 += (o.world[12 + c] - eye[c]) * (o.world[12 + c] - eye[c]);
-            gm.posed->nearest = std::min(gm.posed->nearest, std::sqrt(d2));
+    // what's in view: each object's bounding sphere (its model's box) against the view's six planes
+    float pl[6][4];
+    for (int k = 0; k < 3; k++)
+        for (int sgn = 0; sgn < 2; sgn++)
+            for (int c = 0; c < 4; c++) pl[k * 2 + sgn][c] = vp[c * 4 + 3] + (sgn ? -vp[c * 4 + k] : vp[c * 4 + k]);
+    for (auto &q : pl) {  // (unit normals: distances in metres)
+        float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+        if (n > 0) for (float &c : q) c /= n;
+    }
+    // each model's, packed for the loop over objects (a few thousand models, built each frame): drawable, its box's
+    // centre and radius, whether it's posed or glows
+    struct ModRec { float c[3], r2; bool ok, posed, glows; };
+    std::vector<ModRec> mods(gpu_.size());
+    for (size_t m = 0; m < gpu_.size(); m++) {
+        GpuModel &gm = gpu_[m];
+        ModRec &mr = mods[m];
+        mr.ok = gm.ok, mr.posed = gm.posed != nullptr, mr.r2 = 0;
+        if (!gm.ok) continue;
+        for (int c = 0; c < 3; c++) mr.c[c] = (gm.lo[c] + gm.hi[c]) * 0.5f, mr.r2 += (gm.hi[c] - gm.lo[c]) * (gm.hi[c] - gm.lo[c]) * 0.25f;
+        if (gm.glows < 0) {
+            gm.glows = 0;
+            for (const GpuPart &p : gm.parts) gm.glows |= p.mat.additive;
         }
-        float mvp[16];
-        mat_mul(vp, o.world, mvp);
-        bool sel = sel_ >= 0 && o.owner == sel_;
-        shader_.use(mvp, o.world);
+        mr.glows = gm.glows;
+    }
+    auto in_view = [&](const float *m, const ModRec &mr) {
+        float wc[3], sc = 0;
+        for (int c = 0; c < 3; c++) wc[c] = m[c] * mr.c[0] + m[4 + c] * mr.c[1] + m[8 + c] * mr.c[2] + m[12 + c];
+        for (int col = 0; col < 3; col++) sc = std::max(sc, m[col * 4] * m[col * 4] + m[col * 4 + 1] * m[col * 4 + 1] + m[col * 4 + 2] * m[col * 4 + 2]);
+        float r = std::sqrt(mr.r2 * sc);
+        for (auto &q : pl)
+            if (q[0] * wc[0] + q[1] * wc[1] + q[2] * wc[2] + q[3] < -r) return false;
+        return true;
+    };
+    // the visible copies, by model (the selected one's drawn on its own, tinted): one instanced draw per model part
+    inst_start_.assign(gpu_.size() + 1, 0);
+    inst_order_.clear();
+    drawn_ = culled_ = 0;
+    std::vector<int> sel_objs, glows;
+    std::vector<float> seq;  // (the visible ones' world matrices in object order: read once, in order)
+    {   // (the packed records: again when the level, its objects or their models changed)
+        uint64_t key = ((uint64_t)(uintptr_t)level_->objects.data() * 31 + level_->objects.size()) * 31 + gpu_.size() + shown_rev_ * 0x9e3779b97f4a7c15ull;
+        if (key != recs_key_ || recs_.size() != level_->objects.size()) {
+            recs_key_ = key;
+            recs_.resize(level_->objects.size());
+            for (size_t i = 0; i < recs_.size(); i++) recs_[i] = {level_->objects[i].model_id, level_->objects[i].layer, level_->objects[i].owner};
+        }
+    }
+    std::vector<char> lshown(level_->layers.size());  // (each layer's: once a frame, not per object)
+    for (size_t l = 0; l < lshown.size(); l++) lshown[l] = shown((int)l);
+    auto layer_shown = [&](int l) { return l < 0 || l >= (int)lshown.size() ? shown(l) : (bool)lshown[(size_t)l]; };
+    for (size_t i = 0; i < recs_.size(); i++) {
+        const DrawRec &d = recs_[i];
+        if (d.model < 0 || d.model >= (int)mods.size() || !mods[(size_t)d.model].ok || !layer_shown(d.layer) || hidden(d.owner)) continue;
+        const ModRec &mr = mods[(size_t)d.model];
+        const float *w = level_->objects[i].world;
+        if (mr.posed) {  // (its distance: whether it plays its idle next frame)
+            float d2 = 0;
+            for (int c = 0; c < 3; c++) d2 += (w[12 + c] - eye[c]) * (w[12 + c] - eye[c]);
+            Posed &ps = *gpu_[(size_t)d.model].posed;
+            ps.nearest = std::min(ps.nearest, std::sqrt(d2));
+        }
+        if (!in_view(w, mr)) { culled_++; continue; }
+        drawn_++;
+        if (mr.glows) glows.push_back((int)i);
+        if (sel_ >= 0 && d.owner == sel_) sel_objs.push_back((int)i);
+        else inst_order_.push_back((int)i), inst_start_[(size_t)d.model + 1]++, seq.insert(seq.end(), w, w + 16);
+    }
+    for (size_t m = 1; m < inst_start_.size(); m++) inst_start_[m] += inst_start_[m - 1];
+    inst_.resize(inst_order_.size() * 16);
+    {   // (by model: each matrix moved from its place in object order)
+        std::vector<int> fill(inst_start_.begin(), inst_start_.end() - 1);
+        for (size_t k = 0; k < inst_order_.size(); k++)
+            std::memcpy(&inst_[(size_t)fill[(size_t)recs_[(size_t)inst_order_[k]].model]++ * 16], &seq[k * 16], 64);
+    }
+    if (!inst_vbo_) ls_glGenBuffers(1, &inst_vbo_);
+    ls_glBindBuffer(GL_ARRAY_BUFFER, inst_vbo_);
+    ls_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(inst_.size() * 4), nullptr, GL_STREAM_DRAW);  // (orphaned: no wait on last frame's)
+    ls_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(inst_.size() * 4), inst_.data(), GL_STREAM_DRAW);
+    shader_.use_instanced(vp);
+    for (size_t mi = 0; mi + 1 < inst_start_.size(); mi++) {
+        int n = inst_start_[mi + 1] - inst_start_[mi];
+        if (n <= 0) continue;
+        const GpuModel &gm = gpu_[mi];
         ls_glBindVertexArray(gm.vao);
-        static const float sel_tint[4] = {1.0f, 0.55f, 0.15f, 0.45f};
+        ls_glBindBuffer(GL_ARRAY_BUFFER, inst_vbo_);
+        for (int c = 0; c < 4; c++) {
+            ls_glEnableVertexAttribArray(4 + c);
+            ls_glVertexAttribPointer(4 + c, 4, GL_FLOAT, GL_FALSE, 64, (void *)((size_t)inst_start_[mi] * 64 + c * 16));
+            ls_glVertexAttribDivisor(4 + c, 1);
+        }
         for (const GpuPart &p : gm.parts) {
             if (p.mat.helper && !helpers_) continue;
             if (p.mat.additive) { glow = true; continue; }  // (after the scene)
             if (p.mat.helper) {
                 const float c[3] = {0.35f, 0.5f, 0.9f};
                 shader_.set_flat(c);
-            } else shader_.set_material(p.mat, textured_, sel ? sel_tint : nullptr);
+            } else shader_.set_material(p.mat, textured_, nullptr);
+            ls_glDrawElementsInstanced(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4), n);
+        }
+        for (int c = 0; c < 4; c++) ls_glDisableVertexAttribArray(4 + c);  // (the VAO's other draws: one matrix uniform)
+    }
+    for (int i : sel_objs) {  // (the selection, tinted)
+        const LevelObject &o = level_->objects[(size_t)i];
+        const GpuModel &gm = gpu_[o.model_id];
+        float mvp[16];
+        mat_mul(vp, o.world, mvp);
+        shader_.use(mvp, o.world);
+        ls_glBindVertexArray(gm.vao);
+        static const float sel_tint[4] = {1.0f, 0.55f, 0.15f, 0.45f};
+        for (const GpuPart &p : gm.parts) {
+            if (p.mat.helper && !helpers_) continue;
+            if (p.mat.additive) { glow = true; continue; }
+            if (p.mat.helper) {
+                const float c[3] = {0.35f, 0.5f, 0.9f};
+                shader_.set_flat(c);
+            } else shader_.set_material(p.mat, textured_, sel_tint);
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
         }
     }
@@ -1152,13 +1272,9 @@ void LevelView::render(int w, int h) {
         glBlendFunc(GL_ONE, GL_ONE);
         glDepthMask(GL_FALSE);
         glDisable(GL_CULL_FACE);
-        for (size_t i = 0; i < level_->objects.size(); i++) {
-            const LevelObject &o = level_->objects[i];
-            if (o.model_id < 0 || !gpu_[o.model_id].ok || !shown(o.layer) || hidden(o.owner)) continue;
+        for (int i : glows) {  // (the main pass's: shown, in view, with additive parts)
+            const LevelObject &o = level_->objects[(size_t)i];
             const GpuModel &gm = gpu_[o.model_id];
-            bool any = false;
-            for (const GpuPart &p : gm.parts) any |= p.mat.additive;
-            if (!any) continue;
             float mvp[16];
             mat_mul(vp, o.world, mvp);
             shader_.use(mvp, o.world);
@@ -1406,9 +1522,9 @@ bool LevelView::window(Game &g) {
     int loaded = 0;
     for (const GpuModel &m : gpu_) loaded += m.tried;
     {   // (the status line: wrapped, never past the window's edge)
-        char info[160];
-        std::snprintf(info, sizeof info, "  |  %.0f fps  |  models %d / %zu  |  right-drag: look, hold right + WASD: fly, right-click: menu",
-                      ImGui::GetIO().Framerate, loaded, gpu_.size());
+        char info[200];
+        std::snprintf(info, sizeof info, "  |  %.0f fps  |  models %d / %zu  |  drawn %d (%d out of view)  |  right-drag: look, hold right + WASD: fly, right-click: menu",
+                      ImGui::GetIO().Framerate, loaded, gpu_.size(), drawn_, culled_);
         std::string line = (textures().pending() ? "textures " + std::to_string(textures().pending()) + " loading  |  " : std::string()) + status + info;
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("%s", line.c_str());
@@ -1673,7 +1789,7 @@ void LevelView::context_menu(Game &g) {
 }
 
 void LevelView::objects_window() {
-    ImGui::Begin("Objects");
+    ImGui::Begin("Objects", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (!level_) { ImGui::End(); return; }
     if (level_->layers.size() > 1 && ImGui::CollapsingHeader("Layers (sub-scenes)")) {
         for (size_t i = 0; i < level_->layers.size(); i++) {
@@ -1690,21 +1806,35 @@ void LevelView::objects_window() {
         }
     }
     ImGui::InputTextWithHint("##f", "filter", filter_, sizeof filter_);
-    ImGui::BeginChild("objs");
-    for (size_t i = 0; i < level_->objects.size(); i++) {
-        const LevelObject &o = level_->objects[i];
-        if (o.owner != (int)i || !shown(o.layer)) continue;  // (parts of a template are listed with it)
-        if (filter_[0] && o.name.find(filter_) == std::string::npos && o.model.find(filter_) == std::string::npos) continue;
-        char label[256];
-        std::snprintf(label, sizeof label, "%s  [%s]##%zu", o.name.c_str(), o.type.c_str(), i);
-        if (ImGui::Selectable(label, sel_ == (int)i)) sel_ = (int)i, frame_selection();
+    uint64_t key = shown_key();
+    for (const char *c = filter_; *c; c++) key = (key ^ (unsigned char)*c) * 0x100000001b3ull;
+    if (key != obj_key_) {  // (the rows: rebuilt when the filter or what's shown changed)
+        obj_key_ = key;
+        obj_list_.clear();
+        for (size_t i = 0; i < level_->objects.size(); i++) {
+            const LevelObject &o = level_->objects[i];
+            if (o.owner != (int)i || !shown(o.layer)) continue;  // (parts of a template are listed with it)
+            if (filter_[0] && o.name.find(filter_) == std::string::npos && o.model.find(filter_) == std::string::npos) continue;
+            obj_list_.push_back((int)i);
+        }
     }
+    ImGui::BeginChild("objs");
+    ImGuiListClipper clip;  // (only the rows on screen: a city has 100,000 and more)
+    clip.Begin((int)obj_list_.size());
+    while (clip.Step())
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; r++) {
+            int i = obj_list_[(size_t)r];
+            const LevelObject &o = level_->objects[(size_t)i];
+            char label[256];
+            std::snprintf(label, sizeof label, "%s  [%s]##%d", o.name.c_str(), o.type.c_str(), i);
+            if (ImGui::Selectable(label, sel_ == i)) sel_ = i, frame_selection();
+        }
     ImGui::EndChild();
     ImGui::End();
 }
 
 void LevelView::properties_window(Game &) {
-    ImGui::Begin("Properties");
+    ImGui::Begin("Properties", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (!level_ || sel_ < 0) { ImGui::TextDisabled("Click an object in the level."); ImGui::End(); return; }
     LevelObject &o = level_->objects[sel_];
     ImGui::Text("%s", o.name.c_str());
