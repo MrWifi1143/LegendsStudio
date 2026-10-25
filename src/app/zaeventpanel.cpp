@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 
+#include "../formats/message.h"
 #include "../formats/za_events.h"
 #include "../formats/za_lua.h"
 #include "eventpanel.h"
@@ -60,6 +63,60 @@ void change_script_value(const std::string &ev, const LuaKRef &r, const LuaConst
     };
     undo_stack().push({"value in " + ev, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
     g_status = ev + ": " + lua54_const_text(nv) + " set (Ctrl+S saves event_ik.blua into the mod)";
+}
+
+// a message label's file and lines: looked up in the message files the event's script names ("main_01_01",
+// "script/main_01_01" - ShowMessage's third value, the message loads). A line said to the player can be two, by their
+// gender: "<label>_f" and "<label>_m"
+bool za_line_ref(Game &g, const ZaScriptListing &L, const std::string &label, std::string &file, std::vector<size_t> &lines) {
+    static std::map<std::string, std::pair<std::string, size_t>> found;  // (labels found: their file and line)
+    auto look = [&](const std::string &l) -> const std::pair<std::string, size_t> * { auto it = found.find(l); return it == found.end() ? nullptr : &it->second; };
+    if (!look(label) && !look(label + "_f")) {
+        std::set<std::string> files;
+        ZaLua &z = za_lua();
+        for (auto &[path, sts] : L.stmts)
+            for (const LuaStmt &st : sts)
+                for (const LuaKRef &r : st.ks) {
+                    LuaConst c;
+                    if (r.key || !z.value(r, c) || c.kind != LuaConst::Str || c.s.empty() || c.s.size() > 64 || c.s.rfind("msg_", 0) == 0) continue;
+                    for (const char *dir : {"", "script/", "sk/", "common/"}) {
+                        std::string p = std::string("ik_message/dat/English/") + dir + c.s + ".dat";
+                        if (g.find(fnv1a64(p)) >= 0) { files.insert(p); break; }
+                    }
+                }
+        for (const std::string &f : files)
+            if (MsgFile *mf = messages().get(g, f))
+                for (size_t i = 0; i < mf->lines.size(); i++) if (!mf->lines[i].label.empty()) found[mf->lines[i].label] = {f, i};
+    }
+    lines.clear();
+    if (auto *e = look(label)) file = e->first, lines.push_back(e->second);
+    else
+        for (const char *sfx : {"_f", "_m"})
+            if (auto *e = look(label + sfx)) file = e->first, lines.push_back(e->second);
+    return !lines.empty();
+}
+
+// a new line in a message file, a copy of `lines` (one, or the _f and _m pair), labelled "msg_<event>_line_NN" (+ "_f"
+// / "_m"): its label ("" failed)
+std::string za_new_line(Game &g, const std::string &ev, const std::string &file, const std::vector<size_t> &lines) {
+    MsgFile *mf = messages().get(g, file);
+    if (!mf || lines.empty()) return "";
+    bool pair = lines.size() == 2;
+    std::string base = "msg_" + ev + "_line_", label;
+    auto taken = [&](const std::string &l) { return std::any_of(mf->lines.begin(), mf->lines.end(), [&](const MsgLine &x) { return x.label == l; }); };
+    for (int n = 1; label.empty(); n++) {
+        char lb[128];
+        std::snprintf(lb, sizeof lb, "%s%02d", base.c_str(), n);
+        if (!taken(lb) && !taken(std::string(lb) + "_f")) label = lb;
+    }
+    for (size_t k = 0; k < lines.size(); k++) {
+        if (lines[k] >= mf->lines.size()) return "";
+        std::string text = messages().text(file, lines[k]);
+        uint16_t flags = mf->lines[lines[k]].flags;
+        if (!messages().add_line(g, file, label + (pair ? (k ? "_m" : "_f") : ""), text, flags)) return "";
+        mf = messages().get(g, file);
+    }
+    return label;
 }
 
 // the event's statements, each with its values as fields (Enter applies): numbers, strings - message labels, names
@@ -123,7 +180,42 @@ void script_value_editor(Game &g, const std::string &ev) {
                         if (za_parse_value(c, b, nv, e2)) change.push_back(Change{r.st->ks[k], nv});
                         else g_status = e2;
                     }
-                    if (ImGui::IsItemHovered() && c.kind == LuaConst::Str && c.s.rfind("msg_", 0) == 0) ImGui::SetTooltip("a message label: the line said");
+                    std::string file;
+                    std::vector<size_t> lines;
+                    if (c.kind == LuaConst::Str && c.s.rfind("msg_", 0) == 0 && za_line_ref(g, L, c.s, file, lines)) {  // (a line said: its text)
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", messages().text(file, lines[0]).c_str());
+                        ImGui::SameLine(0, 2);
+                        if (ImGui::SmallButton("new")) {  // (a line of its own: a new label in the same file, this value pointed at it)
+                            std::string label = za_new_line(g, ev, file, lines);
+                            if (!label.empty()) {
+                                nv = c, nv.s = label, change.push_back(Change{r.st->ks[k], nv});
+                                g_status = label + " added to " + file + " (a copy of the line): change its text with \"text\"";
+                            }
+                        }
+                        ImGui::SetItemTooltip("A new line of its own for this, to change without changing the game's");
+                        ImGui::SameLine(0, 2);
+                        if (ImGui::SmallButton("text")) ImGui::OpenPopup("##msgtext");
+                        ImGui::SetItemTooltip("Change what's said (the English text)");
+                        if (ImGui::BeginPopup("##msgtext")) {
+                            static char tb[2][2048];
+                            if (ImGui::IsWindowAppearing())
+                                for (size_t q = 0; q < lines.size() && q < 2; q++) std::snprintf(tb[q], sizeof tb[q], "%s", messages().text(file, lines[q]).c_str());
+                            ImGui::TextDisabled("%s (English, %s): what's said", c.s.c_str(), file.c_str());
+                            for (size_t q = 0; q < lines.size() && q < 2; q++) {
+                                if (lines.size() == 2) ImGui::TextDisabled(q ? "to a male player" : "to a female player");
+                                ImGui::PushID((int)q);
+                                ImGui::InputTextMultiline("##t", tb[q], sizeof tb[q], ImVec2(520, 80));
+                                ImGui::PopID();
+                            }
+                            if (ImGui::Button("Set")) {
+                                for (size_t q = 0; q < lines.size() && q < 2; q++) messages().set(file, lines[q], tb[q]);
+                                ImGui::CloseCurrentPopup();
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                            ImGui::EndPopup();
+                        }
+                    }
                 }
                 ImGui::PopID();
             };
@@ -606,14 +698,28 @@ void za_events_test_value(Game &g) {
     }
     ZaLua &z = za_lua();
     std::string err;
-    if (!z.load(g, err)) { g_status = err; return; }
+    if (!z.load(g, err)) { std::printf("test: %s\n", err.c_str()); return; }
     za_events_select(part[0]);
     std::vector<const LuaStmt *> sts;
     ZaScriptListing L = z.listing(part[0], true);
     for (const auto &r : L.rows()) if (r.st) sts.push_back(r.st);
     size_t si = (size_t)std::atol(part[1].c_str()), ki = (size_t)std::atol(part[2].c_str());
     LuaConst cur, nv;
-    if (si >= sts.size() || ki >= sts[si]->ks.size() || !z.value(sts[si]->ks[ki], cur) || !za_parse_value(cur, part[3], nv, err)) { g_status = "test: no such value " + err; return; }
+    if (part[3].rfind("newline:", 0) == 0 && si < sts.size() && ki < sts[si]->ks.size() && z.value(sts[si]->ks[ki], cur)) {
+        // (tests: "newline:<text>" - the label's "new" then its "text")
+        std::string file;
+        std::vector<size_t> lines;
+        if (!za_line_ref(g, L, cur.s, file, lines)) { std::printf("test: no line %s\n", cur.s.c_str()); return; }
+        std::string label = za_new_line(g, part[0], file, lines);
+        if (label.empty()) { std::printf("test: no new line (%s)\n", file.c_str()); return; }
+        MsgFile *mf = messages().get(g, file);
+        for (size_t q = 0; q < lines.size(); q++) {
+            size_t at = mf->lines.size() - lines.size() + q;
+            messages().set(file, at, part[3].substr(8));
+            std::printf("test: %s in %s, line %zu: %s\n", mf->lines[at].label.c_str(), file.c_str(), at, messages().text(file, at).c_str());
+        }
+        nv = cur, nv.s = label;
+    } else if (si >= sts.size() || ki >= sts[si]->ks.size() || !z.value(sts[si]->ks[ki], cur) || !za_parse_value(cur, part[3], nv, err)) { std::printf("test: no such value %s\n", err.c_str()); return; }
     change_script_value(part[0], sts[si]->ks[ki], nv);
     if (std::getenv("LS_TEST_ZAVALUE_UNDO")) undo_stack().undo();  // (tests: undone - the chunk saved as the game's)
 }
