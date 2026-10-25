@@ -50,6 +50,9 @@ struct SpawnWhen {
 struct StoryState {
     int phase = 10000;
     bool day = true;
+    // (what the story has set by then, where its data says: flags 0 / 1, works their value - the flags and works
+    // the story's phases move or wait on. One not in these: the editor can't know, so it counts as met)
+    const std::map<std::string, int> *flags = nullptr, *works = nullptr;
 };
 bool cond_holds(const NpcCond &c, const StoryState &s);
 bool spawn_visible(const SpawnWhen &w, const StoryState &s);
@@ -81,6 +84,7 @@ public:
     bool loaded() const { return loaded_; }
     NpcInfo *by_object(const std::string &object_name);  // Z-A: a spawner object's NPC
     const SpawnWhen *when_of(const std::string &object_name) const;  // Z-A: when that object appears
+    const std::map<std::string, SpawnWhen> &whens() const { return object_when_; }  // (every spawner object's)
     const std::vector<int> &phase_marks() const { return phase_marks_; }  // (every phase the conditions name, sorted)
     std::vector<TalkLine> talk_arceus(const std::string &npc_name) const;  // Arceus: an NPC's lines, by name
     std::vector<NpcPart> look(Game &g, const std::string &asset);   // the models that make it up

@@ -2107,6 +2107,17 @@ int main(int argc, char **argv) {
             if (vb && !va && only_b++ < 400) std::printf("%-48s %8.1f %6.1f %8.1f\n", o.name.c_str(), o.world[12], o.world[13], o.world[14]);
         }
         std::printf("only at %d: %d, only at %d: %d, both: %d\n", sb.phase, only_b, sa.phase, only_a, both);
+    } else if (cmd == "npcwhen") {  // npcwhen: (Z-A) the conditions NPC spawners use, how often, an example each
+        NpcData &nd = npc_data();
+        if (!nd.loaded() && !nd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::map<std::string, std::pair<int, std::string>> seen;
+        for (auto &[obj, w] : nd.whens())
+            for (auto &any : w.elements)
+                for (const NpcCond &c : any) {
+                    auto &e = seen[c.name + " op " + std::to_string(c.op)];
+                    if (!e.first++) for (const std::string &p : c.params) e.second += p + " ";
+                }
+        for (auto &[k, v] : seen) std::printf("%6d  %-50s e.g. %s\n", v.first, k.c_str(), v.second.c_str());
     } else if (cmd == "npcs" && argc - a > 2) {  // npcs <scene.trscn> [max]: its NPCs, their looks and what they say
         g.names().load_list(names_default());
         g.refresh_names();

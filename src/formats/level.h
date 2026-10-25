@@ -33,6 +33,8 @@ struct LevelObject {
     std::string name, type, model;  // type: "object", "group", "instance", "template", "template part", "npc", "npc part"
     std::string note;               // (shown with it: an Arceus NPC's story stage)
     int story_from = -1, story_to = -1;  // (an Arceus NPC variant: the story values it stands there for)
+    uint64_t cond_kind = 0, cond_op = 0;  // (an Arceus NPC variant's condition: its kind - story / flag - and comparison)
+    std::string cond_name, cond_value;     // (its work or flag, its first value as written)
     uint64_t chara = 0;             // (an Arceus NPC: its character's hash, NpcData::arceus_look)
     uint64_t name_label = 0;        // (an Arceus NPC: its own name, a namelist label hash; 0 its character's)
     int spawn = -1;                 // (an Arceus Pokemon spawner: its index in PokemonData::arceus_area)

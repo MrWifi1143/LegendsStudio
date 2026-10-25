@@ -172,12 +172,105 @@ uint64_t LevelView::shown_key() const {
     return h;
 }
 
+// the flags and works the story has set by story_.phase, for the ones its data times: Arceus the phases' flag_set /
+// flag_reset; Z-A the event-end flags its phases wait on (set once passed) and the flags and works their commands
+// set. The rest aren't in the maps (unknown: conditions on them count as met)
+void LevelView::story_state(Game &g) {
+    if (story_state_of_ == story_.phase && story_.flags) return;
+    story_state_of_ = story_.phase;
+    story_flags_.clear(), story_works_.clear();
+    std::string err;
+    if (g.kind() == GameKind::ZA) {
+        ZaEvents &ze = za_events();
+        if (ze.load(g, err)) {
+            std::vector<const ZaPhase *> ps;
+            for (const ZaPhase &p : ze.phases()) if (!p.dlc) ps.push_back(&p);
+            std::stable_sort(ps.begin(), ps.end(), [](const ZaPhase *a, const ZaPhase *b) { return a->number < b->number; });
+            for (const ZaPhase *p : ps) {  // (every one the story knows of: off to begin with)
+                for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params) if (x.rfind("flag_", 0) == 0) story_flags_[x] = 0;
+                for (const ZaCmd &c : p->cmds)
+                    if (c.params.size() > 1 && (c.id == 8 || c.id == 9)) (c.id == 8 ? story_flags_ : story_works_)[c.params[0]] = 0;
+            }
+            for (const ZaPhase *p : ps) {
+                if ((int)p->number >= story_.phase) break;
+                for (const ZaGroup &grp : p->groups) for (const ZaCond &c : grp) for (const std::string &x : c.params) if (x.rfind("flag_", 0) == 0) story_flags_[x] = 1;
+                for (const ZaCmd &c : p->cmds) {
+                    if (c.params.size() < 2) continue;
+                    if (c.id == 8) story_flags_[c.params[0]] = c.params[1] == "TRUE" || c.params[1] == "true" || c.params[1] == "1";
+                    if (c.id == 9) story_works_[c.params[0]] = std::atoi(c.params[1].c_str());
+                }
+            }
+            // the quests' progress works: the main ones followed through their steps (a step is done once the
+            // event-end flags it waits for are set), the others not taken yet (0) - the story as a new player has it
+            story_.flags = &story_flags_, story_.works = &story_works_;
+            for (const ZaQuest &q : ze.quests()) {
+                if (q.work.empty()) continue;
+                int v = 0;
+                if (q.id.rfind("main", 0) == 0) {
+                    bool open = true;
+                    for (const ZaGroup &grp : q.opens) {
+                        bool any = grp.empty();
+                        for (const ZaCond &c : grp) any |= cond_holds(NpcCond{c.name, (int)c.op, c.params}, story_);
+                        open &= any;
+                    }
+                    if (open) {
+                        v = 255;
+                        for (const ZaQuestStage &st : q.stages) {
+                            bool done = !st.done.empty();
+                            for (const ZaGroup &grp : st.done) for (const ZaCond &c : grp) for (const std::string &x : c.params)
+                                if (x.rfind("flag_", 0) == 0) { auto it = story_flags_.find(x); done &= it != story_flags_.end() && it->second; }
+                            if (!done) { v = (int)st.progress; break; }
+                        }
+                    }
+                }
+                story_works_[q.work] = v;
+            }
+        }
+    } else {
+        EventData &ed = event_data();
+        if (ed.load(g, err)) {
+            for (auto &[f, v] : ed.story_flags(g, 1 << 30)) story_flags_[f] = 0;
+            for (auto &[f, v] : ed.story_flags(g, story_.phase)) story_flags_[f] = v;
+        }
+    }
+    story_.flags = &story_flags_, story_.works = &story_works_;
+}
+
+// (an Arceus NPC variant: whether it stands there at the story point - its story value by its comparison, or its flag)
+static bool arceus_variant_in(const LevelObject &o, const StoryState &s) {
+    const char *op = EventData::compare_op(o.cond_op);
+    int v = s.phase, a = o.story_from, b = o.story_to;
+    if (o.cond_name.empty() || o.cond_name == "WPHA_STORY") {
+        if (!std::strcmp(op, "=")) return v == a;
+        if (!std::strcmp(op, "!=")) return v != a;
+        if (!std::strcmp(op, ">=")) return v >= a;
+        if (!std::strcmp(op, "<=")) return v <= a;
+        return v >= a && (b < 0 || v <= b);  // (between, or none given)
+    }
+    if (o.cond_name.rfind("sub_", 0) == 0) {  // (a request's progress: side requests not taken yet - 0)
+        int w = 0;
+        if (!std::strcmp(op, "=")) return w == a;
+        if (!std::strcmp(op, "!=")) return w != a;
+        if (!std::strcmp(op, ">=")) return w >= a;
+        if (!std::strcmp(op, "<=")) return w <= a;
+        if (!std::strcmp(op, "between")) return w >= a && (b < 0 || w <= b);
+        return true;
+    }
+    if (!s.flags) return true;
+    auto it = s.flags->find(o.cond_name);
+    if (it == s.flags->end()) return true;  // (a flag the story doesn't time)
+    bool want = !(o.cond_value == "FALSE" || o.cond_value == "false" || o.cond_value == "0");
+    bool set = it->second != 0;
+    return !std::strcmp(op, "!=") ? set != want : set == want;
+}
+
 void LevelView::update_hidden(Game &g) {
     Level &L = *level_;
     uint64_t key = shown_key();
     if (key == hidden_key_ && hidden_.size() == L.objects.size()) return;  // (nothing it depends on changed)
     hidden_key_ = key;
     hidden_.assign(L.objects.size(), 0);
+    if (story_on_) story_state(g);
     float eye[3] = {target_[0] + dist_ * std::cos(pitch_) * std::sin(yaw_), target_[1] + dist_ * std::sin(pitch_),
                     target_[2] + dist_ * std::cos(pitch_) * std::cos(yaw_)};
     float r2 = npc_radius_ * npc_radius_;
@@ -197,8 +290,7 @@ void LevelView::update_hidden(Game &g) {
                 if (o.type == "pokemon") w = pokemon_data().by_object(o.name) ? &pokemon_data().by_object(o.name)->when : nullptr;
                 hide = w && !spawn_visible(*w, story_);
             } else if (o.story_from >= 0) {
-                bool in = story_.phase >= o.story_from && (o.story_to < 0 || story_.phase <= o.story_to);
-                if (!in) hide = true;
+                if (!arceus_variant_in(o, story_)) hide = true;
                 else {
                     auto it = best.find(o.name);
                     if (it == best.end() || L.objects[it->second].story_from < o.story_from) {
@@ -209,6 +301,11 @@ void LevelView::update_hidden(Game &g) {
             }
         }
         hidden_[i] = hide;
+    }
+    if (std::getenv("LS_TEST_STORYCOUNT") && story_on_) {  // (tests: how many NPCs show at this story point)
+        size_t n = 0, shown = 0;
+        for (size_t i = 0; i < L.objects.size(); i++) if (L.objects[i].type == "npc") n++, shown += !hidden_[i];
+        std::printf("story %d: %zu of %zu NPCs shown (%zu story flags, %zu works known)\n", story_.phase, shown, n, story_flags_.size(), story_works_.size());
     }
 }
 

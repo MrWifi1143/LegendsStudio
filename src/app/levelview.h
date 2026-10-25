@@ -173,6 +173,9 @@ private:
     void update_hidden(Game &g);
     bool story_on_ = false, has_npcs_ = false;
     StoryState story_;
+    std::map<std::string, int> story_flags_, story_works_;  // (story_.flags / works: the story's at story_.phase)
+    int story_state_of_ = -1;
+    void story_state(Game &g);
     float npc_radius_ = 0;  // (metres; 0: all)
     std::vector<char> hidden_;
     uint64_t hidden_key_ = 0, shown_rev_ = 0;

@@ -1,5 +1,7 @@
 #include "level.h"
 
+#include "events.h"
+
 #include "../fb/grow.h"
 
 #include <algorithm>
@@ -542,6 +544,9 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
                 o.note = work.empty() ? "always" : work + " " + from + (to.empty() ? "" : " - " + to);  // (when it stands there)
                 o.story_from = from.empty() ? 0 : std::atoi(from.c_str());
                 o.story_to = to.empty() ? -1 : std::atoi(to.c_str());
+                o.cond_kind = it.scalar<uint64_t>(0), o.cond_op = it.scalar<uint64_t>(1), o.cond_name = work, o.cond_value = from;
+                if (const char *op = EventData::compare_op(o.cond_op); *op && !work.empty())
+                    o.note = work + " " + op + " " + from + (to.empty() ? "" : " - " + to);
                 if (marker < 0) marker = marker_model();
                 o.model_id = marker;
                 float v[9] = {0, 0, 0, 0, 0, 0, 1, 1, 1};

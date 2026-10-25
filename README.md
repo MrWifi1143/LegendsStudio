@@ -237,8 +237,11 @@ the gizmo like any object. Ctrl+S saves the NPC tables, the talk data and the te
 point the story goes through, each with what you're doing then - the quest / request and its objective ("10350 Escape
 from the Battle Zone!: Head to the safe spot...", "11600 In an Unfamiliar Land: Head to the Survey Corps quarters...")
 and the event it waits for. Type to search it (an event, a quest, a place, a flag), step with the arrows, or type the
-number itself. Then day or night (Z-A): only the NPCs the game would place then are drawn (conditions the editor can't know, flags and quests, count as
-met; Z-A's chapter layers follow the phase). "NPCs within X m" draws only the NPCs near the camera (0: any distance),
+number itself. Then day or night (Z-A): only the NPCs the game would place then are drawn. Besides the story value it follows what the story has done by
+then (v0.39): the event-end flags and the flags and works the story's phases set, Z-A's main-quest steps, each NPC
+variant's own comparison (Arceus: "= 1220" only then, "<=", "between"); side quests and requests count as not taken
+yet, so a quest's later-stage NPCs stay hidden. What only an event script sets can't be known and counts as met. Z-A's
+chapter layers follow the phase. "NPCs within X m" draws only the NPCs near the camera (0: any distance),
 which keeps a crowded Lumiose quick and readable.
 
 **Pokémon**: the NPCs panel's "Pokemon" switch lists the level's Pokémon spawners; each shows its likeliest Pokémon in

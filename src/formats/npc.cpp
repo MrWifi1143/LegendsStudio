@@ -383,8 +383,17 @@ bool cond_holds(const NpcCond &c, const StoryState &s) {
     const std::string &n = c.name;
     if (n == "time_noon_condition") return s.day;
     if (n == "time_night_condition") return !s.day;
-    if (n == "phase_condition" && !c.params.empty()) {
-        int a = std::atoi(c.params[0].c_str()), b = c.params.size() > 1 ? std::atoi(c.params[1].c_str()) : a, v = s.phase;
+    if (n == "flag_condition" && !c.params.empty() && s.flags) {  // (1: set, 2: not set)
+        auto it = s.flags->find(c.params[0]);
+        if (it == s.flags->end()) return true;
+        return c.op == 2 ? it->second == 0 : it->second != 0;
+    }
+    bool work = n == "work_condition" && c.params.size() > 1 && s.works;
+    if (work && !s.works->count(c.params[0])) return true;
+    if ((n == "phase_condition" && !c.params.empty()) || work) {
+        size_t o = work ? 1 : 0;  // (a work's: its name, then the values)
+        int a = std::atoi(c.params[o].c_str()), b = c.params.size() > o + 1 ? std::atoi(c.params[o + 1].c_str()) : a;
+        int v = work ? s.works->at(c.params[0]) : s.phase;
         switch (c.op) {  // (the operators as the game's data reads: 1 =, 2 !=, 3 <, 4 <=, 5 >, 6 >=, 7 / 8 / 100 ranges)
         case 1: return v == a;
         case 2: return v != a;
