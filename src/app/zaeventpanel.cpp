@@ -1,6 +1,7 @@
 // The Events panel for Legends: Z-A (formats/za_events): the story's phases, the events the triggers run - main story,
 // requests, DLC, the rest - and the quests, each with what starts it and what it does, as the game's data says.
-// Read-only for now (docs/za-events-research.md: the plan).
+// Triggers, phases and quests editable in place; an event's script read decompiled, its values (positions, waits,
+// message labels...) editable statement by statement (formats/za_lua: event_ik.blua, saved whole into the mod).
 #include "zaeventpanel.h"
 
 #include <algorithm>
@@ -40,6 +41,114 @@ int group_of(const std::string &ev) {
 void wrapped(const std::string &s) { ImGui::TextWrapped("%s", s.c_str()); }
 
 std::string g_status;  // (the last edit's note)
+int g_script_gen = 0;  // (the event scripts changed: views made again)
+
+// a value of an event's script changed, undoably (the method's function before and after, put back whole)
+void change_script_value(const std::string &ev, const LuaKRef &r, const LuaConst &nv) {
+    ZaLua &z = za_lua();
+    const Lua54Proto *was = r.path.empty() ? nullptr : z.function(r.path[0]);
+    if (!was) { g_status = "no such function"; return; }
+    int fn = r.path[0], serial = z.serial();
+    Lua54Proto before = *was;
+    std::string err;
+    if (!z.set_value(r, nv, err)) { g_status = "Not changed: " + err; return; }
+    Lua54Proto after = *z.function(fn);
+    g_script_gen++;
+    auto put = [fn, serial](const Lua54Proto &p) {
+        if (za_lua().serial() != serial) return;  // (the chunk read again since - another mod: not this one's)
+        za_lua().restore_function(fn, p), g_script_gen++;
+    };
+    undo_stack().push({"value in " + ev, UndoOwner::Table, [put, before] { put(before); }, [put, after] { put(after); }});
+    g_status = ev + ": " + lua54_const_text(nv) + " set (Ctrl+S saves event_ik.blua into the mod)";
+}
+
+// the event's statements, each with its values as fields (Enter applies): numbers, strings - message labels, names
+// of objects, motions - true / false; field names (the hashed ids) only when asked for
+void script_value_editor(Game &g, const std::string &ev) {
+    ZaLua &z = za_lua();
+    std::string err;
+    if (!z.load(g, err)) { ImGui::TextDisabled("%s", err.c_str()); return; }
+    static std::string of;
+    static int gen = -1;
+    static ZaScriptListing L;
+    static std::vector<ZaScriptListing::Row> rows;
+    static bool keys = false;
+    if (of != ev || gen != g_script_gen) L = z.listing(ev, true), rows = L.rows(), of = ev, gen = g_script_gen;
+    if (rows.empty()) { ImGui::TextDisabled("No script for this event in event_ik."); return; }
+    ImGui::TextDisabled("Change positions, waits, who appears, which line is said... Enter applies; Ctrl+S saves.");
+    ImGui::SameLine();
+    ImGui::Checkbox("field names too", &keys);
+    ImGui::SetItemTooltip("Also the names of the fields and functions used (their hashes): changing one calls another command");
+    auto in_text = [](const std::string &t, const std::string &tok, size_t from) {  // (the value's place in the text)
+        auto word = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_' || ch == '.'; };
+        for (size_t at = t.find(tok, from); at != std::string::npos; at = t.find(tok, at + 1))
+            if (tok[0] == '"' || ((at == 0 || (!word(t[at - 1]) && t[at - 1] != '-')) && (at + tok.size() >= t.size() || !word(t[at + tok.size()]))))
+                return at;
+        return std::string::npos;
+    };
+    struct Change { LuaKRef r; LuaConst now; };
+    std::vector<Change> change;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 1));
+    ImGui::BeginChild("##zavals", ImVec2(0, std::max(300.0f, ImGui::GetContentRegionAvail().y)), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    ImGuiListClipper clip;
+    clip.Begin((int)rows.size());
+    while (clip.Step())
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
+            const ZaScriptListing::Row &r = rows[(size_t)i];
+            ImGui::PushID(i);
+            ImGui::AlignTextToFramePadding();
+            if (!r.st) {
+                ImGui::TextColored(ImVec4(0.55f, 0.75f, 1, 1), "%*s%s", r.depth * 2, "", r.head.c_str());
+                ImGui::PopID();
+                continue;
+            }
+            std::string text = r.st->text.substr(0, r.st->text.find('\n'));
+            ImGui::TextDisabled("%*s", r.depth * 2 + 1, "");
+            size_t pos = 0;
+            std::vector<size_t> after;  // (values not found in the text)
+            auto field = [&](size_t k, const LuaConst &c) {
+                ImGui::SameLine(0, 0);
+                ImGui::PushID((int)k);
+                LuaConst nv;
+                if (c.kind == LuaConst::Bool) {
+                    bool b = c.b;
+                    if (ImGui::Checkbox("##b", &b)) nv = c, nv.b = b, change.push_back(Change{r.st->ks[k], nv});
+                } else {
+                    std::string cur = c.kind == LuaConst::Str ? c.s : lua54_const_text(c);
+                    char b[256];
+                    std::snprintf(b, sizeof b, "%s", cur.c_str());
+                    ImGui::SetNextItemWidth(std::max(36.0f, ImGui::CalcTextSize(b).x + 14));
+                    if (ImGui::InputText("##v", b, sizeof b, ImGuiInputTextFlags_EnterReturnsTrue) && cur != b) {
+                        std::string e2;
+                        if (za_parse_value(c, b, nv, e2)) change.push_back(Change{r.st->ks[k], nv});
+                        else g_status = e2;
+                    }
+                    if (ImGui::IsItemHovered() && c.kind == LuaConst::Str && c.s.rfind("msg_", 0) == 0) ImGui::SetTooltip("a message label: the line said");
+                }
+                ImGui::PopID();
+            };
+            for (size_t k = 0; k < r.st->ks.size(); k++) {
+                LuaConst c;
+                if ((r.st->ks[k].key && !keys) || !z.value(r.st->ks[k], c)) continue;
+                std::string tok = r.st->ks[k].key ? "" : lua54_const_text(c);
+                size_t at = tok.empty() ? std::string::npos : in_text(text, tok, pos);
+                if (at == std::string::npos) { after.push_back(k); continue; }
+                if (at > pos) ImGui::SameLine(0, 0), ImGui::TextUnformatted(text.c_str() + pos, text.c_str() + at);
+                field(k, c);
+                pos = at + tok.size();
+            }
+            if (pos < text.size()) ImGui::SameLine(0, 0), ImGui::TextUnformatted(text.c_str() + pos, text.c_str() + text.size());
+            for (size_t k : after) {
+                LuaConst c;
+                z.value(r.st->ks[k], c);
+                ImGui::SameLine(0, 0), ImGui::TextDisabled(r.st->ks[k].key ? "   name" : "   "), field(k, c);
+            }
+            ImGui::PopID();
+        }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    for (const Change &c : change) change_script_value(ev, c.r, c.now);  // (after the rows: the listing is made again)
+}
 
 // an edit of a file: one undo step (its bytes before and after); the lists were read again
 void file_step(const std::string &label, const std::string &path, const Bytes &before) {
@@ -212,13 +321,27 @@ void event_details(ZaEvents &ze, const std::string &ev) {
         }
     ImGui::Spacing();
     static std::string shown_of, text;
-    if (std::getenv("LS_TEST_ZASCRIPT")) ImGui::SetNextItemOpen(true, ImGuiCond_Once);  // (tests: shown open)
-    if (ImGui::CollapsingHeader("Its script (decompiled)")) {  // (event_ik.blua, Lua 5.4: read once - the first takes a moment)
-        if (shown_of != ev) text = za_event_script(*g_game, ev), shown_of = ev;
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-        ImGui::TextWrapped("Lua 5.4 from the game's bytecode; names recovered from their hashes where possible (C... / S... / F...: not yet).");
-        ImGui::PopStyleColor();
-        ImGui::InputTextMultiline("##zascript", text.data(), text.size() + 1, ImVec2(-1, std::max(300.0f, ImGui::GetContentRegionAvail().y)), ImGuiInputTextFlags_ReadOnly);
+    static int shown_gen = -1;
+    if (std::getenv("LS_TEST_ZASCRIPT") || std::getenv("LS_TEST_ZAVALUE")) ImGui::SetNextItemOpen(true, ImGuiCond_Once);  // (tests: shown open)
+    bool open = ImGui::CollapsingHeader("Its script (decompiled)");  // (event_ik.blua, Lua 5.4: read once - the first takes a moment)
+    static int test_scroll = std::getenv("LS_TEST_ZAVALUE") ? 30 : 0;  // (tests: scrolled to it)
+    if (open && test_scroll && test_scroll--) ImGui::SetScrollHereY(0);
+    if (open && ImGui::BeginTabBar("##zast")) {
+        if (ImGui::BeginTabItem("Read")) {
+            if (shown_of != ev || shown_gen != g_script_gen) text = za_event_script(*g_game, ev), shown_of = ev, shown_gen = g_script_gen;
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+            ImGui::TextWrapped("Lua 5.4 from the game's bytecode; names recovered from their hashes where possible (C... / S... / F...: not yet).");
+            ImGui::PopStyleColor();
+            ImGui::InputTextMultiline("##zascript", text.data(), text.size() + 1, ImVec2(-1, std::max(300.0f, ImGui::GetContentRegionAvail().y)), ImGuiInputTextFlags_ReadOnly);
+            ImGui::EndTabItem();
+        }
+        static bool test_tab = std::getenv("LS_TEST_ZAVALUE") != nullptr;
+        if (ImGui::BeginTabItem("Edit values", nullptr, test_tab ? ImGuiTabItemFlags_SetSelected : 0)) {
+            test_tab = false;
+            script_value_editor(*g_game, ev);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 }
 
@@ -469,5 +592,30 @@ void za_events_window(Game &g, LevelView &lv) {
 }
 
 void za_events_select(const std::string &event) { g_za.group = group_of(event), g_za.sel = event; }
+
+void za_events_test_value(Game &g) {
+    const char *spec = std::getenv("LS_TEST_ZAVALUE");
+    static bool done = false;
+    if (!spec || done) return;
+    done = true;
+    std::string s = spec, part[4];
+    for (int k = 0, at = 0; k < 4; k++) {
+        size_t bar = k < 3 ? s.find('|', (size_t)at) : std::string::npos;
+        part[k] = s.substr((size_t)at, bar == std::string::npos ? std::string::npos : bar - (size_t)at);
+        at = bar == std::string::npos ? (int)s.size() : (int)bar + 1;
+    }
+    ZaLua &z = za_lua();
+    std::string err;
+    if (!z.load(g, err)) { g_status = err; return; }
+    za_events_select(part[0]);
+    std::vector<const LuaStmt *> sts;
+    ZaScriptListing L = z.listing(part[0], true);
+    for (const auto &r : L.rows()) if (r.st) sts.push_back(r.st);
+    size_t si = (size_t)std::atol(part[1].c_str()), ki = (size_t)std::atol(part[2].c_str());
+    LuaConst cur, nv;
+    if (si >= sts.size() || ki >= sts[si]->ks.size() || !z.value(sts[si]->ks[ki], cur) || !za_parse_value(cur, part[3], nv, err)) { g_status = "test: no such value " + err; return; }
+    change_script_value(part[0], sts[si]->ks[ki], nv);
+    if (std::getenv("LS_TEST_ZAVALUE_UNDO")) undo_stack().undo();  // (tests: undone - the chunk saved as the game's)
+}
 
 }  // namespace ls

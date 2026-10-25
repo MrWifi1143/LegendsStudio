@@ -108,7 +108,8 @@ void each_fn(const Lua54Proto &f, const std::function<void(const Lua54Proto &)> 
 bool read_path(Game &g, const std::string &p, Bytes &out, std::string &err) {
     int fi = g.find(fnv1a64(p));
     if (fi < 0) { err = "no " + p + " (not Z-A?)"; return false; }
-    return g.read(g.files()[fi], out, err);
+    if (g.files()[(size_t)fi].path.empty()) g.names().add(p), g.refresh_names();  // (named: the mod's copy is read first)
+    return g.read(g.files()[(size_t)fi], out, err);
 }
 
 }  // namespace
@@ -171,6 +172,8 @@ bool ZaLua::load(Game &g, std::string &err) {
             if (!reg_names_.count(r) && cls > 100) reg_names_[r] = "_hxClasses";
         }
     }
+    static int loads = 0;
+    serial_ = ++loads;
     ev_members_ = lua54_haxe_members(ev_);
     main_members_ = lua54_haxe_members(main_);
     for (size_t k = 0; k < ev_members_.size(); k++) by_class_[ev_members_[k].cls].push_back(k);
@@ -399,45 +402,136 @@ std::vector<Lua54Member> ZaLua::members_of(const std::string &cls) const {
     return v;
 }
 
-std::string ZaLua::script(const std::string &event, bool all) const {
-    std::string cls;
-    if (const ZaLuaEvent *e = this->event(event)) cls = e->cls;
-    else if (is_id(event) && event[0] == 'C') cls = event;
-    else for (auto &[id, nm] : names_) if (id[0] == 'C' && (nm == event || short_name(nm) == event)) { cls = id; break; }
-    if (cls.empty()) return "-- no event " + event + "\n";
-    std::vector<Lua54Member> ms = members_of(cls);
-    if (ms.empty()) return "-- " + event + ": class " + cls + " has no functions in event_ik\n";
-    // mainBody, the other methods, the statics; the constructor's (new, super) only with all
+namespace {
+// the event's class id (an event name, a class id or name; "" none) and its members to show: mainBody, the other
+// methods, the statics; the constructor's (new, super) only with all
+std::string class_of(const ZaLua &z, const std::string &event) {
+    if (const ZaLuaEvent *e = z.event(event)) return e->cls;
+    if (is_id(event) && event[0] == 'C') return event;
+    for (auto &[id, nm] : z.names()) if (id[0] == 'C' && (nm == event || short_name(nm) == event)) return id;
+    return "";
+}
+std::vector<Lua54Member> shown_members(const ZaLua &z, const std::string &cls, bool all) {
+    std::vector<Lua54Member> ms = z.members_of(cls), out;
     auto rank = [&](const Lua54Member &m) {
         if (m.key == kMainBody) return 0;
         if (m.method) return 1;
         return m.key == "new" || m.key == "super" ? 3 : 2;
     };
     std::stable_sort(ms.begin(), ms.end(), [&](const Lua54Member &a, const Lua54Member &b) { return rank(a) < rank(b); });
+    for (const Lua54Member &m : ms) if ((rank(m) < 3 || all) && m.fn >= 0 && m.fn < (int)z.events_chunk().protos.size()) out.push_back(m);
+    return out;
+}
+}  // namespace
+
+std::string ZaLua::method_head(const std::string &cn, const Lua54Member &m, std::vector<std::string> &ups, std::vector<std::string> &params) const {
+    const Lua54Proto &p = ev_.protos[(size_t)m.fn];
+    ups.clear(), params.clear();
+    for (const auto &u : p.upvals) {
+        auto rn = reg_names_.find(u.idx);
+        ups.push_back(!u.instack ? (u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx)) : rn != reg_names_.end() ? rn->second : "r" + std::to_string(u.idx));
+    }
+    std::string ps;
+    for (int a = 0; a < p.params; a++) {
+        params.push_back(m.method && a == 0 ? "self" : "a" + std::to_string(a));
+        if (!(m.method && a == 0)) ps += (ps.empty() ? "" : ", ") + params.back();
+    }
+    if (p.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
+    std::string mn = is_id(m.key) && !name(m.key).empty() ? name(m.key) : m.key;
+    return "function " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")";
+}
+
+std::string ZaLua::script(const std::string &event, bool all) const {
+    std::string cls = class_of(*this, event);
+    if (cls.empty()) return "-- no event " + event + "\n";
+    if (members_of(cls).empty()) return "-- " + event + ": class " + cls + " has no functions in event_ik\n";
     Lua54Rename rename = [this](const std::string &id) { return name(id); };
     std::string cn = name(cls).empty() ? cls : name(cls), full = full_name(cls);
     std::string o = "-- " + cn + ": class " + cls + (full.empty() || full[0] == '?' ? "" : " (" + full + ")") + "\n";
-    for (const Lua54Member &m : ms) {
-        if (rank(m) == 3 && !all) continue;
-        if (m.fn < 0 || m.fn >= (int)ev_.protos.size()) continue;
-        const Lua54Proto &p = ev_.protos[(size_t)m.fn];
+    for (const Lua54Member &m : shown_members(*this, cls, all)) {
         std::vector<std::string> ups, params;
-        for (const auto &u : p.upvals) {
-            auto rn = reg_names_.find(u.idx);
-            ups.push_back(!u.instack ? (u.idx == 0 ? "_ENV" : "U" + std::to_string(u.idx)) : rn != reg_names_.end() ? rn->second : "r" + std::to_string(u.idx));
-        }
-        std::string ps;
-        for (int a = 0; a < p.params; a++) {
-            params.push_back(m.method && a == 0 ? "self" : "a" + std::to_string(a));
-            if (!(m.method && a == 0)) ps += (ps.empty() ? "" : ", ") + params.back();
-        }
-        if (p.vararg) ps += std::string(ps.empty() ? "" : ", ") + "...";
-        std::string mn = is_id(m.key) && !name(m.key).empty() ? name(m.key) : m.key;
-        o += "\nfunction " + cn + (m.method ? ":" : ".") + mn + "(" + ps + ")  -- (event_ik function " + std::to_string(m.fn) + ")\n";
-        o += lua54_decompile(p, ups, 1, params, rename);
+        o += "\n" + method_head(cn, m, ups, params) + "  -- (event_ik function " + std::to_string(m.fn) + ")\n";
+        o += lua54_decompile(ev_.protos[(size_t)m.fn], ups, 1, params, rename);
         o += "end\n";
     }
     return o;
+}
+
+ZaScriptListing ZaLua::listing(const std::string &event, bool all) const {
+    ZaScriptListing L;
+    std::string cls = class_of(*this, event);
+    if (cls.empty()) return L;
+    Lua54Rename rename = [this](const std::string &id) { return name(id); };
+    std::string cn = name(cls).empty() ? cls : name(cls);
+    for (const Lua54Member &m : shown_members(*this, cls, all)) {
+        std::vector<std::string> ups, params;
+        L.fns.push_back(ZaScriptFn{method_head(cn, m, ups, params), {m.fn}});
+        for (auto &[path, sts] : lua54_listing(ev_, {m.fn}, ups, params, rename)) {
+            std::vector<LuaStmt> &dst = L.stmts[path];
+            dst = sts;
+            for (LuaStmt &st : dst) st.text = za_script_aliases(st.text);
+        }
+    }
+    return L;
+}
+
+std::vector<ZaScriptListing::Row> ZaScriptListing::rows() const {
+    std::vector<Row> rows;
+    for (const ZaScriptFn &m : fns) {
+        rows.push_back(Row{nullptr, 0, m.title});
+        for (auto &[path, sts] : stmts) {
+            if (path.size() < m.path.size() || !std::equal(m.path.begin(), m.path.end(), path.begin())) continue;
+            int extra = (int)(path.size() - m.path.size());
+            if (extra) rows.push_back(Row{nullptr, extra, "(a function inside it)"});
+            for (const LuaStmt &st : sts) rows.push_back(Row{&st, st.depth + extra, ""});
+        }
+    }
+    return rows;
+}
+
+std::string za_value_text(const LuaConst &c) { return lua54_const_text(c); }
+
+bool za_parse_value(const LuaConst &cur, const std::string &text, LuaConst &v, std::string &err) {
+    v = cur;
+    char *end = nullptr;
+    switch (cur.kind) {
+    case LuaConst::Str: v.s = text; return true;
+    case LuaConst::Bool:
+        if (text != "true" && text != "false") { err = "true or false"; return false; }
+        v.b = text == "true";
+        return true;
+    case LuaConst::Int: case LuaConst::Num: {
+        bool flt = cur.kind == LuaConst::Num || text.find_first_of(".eEnN") != std::string::npos;
+        if (flt) v.kind = LuaConst::Num, v.n = std::strtod(text.c_str(), &end);
+        else v.kind = LuaConst::Int, v.i = std::strtoll(text.c_str(), &end, 0);
+        if (text.empty() || !end || *end) { err = "not a number: " + text; return false; }
+        return true;
+    }
+    default: err = "this value can't be changed"; return false;
+    }
+}
+
+bool ZaLua::set_value(const LuaKRef &r, const LuaConst &v, std::string &err) {
+    if (!loaded_) { err = "the event scripts aren't read"; return false; }
+    if (r.path.empty()) { err = "not an event's function"; return false; }
+    if (!lua54_set_const(ev_, r, v, err)) return false;
+    dirty_ = true;
+    return true;
+}
+
+void ZaLua::restore_function(int fn, const Lua54Proto &p) {
+    if (fn < 0 || fn >= (int)ev_.protos.size()) return;
+    ev_.protos[(size_t)fn] = p;
+    dirty_ = true;
+}
+
+bool ZaLua::save(Game &g, std::string &err) {
+    int fi = g.find(fnv1a64(kEventsPath));
+    if (fi < 0) { err = std::string("no ") + kEventsPath; return false; }
+    g.names().add(kEventsPath), g.refresh_names();
+    if (!g.write_mod(g.files()[(size_t)fi], lua54_write(ev_), err)) return false;
+    dirty_ = false;
+    return true;
 }
 
 ZaLuaStats ZaLua::stats() const {
@@ -463,14 +557,22 @@ ZaLua &za_lua() {
 std::string za_event_script(Game &g, const std::string &event) {
     std::string err;
     if (!za_lua().load(g, err)) return "-- " + err + "\n";
-    std::string s = za_lua().script(event);
+    bool used = false;
+    std::string s = za_script_aliases(za_lua().script(event), &used);
+    if (used) s = "-- (Commands, Sound, Message: the editor's names for framework classes whose real names aren't known)\n" + s;
+    return s;
+}
+
+std::string za_script_aliases(const std::string &text, bool *used) {
     // (the framework classes every event calls whose real names aren't known: names of the editor's, from what they do)
     static const std::pair<const char *, const char *> alias[] = {
         {"C0C062DE5AED06885", "Commands"}, {"C8B9E8071BDDC08BB", "Sound"}, {"CF74EC46ADA8DC783", "Message"}};
-    bool used = false;
+    std::string s = text;
     for (auto &[h, n] : alias)
-        for (size_t p = s.find(h); p != std::string::npos; p = s.find(h, p + std::strlen(n))) s.replace(p, std::strlen(h), n), used = true;
-    if (used) s = "-- (Commands, Sound, Message: the editor's names for framework classes whose real names aren't known)\n" + s;
+        for (size_t p = s.find(h); p != std::string::npos; p = s.find(h, p + std::strlen(n))) {
+            s.replace(p, std::strlen(h), n);
+            if (used) *used = true;
+        }
     return s;
 }
 

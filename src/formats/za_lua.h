@@ -19,6 +19,18 @@ namespace ls {
 
 struct ZaLuaEvent { std::string name, cls; };  // (the factory's: event name, its class id "C...")
 
+// an event's methods and their statements with the values in them (the Events panel's "Edit values", zalua ks)
+struct ZaScriptFn { std::string title; std::vector<int> path; };  // ("function Ev_x:mainBody()"; event_ik's function)
+struct ZaScriptListing {
+    std::vector<ZaScriptFn> fns;
+    std::map<std::vector<int>, std::vector<LuaStmt>> stmts;  // (each method's and the functions inside them, by path)
+    struct Row { const LuaStmt *st = nullptr; int depth = 0; std::string head; };  // (st null: a heading)
+    std::vector<Row> rows() const;  // (in order: each method's heading, its statements, the functions inside it)
+};
+std::string za_value_text(const LuaConst &c);  // (a value as zalua ks prints it: a Lua literal)
+// a value typed as text, for the place of the value cur (a string stays a string; a number with a '.' / 'e': a float)
+bool za_parse_value(const LuaConst &cur, const std::string &text, LuaConst &v, std::string &err);
+
 struct ZaLuaStats {
     size_t classes = 0, classes_named = 0, classes_hashed = 0;  // (ids; named: by the factory or a hash; hashed: verified)
     size_t members = 0, members_named = 0;
@@ -40,6 +52,17 @@ public:
     // the event's class (an event name, a class id or name) decompiled, names resolved: mainBody first, then its other
     // methods; all: also the constructor's (new, super)
     std::string script(const std::string &event, bool all = false) const;
+    ZaScriptListing listing(const std::string &event, bool all = false) const;  // (the same methods, statement by statement)
+    // editing event_ik's values (the whole chunk is one file): a value changed (lua54_set_const), kept until save
+    bool set_value(const LuaKRef &r, const LuaConst &v, std::string &err);
+    bool value(const LuaKRef &r, LuaConst &v) const { return lua54_value(ev_, r, v); }
+    bool dirty() const { return dirty_; }
+    bool save(Game &g, std::string &err);  // (event_ik.blua written into the mod)
+    // an event_ik function as it is / put back (undo: a method's function before and after an edit)
+    const Lua54Proto *function(int fn) const { return fn >= 0 && fn < (int)ev_.protos.size() ? &ev_.protos[(size_t)fn] : nullptr; }
+    void restore_function(int fn, const Lua54Proto &p);
+    void reset() { *this = ZaLua(); }  // (another mod opened: read again on next use)
+    int serial() const { return serial_; }  // (which reading of the chunk: undo steps of an earlier one do nothing)
     std::vector<Lua54Member> members_of(const std::string &cls) const;  // (event_ik's, in the order they're set)
     ZaLuaStats stats() const;
     const Lua54Proto &events_chunk() const { return ev_; }
@@ -47,6 +70,10 @@ public:
 
 private:
     void build_names();
+    // a member's title, upvalue and parameter names (as script() writes it)
+    std::string method_head(const std::string &cn, const Lua54Member &m, std::vector<std::string> &ups, std::vector<std::string> &params) const;
+    bool dirty_ = false;
+    int serial_ = 0;
     void combine_names(const std::set<std::string> &ids, const std::set<std::string> &wide);  // (S / F ids still unnamed: names made of parts)
     bool loaded_ = false;
     Lua54Proto ev_, main_;
@@ -63,5 +90,6 @@ private:
 ZaLua &za_lua();  // (the open game's)
 // the event's script as readable text (ZaLua::script, loaded on first use); an error line when it can't
 std::string za_event_script(Game &g, const std::string &event);
+std::string za_script_aliases(const std::string &text, bool *used = nullptr);  // (Commands / Sound / Message for their class ids)
 
 }  // namespace ls

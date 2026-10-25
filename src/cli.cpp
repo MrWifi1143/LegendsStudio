@@ -418,7 +418,7 @@ int main(int argc, char **argv) {
             bool ok = g.read(f, b, err);
             std::printf("  %s  %zu bytes%s\n", f.container >= 0 ? g.display_name(f).c_str() : "(loose)", ok ? b.size() : 0, ok ? "" : "  (unreadable)");
         }
-    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j..]: Z-A's Lua 5.4 chunks
+    } else if (cmd == "lua54" && argc - a > 2) {  // lua54 <path.blua | local file> [totals | locals | dis [i/j..] | fn i/j.. | write <out>]: Z-A's Lua 5.4 chunks
         Bytes b;
         std::string p = argv[a + 2], what = argc - a > 3 ? argv[a + 3] : "";
         int fi = g.find(fnv1a64(p));
@@ -426,13 +426,18 @@ int main(int argc, char **argv) {
         Lua54Proto f;
         if (!lua54_read(b, f, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::vector<int> path;  // (an inner function: its indices from the chunk's, "735" or "735/0")
-        if (argc - a > 4) for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
+        if (argc - a > 4 && what != "write") for (const char *s = argv[a + 4]; *s; s++) if (std::isdigit((unsigned char)*s)) { path.push_back(std::atoi(s)); while (std::isdigit((unsigned char)s[1])) s++; }
         const Lua54Proto *q = lua54_proto(f, path);
         if (!q) { std::fprintf(stderr, "no such function\n"); return 1; }
         if (what == "totals") {
             Lua54Totals t = lua54_totals(f);
             std::printf("main: %zu instructions, %zu constants, %zu functions, %zu upvalues\n", f.code.size(), f.k.size(), f.protos.size(), f.upvals.size());
             std::printf("all: %zu functions, %zu instructions, %zu constants (%zu strings), %zu upvalues\n", t.functions, t.instructions, t.constants, t.strings, t.upvalues);
+        } else if (what == "write" && argc - a > 4) {  // (write <out>: read and written back - the same bytes, for checking the writer)
+            Bytes o = lua54_write(f);
+            if (!write_file(argv[a + 4], o.data(), o.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 4]); return 1; }
+            std::printf("%zu bytes in, %zu written: %s\n", b.size(), o.size(), o == b ? "the same" : "DIFFERENT");
+            return o == b ? 0 : 1;
         } else if (what == "dis") {
             for (size_t k = 0; k < q->k.size(); k++) std::printf("   K%zu = %s\n", k, lua54_const_text(q->k[k]).c_str());
             std::fputs(lua54_disassemble(*q).c_str(), stdout);
@@ -441,7 +446,7 @@ int main(int argc, char **argv) {
             for (size_t u = 0; u < q->upvals.size(); u++) ups.push_back(q->upvals[u].instack ? "r" + std::to_string(q->upvals[u].idx) : u == 0 && path.size() == 1 ? "_ENV" : "U" + std::to_string(u));
             std::fputs(lua54_decompile(*q, ups).c_str(), stdout);
         } else std::fputs(lua54_decompile_chunk(f, {}, what == "locals").c_str(), stdout);  // (locals: Lua that runs)
-    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all] | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
+    } else if (cmd == "zalua" && argc - a > 2) {  // zalua <event> [all | ks] | setk <event> <statement> <value #> <value> | kcheck [n] | list | stats | names | check [dir] | chunk main|events: Z-A's event scripts, names recovered
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::string w = argv[a + 2];
@@ -489,6 +494,103 @@ int main(int argc, char **argv) {
         } else if (w == "chunk" && argc - a > 3) {  // (chunk main | events: the whole chunk decompiled, names resolved)
             bool ev = std::string(argv[a + 3]) == "events";
             std::fputs(lua54_decompile_chunk(ev ? z.events_chunk() : z.main_chunk(), [&](const std::string &id) { return z.name(id); }).c_str(), stdout);
+        } else if (w == "setk" && argc - a > 6) {
+            // --mod <dir> zalua setk <event> <statement #> <value #> <value>: a value of the event's script changed (the
+            // numbers: zalua <event> ks), saved into the mod; checked: every other event's text the same, the chunk read back
+            std::string ev = argv[a + 3], val = argv[a + 6];
+            size_t si = (size_t)std::atol(argv[a + 4]), ki = (size_t)std::atol(argv[a + 5]);
+            ZaScriptListing L = z.listing(ev, true);
+            std::vector<const LuaStmt *> sts;
+            for (const auto &r : L.rows()) if (r.st) sts.push_back(r.st);
+            if (si >= sts.size() || ki >= sts[si]->ks.size()) { std::fprintf(stderr, "no statement %zu / value %zu in %s (zalua %s ks)\n", si, ki, ev.c_str(), ev.c_str()); return 1; }
+            LuaKRef r = sts[si]->ks[ki];
+            std::string was_stmt = sts[si]->text.substr(0, sts[si]->text.find('\n'));
+            LuaConst cur, nv;
+            if (!z.value(r, cur) || !za_parse_value(cur, val, nv, err)) { std::fprintf(stderr, "%s\n", err.empty() ? "no such value" : err.c_str()); return 1; }
+            std::map<std::string, std::string> before;
+            for (const ZaLuaEvent &e : z.events()) before[e.name] = z.script(e.name, true);
+            Bytes chunk_before = lua54_write(z.events_chunk());
+            if (!z.set_value(r, nv, err)) { std::fprintf(stderr, "not changed: %s\n", err.c_str()); return 1; }
+            size_t same = 0, changed = 0;
+            std::string which;
+            for (const ZaLuaEvent &e : z.events()) {
+                if (z.script(e.name, true) == before[e.name]) { same++; continue; }
+                changed++;
+                if (e.name != ev) which += " " + e.name;
+            }
+            ZaScriptListing L2 = z.listing(ev, true);
+            std::vector<const LuaStmt *> sts2;
+            for (const auto &rw : L2.rows()) if (rw.st) sts2.push_back(rw.st);
+            Bytes out = lua54_write(z.events_chunk());
+            std::printf("%s #%zu [%zu]: %s -> %s\n  before: %s\n  after:  %s\n", ev.c_str(), si, ki, za_value_text(cur).c_str(), za_value_text(nv).c_str(),
+                        was_stmt.c_str(), si < sts2.size() ? sts2[si]->text.substr(0, sts2[si]->text.find('\n')).c_str() : "?");
+            std::printf("  events decompiled before and after: %zu the same, %zu changed%s%s\n", same, changed, which.empty() ? "" : " - also:", which.c_str());
+            std::printf("  chunk: %zu bytes before, %zu after\n", chunk_before.size(), out.size());
+            if (!z.save(g, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+            // (read back from the mod: the reader takes it, writing it again gives the same bytes, the event shows the value)
+            Bytes back;
+            Lua54Proto rp;
+            int fi = g.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
+            bool ok = fi >= 0 && g.read(g.files()[(size_t)fi], back, err) && back == out && lua54_read(back, rp, err) && lua54_write(rp) == back;
+            std::string after_text = z.script(ev, true);
+            z.reset();
+            ok = ok && z.load(g, err) && z.script(ev, true) == after_text;
+            std::printf("  saved into the mod (%s); read back from it: %s\n", g.mod_path(g.files()[(size_t)fi]).c_str(), ok ? "the same chunk and script" : ("FAILED " + err).c_str());
+            return ok && changed >= 1 ? 0 : 1;
+        } else if (w == "kcheck") {  // (every event's values read; every n-th changed alone, the others checked unchanged - tests)
+            size_t step = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 50, refs = 0, bad = 0, tried = 0, done = 0, refused = 0, leaks = 0;
+            std::map<std::string, size_t> why;
+            for (const ZaLuaEvent &e : z.events()) {
+                ZaScriptListing L = z.listing(e.name, true);
+                std::vector<LuaKRef> all;
+                for (auto &[p, sts] : L.stmts) for (const LuaStmt &st : sts) for (const LuaKRef &r : st.ks) all.push_back(r);
+                std::vector<LuaConst> vals(all.size());
+                for (size_t k = 0; k < all.size(); k++) refs++, bad += !z.value(all[k], vals[k]);
+                for (size_t k = 0; k < all.size(); k++) {
+                    if ((refs - all.size() + k) % step) continue;
+                    LuaConst nv = vals[k];
+                    if (nv.kind == LuaConst::Str) nv.s += "_x";
+                    else if (nv.kind == LuaConst::Int) nv.i += 1;
+                    else if (nv.kind == LuaConst::Num) nv.n += 0.5;
+                    else if (nv.kind == LuaConst::Bool) nv.b = !nv.b;
+                    else continue;
+                    tried++;
+                    const Lua54Proto *fp = z.function(all[k].path[0]);
+                    Lua54Proto keep = *fp;
+                    std::string e2;
+                    if (!z.set_value(all[k], nv, e2)) { refused++, why[std::string(all[k].key ? "(a key) " : "(a value) ") + e2]++; continue; }
+                    done++;
+                    LuaConst got;
+                    for (size_t q = 0; q < all.size(); q++) {
+                        bool same_use = all[q].path == all[k].path && all[q].pc == all[k].pc && all[q].field == all[k].field;
+                        if (!z.value(all[q], got)) { leaks++; continue; }
+                        std::string want = lua54_const_text(same_use ? nv : vals[q]);
+                        if (lua54_const_text(got) != want) leaks++;
+                    }
+                    z.restore_function(all[k].path[0], keep);
+                }
+            }
+            std::printf("%zu values, %zu unreadable; %zu changed one at a time: %zu done, %zu refused, %zu other values that changed too\n", refs, bad, tried, done, refused, leaks);
+            for (auto &[m, n] : why) std::printf("  refused %zu: %s\n", n, m.c_str());
+            return bad || leaks ? 1 : 0;
+        } else if (argc - a > 3 && std::string(argv[a + 3]) == "ks") {  // (zalua <event> ks: its statements, each value numbered for setk)
+            ZaScriptListing L = z.listing(w, true);
+            if (L.fns.empty()) { std::fprintf(stderr, "no event %s\n", w.c_str()); return 1; }
+            size_t n = 0;
+            for (const auto &r : L.rows()) {
+                if (!r.st) { std::printf("%*s-- %s\n", r.depth * 2, "", r.head.c_str()); continue; }
+                std::printf("%5zu %*s%s\n", n++, r.depth * 2, "", r.st->text.substr(0, r.st->text.find('\n')).substr(0, 160).c_str());
+                for (size_t k = 0; k < r.st->ks.size(); k++) {
+                    const LuaKRef &q = r.st->ks[k];
+                    LuaConst c;
+                    std::string t = z.value(q, c) ? za_value_text(c) : "?";
+                    if (c.kind == LuaConst::Str) {  // (an id: its name too)
+                        std::string nm = za_script_aliases(lua54_rename(c.s, [&](const std::string &id) { return z.name(id); }));
+                        if (nm != c.s) t += " (" + nm + ")";
+                    }
+                    std::printf("        [%zu] %s%s  (fn %d pc %d %c%s)\n", k, t.c_str(), q.key ? " key" : "", q.path.back(), q.pc, q.field, q.k >= 0 ? (" K" + std::to_string(q.k)).c_str() : "");
+                }
+            }
         } else std::fputs(z.script(w, argc - a > 3 && std::string(argv[a + 3]) == "all").c_str(), stdout);
     } else if (cmd == "luac53" && argc - a > 3) {  // luac53 <source.lua> <out.blua>: compiled by the editor's Lua 5.3 (decompiler tests)
         Bytes src;
