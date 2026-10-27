@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <cmath>
+#include <fstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,6 +104,19 @@ int main(int argc, char **argv) {
     Game g;
     if (!g.open(argv[a], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     if (!mod.empty()) g.set_mod(mod);
+    if (recomp.empty() && oodle.empty()) {  // (no --recomp: the editor's recomp folder for this game, as the GUI uses it)
+        const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+        std::ifstream in((x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/settings.ini");
+        const char *want = g.kind() == GameKind::Arceus ? "recomp_pla" : "recomp_za";
+        for (std::string line; std::getline(in, line);) {
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, line.find_last_not_of(" ", eq - 1) + 1), v = line.substr(eq + 1);
+            v.erase(0, v.find_first_not_of(' '));
+            if (k == want && !v.empty()) recomp = v;
+        }
+        if (!recomp.empty() && !oodle_server_start(recomp, err)) std::fprintf(stderr, "%s\n", err.c_str()), recomp.clear();
+    }
     std::string cmd = argv[a + 1];
     if (cmd == "info") {
         size_t named = 0;
@@ -221,6 +235,15 @@ int main(int argc, char **argv) {
         for (const LevelObject &o : lv.objects) types[o.type]++, movable += o.kind != PlaceKind::None;
         std::printf("%zu objects (%d movable), %zu models, %zu files\n", lv.objects.size(), movable, lv.models.size(), lv.files.size());
         for (auto &t : types) std::printf("  %s: %d\n", t.first.c_str(), t.second);
+        if (const char *near = std::getenv("LS_NPCS_NEAR")) {  // ("x z r": the NPC variants within r of x z - where, when)
+            float x = 0, z = 0, r = 30;
+            std::sscanf(near, "%f %f %f", &x, &z, &r);
+            for (const LevelObject &o : lv.objects) {
+                if (o.type != "npc") continue;
+                float dx = o.world[12] - x, dz = o.world[14] - z;
+                if (dx * dx + dz * dz <= r * r) std::printf("  npc %-34s at %.1f %.1f %.1f  (%s)\n", o.name.c_str(), o.world[12], o.world[13], o.world[14], o.note.c_str());
+            }
+        }
         if (std::getenv("LS_ROT")) {  // objects inside a turned parent (where the rotation order matters), by kind
             std::map<std::string, int> n, turned2;
             for (const LevelObject &o : lv.objects) {
@@ -374,7 +397,10 @@ int main(int argc, char **argv) {
             if (!t.read(b, err)) { std::printf("  %s: %s\n", f.path.c_str(), err.c_str()); continue; }
             Bytes w = t.write();
             Scene sc;
-            if (!u.read(w, err) || !sc.parse(w, err)) { std::printf("  %s: written, doesn't read: %s\n", f.path.c_str(), err.c_str()); continue; }
+            if (!u.read(w, err) || (!t.entries.empty() && !sc.parse(w, err))) {  // (an empty scene: nothing for Scene to parse)
+                std::printf("  %s: written, doesn't read: %s\n", f.path.c_str(), err.c_str());
+                continue;
+            }
             bool ok = eq(t.entries, u.entries) && t.name == u.name && t.label == u.label && t.refs == u.refs && t.flag == u.flag &&
                       t.has_label == u.has_label && t.has_refs == u.has_refs && t.has_flag == u.has_flag;
             if (!ok) { std::printf("  %s: differs after writing\n", f.path.c_str()); continue; }
@@ -1973,6 +1999,8 @@ int main(int argc, char **argv) {
         int n = 0, same = 0, tsame = 0, bad = 0;
         for (const FileRef &f : g.files()) {
             if (f.path.size() < 5 || f.path.compare(f.path.size() - 4, 4, ".dat") || f.path.find("message/") == std::string::npos) continue;
+            if (f.path.find("/grammar/") != std::string::npos || f.path.find("/sort_string/") != std::string::npos)
+                continue;  // (Arceus's grammar and sort tables: other formats)
             int ti = g.find(fnv1a64(f.path.substr(0, f.path.size() - 4) + ".tbl"));
             Bytes d, t;
             if (!g.read(f, d, err)) continue;
@@ -2128,6 +2156,12 @@ int main(int argc, char **argv) {
                     if (kind == "condop") ok = ze.set_u32(t->path, c.at_op, c.op, (uint32_t)std::atoi(argv[a + 9]));
                     else { size_t i = (size_t)std::atoi(argv[a + 9]); ok = argc - a > 10 && i < c.params.size() && ze.set_string(t->path, c.at_params[i], c.params[i], argv[a + 10]); }
                 }
+                if (ok) std::printf("%s\n", ze.describe(*t).c_str());
+            } else if (what == "set" && kind == "cmdid" && argc - a > 8) {  // (set cmdid <file> <entry> <rule> <command> <id>: what it does)
+                ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
+                size_t r = (size_t)std::atoi(argv[a + 6]), c = (size_t)std::atoi(argv[a + 7]);
+                ok = t && r < t->rules.size() && c < t->rules[r].cmds.size() && t->rules[r].cmds[c].at_id;
+                if (ok) { ZaCmd &cm = t->rules[r].cmds[c]; ok = ze.set_u32(t->path, cm.at_id, cm.id, (uint32_t)std::atoi(argv[a + 8])); }
                 if (ok) std::printf("%s\n", ze.describe(*t).c_str());
             } else if (what == "set" && kind == "param" && argc - a > 9) {
                 ZaTrigger *t = const_cast<ZaTrigger *>(trig(argv[a + 4], argv[a + 5]));
