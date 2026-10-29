@@ -31,6 +31,7 @@
 #include "imgui_impl_sdl3.h"
 #include "gl.h"
 #include "animview.h"
+#include "formats/za_save.h"
 #include "formats/gltf.h"
 #include "formats/texture.h"
 #include "texcache.h"
@@ -158,7 +159,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.44.0-alpha";
+static const char *kVersion = "0.45.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1382,6 +1383,40 @@ void do_redo() {
     logf("Redid: %s", undo_stack().redo().c_str());
 }
 
+// Z-A: the level id a save names for a scene (its place: "t1" Lumiose - its wild zones are inside it -, "t1_i001" Hotel
+// Z ...), "" when the scene isn't a level the game can start in
+static std::string za_level_id(Game &gm, const std::string &scene) {
+    for (const Place &p : game_places(gm)) {
+        if (p.open != scene) continue;
+        if (p.group == "Wild Zones" || p.id.rfind("t1_wild", 0) == 0) return "t1";
+        return p.id;
+    }
+    size_t a = scene.find("/area/");  // (a scene not listed: <...>/area/<id>_/<id>_0.trscn)
+    if (a == std::string::npos) return "";
+    size_t b = scene.find('/', a + 6);
+    std::string id = scene.substr(a + 6, b == std::string::npos ? std::string::npos : b - a - 6);
+    if (!id.empty() && id.back() == '_') id.pop_back();
+    return id.size() < 32 && id.find('/') == std::string::npos ? id : "";
+}
+
+// Z-A: the Play save copy's place (both files of save_0) set to that level and spot: the game starts there
+static bool za_save_place(const std::string &dir, const std::string &level, const float at[3], std::string &err) {
+    bool any = false;
+    for (const char *f : {"main", "backup"}) {
+        std::string path = dir + "/save_0/" + f;
+        Bytes b;
+        ZaSave sv;
+        if (!read_file(path, b)) continue;
+        if (!sv.load(b, err)) return false;
+        if (!sv.set_place(level, at, 0)) { err = "the save has no place to set"; return false; }
+        Bytes out = sv.write();
+        if (!write_file(path, out.data(), out.size())) { err = "could not write " + path; return false; }
+        any = true;
+    }
+    if (!any) err = "no save_0/main in the save copy";
+    return any;
+}
+
 // Play / Play here (app/play): the game from its recomp's folder, with the open mod, everything saved into it first
 void play_game(const float *at, int story) {
     if (!g.game) return;
@@ -1421,14 +1456,24 @@ void play_game(const float *at, int story) {
     if (have_save) o.save_dir = copy;
     else logf("No save to start from (%s): the game starts a new one, its prologue first. Play once yourself past it and save.", err.c_str()), o.save_dir = copy;
     err.clear();
+    // Z-A: the save copy starts in the open level, at the spot (the save's own level can be another one)
+    std::string za_level;
+    if (za && at && have_save && g.lv.is_open()) {
+        za_level = za_level_id(*g.game, g.lv.level()->scene_path);
+        if (za_level.empty()) logf("This scene isn't a level the game starts in: the player is put at the spot only if your save is in it");
+        else if (!za_save_place(copy, za_level, at, err)) logf("Couldn't set the save copy's place (%s): your save has to be in this level", err.c_str()), za_level.clear();
+        err.clear();
+    }
     if (!play_recomp(root, o, err)) { logf("Not started: %s", err.c_str()); return; }
     std::string with = mod.empty() ? "no mod" : "the mod " + mod;
     if (story >= 0) with += (za ? " at phase " : " at story ") + std::to_string(story);
     if (at && !o.area.empty())
         logf("Starting the game with %s, on a copy of your save (nothing is kept). Once it has loaded it goes to %s, at %.1f %.1f %.1f",
              with.c_str(), o.area.c_str(), at[0], at[1], at[2]);
-    else if (at) logf("Starting the game with %s, on a copy of your save. Once the level has loaded you'll be put at %.1f %.1f %.1f (Z-A: "
-                      "your save has to be in this level)", with.c_str(), at[0], at[1], at[2]);
+    else if (at && !za_level.empty())
+        logf("Starting the game with %s, on a copy of your save (nothing is kept), in %s at %.1f %.1f %.1f", with.c_str(), za_level.c_str(), at[0], at[1], at[2]);
+    else if (at) logf("Starting the game with %s, on a copy of your save. Once the level has loaded you'll be put at %.1f %.1f %.1f",
+                      with.c_str(), at[0], at[1], at[2]);
     else logf("Starting the game with %s, on a copy of your save (nothing is kept)", with.c_str());
 }
 

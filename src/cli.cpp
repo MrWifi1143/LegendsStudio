@@ -48,6 +48,7 @@
 #include "formats/lua54c.h"
 #include "formats/luadec54.h"
 #include "formats/za_lua.h"
+#include "formats/za_save.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
 #include "vfs/game.h"
@@ -97,6 +98,24 @@ int main(int argc, char **argv) {
     if (argc - a < 2) {
         std::fprintf(stderr, "usage: %s [--oodle lib] [--recomp dir] <romfs> info|ls|cat|names ...\n", argv[0]);
         return 2;
+    }
+    if (!std::strcmp(argv[a], "zasave")) {  // zasave <save main> [place <level> x y z yaw]: Z-A's save (no game files needed)
+        Bytes f;
+        std::string e;
+        ZaSave sv;
+        if (!read_file(argv[a + 1], f) || !sv.load(f, e)) { std::fprintf(stderr, "%s: %s\n", argv[a + 1], e.empty() ? "can't read" : e.c_str()); return 1; }
+        std::string lv;
+        float p[3], yaw;
+        if (argc - a > 7 && !std::strcmp(argv[a + 2], "place")) {
+            float to[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
+            if (!sv.set_place(argv[a + 3], to, (float)std::atof(argv[a + 7]))) { std::fprintf(stderr, "no place block / bad level id\n"); return 1; }
+            Bytes out = sv.write();
+            if (!write_file(argv[a + 1], out.data(), out.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 1]); return 1; }
+        }
+        Bytes again = sv.write();
+        std::printf("%zu blocks, written back %s\n", sv.blocks.size(), again == f || argc - a > 7 ? "identical" : "DIFFERENT");
+        if (sv.place(lv, p, yaw)) std::printf("place: %s at %.2f %.2f %.2f facing %.1f\n", lv.c_str(), p[0], p[1], p[2], yaw);
+        return 0;
     }
     std::string err;
     if (!oodle.empty() && !oodle_load(oodle, err)) std::fprintf(stderr, "%s\n", err.c_str());
