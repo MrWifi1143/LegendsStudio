@@ -159,7 +159,7 @@ void logf(const char *fmt, ...) {
 
 std::string &mods_dir() { return g.game && g.game->kind() == GameKind::Arceus ? g.set.mods_pla : g.set.mods_za; }
 
-static const char *kVersion = "0.45.0-alpha";
+static const char *kVersion = "0.46.0-alpha";
 
 std::string names_file(GameKind k) { return Settings::dir() + (k == GameKind::ZA ? "/names_za.txt" : "/names_pla.txt"); }
 
@@ -1399,8 +1399,11 @@ static std::string za_level_id(Game &gm, const std::string &scene) {
     return id.size() < 32 && id.find('/') == std::string::npos ? id : "";
 }
 
-// Z-A: the Play save copy's place (both files of save_0) set to that level and spot: the game starts there
-static bool za_save_place(const std::string &dir, const std::string &level, const float at[3], std::string &err) {
+// Z-A: the Play save copy (both files of save_0) edited: its place set to that level and spot (level "": left), so the
+// game starts there; the story's flags and works (flags / works null: left) - the save as if played to that point.
+// set / missing: how many story values were written / aren't the save's
+static bool za_save_edit(const std::string &dir, const std::string &level, const float at[3], const std::map<std::string, int> *flags,
+                         const std::map<std::string, int> *works, int &set, int &missing, std::string &err) {
     bool any = false;
     for (const char *f : {"main", "backup"}) {
         std::string path = dir + "/save_0/" + f;
@@ -1408,7 +1411,11 @@ static bool za_save_place(const std::string &dir, const std::string &level, cons
         ZaSave sv;
         if (!read_file(path, b)) continue;
         if (!sv.load(b, err)) return false;
-        if (!sv.set_place(level, at, 0)) { err = "the save has no place to set"; return false; }
+        if (!level.empty() && !sv.set_place(level, at, 0)) { err = "the save has no place to set"; return false; }
+        set = missing = 0;
+        for (const std::map<std::string, int> *m : {flags, works})
+            if (m)
+                for (auto &[n, v] : *m) (sv.set_named(n, (uint64_t)(int64_t)v) ? set : missing)++;
         Bytes out = sv.write();
         if (!write_file(path, out.data(), out.size())) { err = "could not write " + path; return false; }
         any = true;
@@ -1456,12 +1463,18 @@ void play_game(const float *at, int story) {
     if (have_save) o.save_dir = copy;
     else logf("No save to start from (%s): the game starts a new one, its prologue first. Play once yourself past it and save.", err.c_str()), o.save_dir = copy;
     err.clear();
-    // Z-A: the save copy starts in the open level, at the spot (the save's own level can be another one)
+    // Z-A: the save copy starts in the open level, at the spot (the save's own level can be another one), and at a story
+    // point it has that point's flags and works (the story phase, what the phases before it set, the quests' progress)
     std::string za_level;
-    if (za && at && have_save && g.lv.is_open()) {
-        za_level = za_level_id(*g.game, g.lv.level()->scene_path);
-        if (za_level.empty()) logf("This scene isn't a level the game starts in: the player is put at the spot only if your save is in it");
-        else if (!za_save_place(copy, za_level, at, err)) logf("Couldn't set the save copy's place (%s): your save has to be in this level", err.c_str()), za_level.clear();
+    if (za && have_save && g.lv.is_open() && (at || story >= 0)) {
+        if (at) za_level = za_level_id(*g.game, g.lv.level()->scene_path);
+        if (at && za_level.empty()) logf("This scene isn't a level the game starts in: the player is put at the spot only if your save is in it");
+        std::map<std::string, int> fl, wk;
+        if (story >= 0) g.lv.story_values(*g.game, fl, wk);
+        int set = 0, missing = 0;
+        if (!za_save_edit(copy, za_level, at, story >= 0 ? &fl : nullptr, story >= 0 ? &wk : nullptr, set, missing, err))
+            logf("Couldn't edit the save copy (%s): it plays as saved", err.c_str()), za_level.clear();
+        else if (story >= 0) logf("Story phase %d: %d flags and works set in the save copy (%d the save doesn't have)", story, set, missing);
         err.clear();
     }
     if (!play_recomp(root, o, err)) { logf("Not started: %s", err.c_str()); return; }

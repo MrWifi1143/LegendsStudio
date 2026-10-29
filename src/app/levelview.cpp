@@ -172,6 +172,13 @@ uint64_t LevelView::shown_key() const {
     return h;
 }
 
+void LevelView::story_values(Game &g, std::map<std::string, int> &flags, std::map<std::string, int> &works) {
+    story_state(g);
+    flags = story_flags_, works = story_works_;
+    works["SYS_WORK_PHASE"] = story_.phase;
+    works["SYS_WORK_DLC_PHASE"] = story_.dlc;
+}
+
 // the flags and works the story has set by story_.phase, for the ones its data times: Arceus the phases' flag_set /
 // flag_reset; Z-A the event-end flags its phases wait on (set once passed) and the flags and works their commands
 // set. The rest aren't in the maps (unknown: conditions on them count as met)

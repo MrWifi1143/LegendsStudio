@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: %s [--oodle lib] [--recomp dir] <romfs> info|ls|cat|names ...\n", argv[0]);
         return 2;
     }
-    if (!std::strcmp(argv[a], "zasave")) {  // zasave <save main> [place <level> x y z yaw]: Z-A's save (no game files needed)
+    if (!std::strcmp(argv[a], "zasave")) {  // zasave <save main> [place <level> x y z yaw] [get <name>]: Z-A's save (no game files needed)
         Bytes f;
         std::string e;
         ZaSave sv;
@@ -112,6 +112,12 @@ int main(int argc, char **argv) {
             Bytes out = sv.write();
             if (!write_file(argv[a + 1], out.data(), out.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 1]); return 1; }
         }
+        for (int i = a + 2; i + 1 < argc; i++)  // (... get <name>: a flag's or work's value)
+            if (!std::strcmp(argv[i], "get")) {
+                uint64_t v = 0;
+                if (sv.named(argv[i + 1], v)) std::printf("%s = %llu\n", argv[i + 1], (unsigned long long)v);
+                else std::printf("%s: not in the save\n", argv[i + 1]);
+            }
         Bytes again = sv.write();
         std::printf("%zu blocks, written back %s\n", sv.blocks.size(), again == f || argc - a > 7 ? "identical" : "DIFFERENT");
         if (sv.place(lv, p, yaw)) std::printf("place: %s at %.2f %.2f %.2f facing %.1f\n", lv.c_str(), p[0], p[1], p[2], yaw);

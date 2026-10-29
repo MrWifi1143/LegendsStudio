@@ -34,7 +34,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** starts the game in that level at that spot, whichever level your save is in (with NPCs by story on: at that story point). Verified: Room 201, the player moved across the room | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: Z-A's story flags at a story point (in the save copy), compressed custom textures (BC7), new bones and
+Planned next: compressed custom textures (BC7), new bones and
 animations, NPC / spawner / item placement, Arceus's other placement kinds, behaviour (event scripts).
 
 ### The window
@@ -85,10 +85,14 @@ it all happens on the save copy, so your own progress stays as it is. With the f
 a recomp build that reads `LARECOMP_STORY`: LegendsA 0.5.1 / LegendsZA 0.4.0 or newer. Arceus also gets the story's
 **flags** as of that point: every phase before it, in number order, its flags set and cleared (menus, warps, requests
 unlocked...), so the game is as if played that far (LegendsA 0.5.2 on: `LARECOMP_FLAGS_FILE`). Verified at story 80000:
-392 flags, the request menu enabled. (Z-A: the level's spawn
-conditions see that phase - the NPCs of that chapter appear - while the save's own story is left as it is. Checked in
-the game: the same spot in Lumiose an empty training yard at the save's phase 10350, a Pokemon Center with its nurse at
-phase 100000. CLI `storydiff <scene> <phase a> <phase b> [night]` lists the NPCs one phase shows and the other doesn't.)
+392 flags, the request menu enabled. **Z-A gets the same** (v0.46), written into the Play save copy: the story phase
+(SYS_WORK_PHASE, and the DLC's), the flags the phases before it wait on and set, the works they set and the quests'
+progress - the story filter's own state for that point (900 values at phase 100000) - so the game itself is at that
+point, not only its spawn conditions. Checked in the game: a save at phase 30600 started at 100000 (the recomp's log:
+"story phase 100000"), in Lumiose at the spot. The level's spawn conditions see the phase too (the same spot in Lumiose
+an empty training yard at phase 10350, a Pokemon Center with its nurse at 100000). CLI `storydiff <scene> <phase a>
+<phase b> [night]` lists the NPCs one phase shows and the other doesn't; `zasave <save> get <flag or work>` reads a
+save's value.
 
 ### Events (Arceus)
 The **Events** panel lists the game's events: **Story** in order (numbered by the story phase each belongs to - the

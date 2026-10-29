@@ -7,6 +7,10 @@
 // the position (x y z, then 0) and the facing (a quaternion x y z w). Loading a save puts the game there, in that level:
 // what Play here into another level uses (on the Play save copy). Verified in game: a Lumiose save set to t1_i001
 // (1.04 0.01 -9.2) started in Hotel Z's lobby.
+// Flags and works (ik_event/bin/flag/*.bin's names) are kept in five blocks of 16-byte entries {FNV-1a 64 of the name,
+// u64 value}: event flags 0x58505C5E, system flags 0xED6F46E7, system works 0xFADA7742 (SYS_WORK_PHASE...), quest
+// works 0xB9B223B9, side-quest (momiji) works 0x03913534. Every declared name has its entry from a new game on (the
+// empty ones hold the hash of ""), so a value is set where its name is.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -32,6 +36,9 @@ struct ZaSave {
     // the player's place: level id, position, facing in degrees about the vertical (from the quaternion)
     bool place(std::string &level, float pos[3], float &yaw_deg) const;
     bool set_place(const std::string &level, const float pos[3], float yaw_deg);
+    // a flag's or work's value by its name (false: not one of the save's)
+    bool named(const std::string &name, uint64_t &value) const;
+    bool set_named(const std::string &name, uint64_t value);
 };
 
 // SHA-256 (the save's hash)

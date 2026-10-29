@@ -68,7 +68,10 @@ public:
     const StoryState *story_point(Game &g) { if (!story_on_) return nullptr; story_state(g); return &story_; }
     void set_dlc(int dlc) { story_.dlc = dlc; }
     void set_story(bool on, int phase, bool day, float radius) { story_on_ = on, story_.phase = phase, story_.day = day, npc_radius_ = radius; }
-    int story_point() const { return story_on_ ? story_.phase : -1; }  // (the story filter's phase while it's on: Play here plays there; -1 off)
+    int story_point() const { return story_on_ ? story_.phase : -1; }
+    // (Z-A) the flags and works the story filter's point has set - SYS_WORK_PHASE / SYS_WORK_DLC_PHASE too: Play here
+    // at a story point writes them into the save copy
+    void story_values(Game &g, std::map<std::string, int> &flags, std::map<std::string, int> &works);  // (the story filter's phase while it's on: Play here plays there; -1 off)
     void add_npcs(Game &g, Level &lv);
     void refresh_spawners(Game &g);  // (their spawns changed: every Pokemon spawner's model and note again)
     // the selection copied (a metre along x) / deleted; a game model added with its bottom's middle at pos (Z-A)

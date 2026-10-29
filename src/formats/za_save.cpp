@@ -157,6 +157,45 @@ bool ZaSave::set_place(const std::string &level, const float pos[3], float yaw_d
     return true;
 }
 
+namespace {
+const uint32_t NAMED[5] = {0x58505C5E, 0xED6F46E7, 0xFADA7742, 0xB9B223B9, 0x03913534};
+uint64_t name_hash(const std::string &s) {
+    uint64_t h = 0xcbf29ce484222645ull;
+    for (unsigned char c : s) h = (h ^ c) * 0x100000001b3ull;
+    return h;
+}
+}  // namespace
+
+bool ZaSave::named(const std::string &name, uint64_t &value) const {
+    uint64_t h = name_hash(name);
+    for (const ZaSaveBlock &b : blocks) {
+        bool ours = false;
+        for (uint32_t k : NAMED) ours |= b.key == k;
+        if (!ours || b.type != 4) continue;
+        for (size_t o = 0; o + 16 <= b.data.size(); o += 16) {
+            uint64_t k;
+            std::memcpy(&k, &b.data[o], 8);
+            if (k == h) { std::memcpy(&value, &b.data[o + 8], 8); return true; }
+        }
+    }
+    return false;
+}
+
+bool ZaSave::set_named(const std::string &name, uint64_t value) {
+    uint64_t h = name_hash(name);
+    for (ZaSaveBlock &b : blocks) {
+        bool ours = false;
+        for (uint32_t k : NAMED) ours |= b.key == k;
+        if (!ours || b.type != 4) continue;
+        for (size_t o = 0; o + 16 <= b.data.size(); o += 16) {
+            uint64_t k;
+            std::memcpy(&k, &b.data[o], 8);
+            if (k == h) { std::memcpy(&b.data[o + 8], &value, 8); return true; }
+        }
+    }
+    return false;
+}
+
 // ---- SHA-256 (FIPS 180-4)
 void sha256(const uint8_t *data, size_t n, uint8_t out[32]) {
     static const uint32_t K[64] = {
