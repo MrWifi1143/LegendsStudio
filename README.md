@@ -140,7 +140,8 @@ equal, not_equal, greater_than_equal, less_than_equal and between.
 - **NPC** - Arceus: a villager standing there at every story stage, with a name of its own (area00_npc_new_1). Its look:
   the NPC panel's **Character** (any character this area's NPCs have). Who it is: the NPC panel's **Name** - any name in
   the game's name list, or a new one (*Name it*); without one it has its character's (a new villager's: "???"). What
-  it says: **Talk event**. Z-A: a copy of the nearest NPC, moved there.
+  it says: **Talk event**. Z-A: a copy of the nearest NPC, moved there - in the game it shows in place of the original (one NPC per spawner
+  name: a copy under a new name doesn't show, so a second NPC isn't possible yet; docs/za-events-research.md, section 8).
 - **Talk event** (an NPC selected) - talking to it says a new line; the NPC panel lists its talk events, each line
   editable there, each trigger editable (run an event instead, a condition...).
 - **Trigger zone** - a 3 m zone there and a trigger: walking in shows a new line (the Events panel shows the zone, its

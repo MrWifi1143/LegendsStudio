@@ -808,7 +808,9 @@ void LevelView::add_menu_items(Game &g, const float at[3]) {
     ImGui::TextDisabled("at %.1f %.1f %.1f", at[0], at[1], at[2]);
     if (ImGui::MenuItem(pla ? "NPC (a villager, always standing here)" : "NPC (a copy of the nearest one)")) add_npc(g, at);
     ImGui::SetItemTooltip(pla ? "A new NPC with a name of its own, here at every story stage. Change its look (Character) in the NPC panel,\n"
-                                "move it with the gizmo, and give it something to say (Add > Talk event)." : "A copy of the nearest NPC spawner, moved here.");
+                                "move it with the gizmo, and give it something to say (Add > Talk event)."
+                              : "A copy of the nearest NPC spawner, moved here. In the game it shows in place of the original (the game shows\n"
+                                "one NPC per spawner name; a copy under a new name doesn't show - docs/za-events-research.md, section 8).");
     if (pla) {
         bool npc = sel_ >= 0 && level_->objects[sel_].type == "npc";
         std::string lbl = npc ? "Talk event for " + level_->objects[sel_].name : "Talk event (select an NPC)";
