@@ -159,3 +159,19 @@ pos_t1_byebye_000 at -794.1 1.1 -904.8). Checked in the game: trigger_main_01 #3
 pos_t1_stopper_010350_010) pointed at Ev_m01_0015 by the editor - warping into the zone played the opening cutscene.
 Still open: drawing these zones in the level view; the gift Pokemon table (`sub_addpoke_*`) wasn't found; flag storage in the save; event_control's / trigger_command_option's unnamed bools; naming the 107 kinds from
 their 83 fire sites.
+
+## 8. New NPCs (tested in game 2026-10-29, not shipped)
+
+What a Z-A NPC is: a spawner object in an area's NPC spawner scene (an ObjectTemplate of placement_npc_spawner_object
+.trsot, its name in field 0 - no id or hash of it anywhere else in the scene) named by a SpawnerObjectInfo.objectName in
+placement_npc_spawner_data (47 groups by kind, not by hash), under the AppearingCondition it shows with.
+- A copy of the spawner object under the **same name** shows in the game - in place of the original (one NPC per
+  name: the copy, the later one in the scene, wins). That's the editor's Copy / Add > NPC today.
+- A copy under a **new name** never shows: with an entry of its own (the original's copied, new id, the new name only,
+  its talk entry copied), or with the new name added beside the original's in the original's entry; with a longer
+  name (appended to the object's data) or one of the same length (in place). The original keeps showing every time.
+  Checked at a phase-10100 townsperson in Lumiose (spawner_npc_talk_A01_r04_1700_010), its look changed for the copy.
+So the game takes spawner object names from somewhere else as well - not this scene (the name occurs once in it) nor
+the spawner table. Next: find where the spawner system gets its object list (the code reading
+placement_npc_spawner_data's objectName and the scene's spawner objects), before a new NPC can be made.
+
