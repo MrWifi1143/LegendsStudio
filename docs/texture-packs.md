@@ -51,12 +51,12 @@ The PNGs can stay (the recomp takes the .dds when both are there) or go.
 ## 4. Play it
 
 A pack is a mod: copy `<pack>/textures/` to `<recomp>/mods/<name>/texpack/` (or `texpack/textures/`) and turn the mod on
-in the recomp's Mods page. For a quick test, `LARECOMP_TEXPACK=<pack folder>` loads one for that run. The log says how
+in the recomp's Mods page - with any other mods: the arrows set the order, and where two packs replace the same
+texture the higher one wins. For a quick test, `LARECOMP_TEXPACK=<pack folder>` loads one for that run. The log says how
 many replacements the pack has (`[texpack]`) and names the first ones used.
 
 ## Limits (framework)
 
-- One mod is active at a time in the recomp, so a texture pack can't be combined with another mod yet.
 - The recomp reads replacements on a loader thread: the game's own texture shows for the moment it takes. PNG-only
   replacements (not compressed) are kept as RGBA8 - compress the pack.
 - A shader that reads a texture's size would see the new one; the games' material shaders don't.
