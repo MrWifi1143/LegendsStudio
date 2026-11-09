@@ -2,10 +2,11 @@
 """Upscale a texture export (legends-studio-cli <romfs> texexport <dir>) into a texture pack the recomps load.
 
     python tools/texpack_upscale.py <export dir> <pack dir> [--scale 2] [--esrgan <realesrgan-ncnn-vulkan(.exe)>]
-                                    [--model realesrgan-x4plus] [--kinds color,normal,mask,data] [--limit N] [--jobs N]
+                                    [--model realesr-animevideov3] [--kinds color,normal,mask,data] [--limit N] [--jobs N]
 
 Each texture is treated by its kind (the manifest's second column, formats/texture.cpp tex_pack_kind):
   color   sRGB colour: Real-ESRGAN when --esrgan is given (the ncnn Vulkan build: runs on the GPU), Lanczos otherwise.
+          Tested on Arceus (2026-11-09): realesr-animevideov3 stays closest to the original; x4plus loses fine grain.
           Alpha is always scaled on its own with Lanczos (an AI model invents detail there: cut-out edges move).
   normal  BC5 normal maps (x, y in red / green): Lanczos on x / y as signed floats, z rebuilt, the vector
           renormalized - an AI model treats them as photos and invents bumps that make the lighting shimmer.
@@ -102,7 +103,9 @@ def main():
     ap.add_argument('pack')
     ap.add_argument('--scale', type=int, default=2, choices=[2, 4])
     ap.add_argument('--esrgan', help='realesrgan-ncnn-vulkan executable: colour textures upscaled by it')
-    ap.add_argument('--model', default='realesrgan-x4plus', help='its model name (-n)')
+    ap.add_argument('--model', default='realesr-animevideov3',
+                    help='its model name (-n): realesr-animevideov3 (default) keeps the game\'s painted texture; '
+                         'realesrgan-x4plus sharpens more but smooths grain; realesrgan-x4plus-anime draws in lines')
     ap.add_argument('--kinds', default='color,normal,mask,data')
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
