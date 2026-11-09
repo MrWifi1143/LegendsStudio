@@ -133,7 +133,8 @@ def main():
 
     errors = []
     if ai:  # one batch run of the upscaler over a folder of the colour textures (RGB), then their alpha merged back
-        tmp = tempfile.mkdtemp(prefix='texpack_')
+        tmp = tempfile.mkdtemp(prefix='.esrgan_', dir=a.pack)  # (beside the pack: the 4x intermediates of a whole game
+        # are ~20 GB - too much for a RAM-backed /tmp)
         try:
             inp, outp = os.path.join(tmp, 'in'), os.path.join(tmp, 'out')
             os.makedirs(inp)
