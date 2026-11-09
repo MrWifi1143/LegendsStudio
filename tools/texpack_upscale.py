@@ -6,7 +6,9 @@
 
 Each texture is treated by its kind (the manifest's second column, formats/texture.cpp tex_pack_kind):
   color   sRGB colour: Real-ESRGAN when --esrgan is given (the ncnn Vulkan build: runs on the GPU), Lanczos otherwise.
-          Tested on Arceus (2026-11-09): realesr-animevideov3 stays closest to the original; x4plus loses fine grain.
+          Tested on both games (2026-11-09): ultrasharp-4x / remacri-4x / NMKD-Siax add ~2-2.8x the fine detail of a
+          Lanczos upscale; realesr-animevideov3 only ~1.05x (a blur). The result is back-projected (see back_project):
+          shrunk to the original size it IS the original, so nothing changes at a distance - only up close.
           Alpha is always scaled on its own with Lanczos (an AI model invents detail there: cut-out edges move).
   normal  BC5 normal maps (x, y in red / green): Lanczos on x / y as signed floats, z rebuilt, the vector
           renormalized - an AI model treats them as photos and invents bumps that make the lighting shimmer.
@@ -78,15 +80,41 @@ def upscale_normal(src, dst, size):
     Image.fromarray(np.rint(np.clip(o, 0, 255)).astype(np.uint8), 'RGBA').save(dst)
 
 
-def merge_alpha(src, rgb_up, dst, size):
-    """The AI-upscaled colour (rgb_up) with the original's alpha scaled by Lanczos."""
+def back_project(up, orig, rounds=3):
+    """up (the AI's colour at the new size, float H x W x 3) corrected until shrinking it back - a box filter, as the
+    GPU's mips are made - gives the original: the texture keeps the game's look wherever it is seen at its own size
+    or smaller (most of the time), the AI adds only what is finer than the original had."""
+    small = (orig.shape[1], orig.shape[0])
+    for _ in range(rounds):
+        down = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(up[:, :, c])).resize(small, Image.BOX)) for c in range(3)], 2)
+        up = up + lanczos_channels(orig - down, (up.shape[1], up.shape[0]))
+    return np.clip(up, 0, 255)
+
+
+def merge_alpha(src, rgb_up, dst, size, detail=1.0, backproj=True):
+    """The AI-upscaled colour (rgb_up) with the original's alpha scaled by Lanczos. detail < 1 blends the AI's
+    detail back towards a plain Lanczos upscale; backproj keeps the original's look at its own size (back_project)."""
     rgb = Image.open(rgb_up).convert('RGB')
     if rgb.size != size:
         rgb = rgb.resize(size, Image.LANCZOS)
-    a = np.asarray(Image.open(src).convert('RGBA'), dtype=np.float32)[:, :, 3:4]
-    al = np.clip(lanczos_channels(a, size), 0, 255)
-    o = np.concatenate([np.asarray(rgb, dtype=np.float32), al], axis=2)
+    org = np.asarray(Image.open(src).convert('RGBA'), dtype=np.float32)
+    up = np.asarray(rgb, dtype=np.float32)
+    if detail < 1.0:
+        up = detail * up + (1.0 - detail) * lanczos_channels(org[:, :, :3], size)
+    if backproj and size != (org.shape[1], org.shape[0]):
+        up = back_project(up, org[:, :, :3])
+    al = np.clip(lanczos_channels(org[:, :, 3:4], size), 0, 255)
+    o = np.concatenate([up, al], axis=2)
     Image.fromarray(np.rint(o).astype(np.uint8), 'RGBA').save(dst)
+
+
+def merge_job(args):
+    key, src, up, dst, size, detail, backproj = args
+    try:
+        merge_alpha(src, up, dst, size, detail, backproj)
+        return None
+    except Exception as e:  # (one bad file shouldn't throw away the rest of the batch)
+        return '%s: %s' % (key, e)
 
 
 def job(args):
@@ -104,9 +132,17 @@ def main():
     ap.add_argument('pack')
     ap.add_argument('--scale', type=int, default=2, choices=[2, 4])
     ap.add_argument('--esrgan', help='realesrgan-ncnn-vulkan executable: colour textures upscaled by it')
-    ap.add_argument('--model', default='realesr-animevideov3',
-                    help='its model name (-n): realesr-animevideov3 (default) keeps the game\'s painted texture; '
-                         'realesrgan-x4plus sharpens more but smooths grain; realesrgan-x4plus-anime draws in lines')
+    ap.add_argument('--model', default='ultrasharp-4x',
+                    help='its model name (-n): ultrasharp-4x (default; Upscayl\'s ncnn build, github.com/upscayl/upscayl '
+                         'resources/models - put its .param / .bin beside the others) adds real detail; remacri-4x and '
+                         '4x_NMKD-Siax_200k are close; realesr-animevideov3 (comes with Real-ESRGAN) is barely sharper '
+                         'than a plain upscale')
+    ap.add_argument('--models-dir', help='where the model files are (default: models/ beside the executable)')
+    ap.add_argument('--detail', type=float, default=1.0,
+                    help='how much of the AI\'s detail to keep, 0..1 (less: closer to a plain upscale - tames invented patterns)')
+    ap.add_argument('--no-backproject', action='store_true',
+                    help='keep the AI\'s colours as they come (by default they are corrected so the texture, shrunk back '
+                         'to its own size, is the game\'s: no change in look from a distance)')
     ap.add_argument('--kinds', default='color,normal,mask,data')
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
@@ -142,18 +178,28 @@ def main():
             os.makedirs(outp)
             for r in ai:
                 Image.open(r['src']).convert('RGB').save(os.path.join(inp, r['key'] + '.png'))
-            cmd = [a.esrgan, '-i', inp, '-o', outp, '-n', a.model, '-s', '4', '-f', 'png']
+            mdir = a.models_dir or os.path.join(os.path.dirname(os.path.abspath(a.esrgan)), 'models')
+            if not os.path.exists(os.path.join(mdir, a.model + '.param')) and os.path.exists(os.path.join(mdir, a.model + '-x4.param')):
+                a.model += '-x4'  # (realesr-animevideov3 is three files: -x2 / -x3 / -x4)
+            if not os.path.exists(os.path.join(mdir, a.model + '.param')) and not os.path.exists(os.path.join(mdir, a.model + '-x4.param')):
+                print('model %s not in %s: using realesr-animevideov3 (get %s for more detail)' % (a.model, mdir, a.model), flush=True)
+                a.model = 'realesr-animevideov3'
+            cmd = [a.esrgan, '-i', inp, '-o', outp, '-n', a.model, '-s', '4', '-f', 'png', '-m', mdir]
             print('running ' + ' '.join(cmd), flush=True)
             subprocess.run(cmd, check=True)
+            jobs = []
             for r in ai:
                 up = os.path.join(outp, r['key'] + '.png')
                 if not os.path.exists(up):
                     errors.append(r['key'] + ': Real-ESRGAN wrote nothing')
                     continue
-                try:
-                    merge_alpha(r['src'], up, r['dst'], r['size'])
-                except Exception as e:  # (one bad file shouldn't throw away the rest of the batch)
-                    errors.append('%s: %s' % (r['key'], e))
+                jobs.append((r['key'], r['src'], up, r['dst'], r['size'], a.detail, not a.no_backproject))
+            with ProcessPoolExecutor(max_workers=a.jobs) as ex:
+                for i, err in enumerate(ex.map(merge_job, jobs, chunksize=4)):
+                    if err:
+                        errors.append(err)
+                    if (i + 1) % 500 == 0:
+                        print('  merged %d / %d' % (i + 1, len(jobs)), flush=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
