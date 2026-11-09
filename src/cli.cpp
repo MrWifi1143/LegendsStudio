@@ -163,6 +163,9 @@ int main(int argc, char **argv) {
         std::printf("%s: %zu files, %zu named\n", game_title(g.kind()), g.files().size(), named);
     } else if (cmd == "ls") {
         const char *filt = argc - a > 2 ? argv[a + 2] : nullptr;
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());  // (the editor's known names)
+        g.refresh_names();
+        if (g.kind() == GameKind::ZA) g.follow_scenes();
         for (const FileRef &f : g.files()) {
             std::string n = g.display_name(f);
             if (filt && n.find(filt) == std::string::npos) continue;
@@ -193,6 +196,7 @@ int main(int argc, char **argv) {
         if (!write_file(argv[a + 4], out.data(), out.size())) return 1;
         std::printf("%zu -> %zu bytes, the copy at %zu\n", in.size(), out.size(), copies[0]);
     } else if (cmd == "packat" && argc - a > 3) {  // packat <.gfpak path> <offset>: the entry holding that byte of the pack
+        if (g.kind() == GameKind::Arceus) g.names().load_list(names_default_pla()), g.refresh_names();
         Gfpak pk;
         if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         uint64_t at = std::strtoull(argv[a + 3], nullptr, 0);
@@ -307,7 +311,7 @@ int main(int argc, char **argv) {
         }
         if (std::getenv("LS_OBJECTS"))
             for (const LevelObject &o : lv.objects)
-                std::printf("    %-40s %-50s %.1f %.1f %.1f\n", o.name.c_str(), o.model.c_str(), o.world[12], o.world[13], o.world[14]);
+                std::printf("    %-40s %-50s %.1f %.1f %.1f %s%s\n", o.name.c_str(), o.model.c_str(), o.world[12], o.world[13], o.world[14], o.type.c_str(), lv.can_restructure((int)(&o - lv.objects.data())) ? " (can copy)" : "");
         size_t ok = 0, tris = 0;
         for (const std::string &m : lv.models) {
             Model md;
@@ -330,6 +334,20 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "pakls" && argc - a > 2) {  // pakls <romfs-relative .gfpak path>: every entry - hash, name, size, first bytes
+        Gfpak pk;
+        if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (size_t i = 0; i < pk.entries().size(); i++) {
+            const GfpakEntry &e = pk.entries()[i];
+            Bytes d;
+            std::string e2, nm;
+            int fi = g.find(e.path_hash);
+            if (fi >= 0) nm = g.files()[fi].path;
+            char head[64] = {0};
+            if (pk.read(i, d, e2))
+                for (size_t k = 0; k < 16 && k < d.size(); k++) std::snprintf(head + k * 2, 3, "%02x", d[k]);
+            std::printf("%016llx %9u %s %s name %016llx folder %016llx\n", (unsigned long long)e.path_hash, e.size, head, nm.empty() ? "-" : nm.c_str(), (unsigned long long)e.name_hash, (unsigned long long)e.folder_hash);
+        }
     } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed]: more trees (formats/foliage.h)
         FoliageOpts fo;
         if (argc - a > 3) fo.trees = (float)std::atof(argv[a + 3]);

@@ -144,6 +144,26 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         }
     log("%s: %d instances, %zu files with trees, %zu props / NPCs, tiles %g m%s\n", area.c_str(), r.before, by_file.size(),
         obstacles.size(), tile, tile ? (flip ? " (z from the far edge)" : "") : " (not found: copies kept to their file's own extent)");
+    // (tests: LS_TREE_SINK="x z": the tree nearest there put 500 m underground - a walk with and without it)
+    if (const char *at = std::getenv("LS_TREE_SINK")) {
+        float x = 0, z = 0, best = 1e30f;
+        std::sscanf(at, "%f %f", &x, &z);
+        int bo = -1;
+        for (auto &[fi, ts] : by_file)
+            for (auto &t : ts) {
+                float d = (t.x - x) * (t.x - x) + (t.z - z) * (t.z - z);
+                if (d < best) best = d, bo = t.obj;
+            }
+        if (bo >= 0) {
+            const LevelObject &ob = lv.objects[bo];
+            LevelFile &lf = lv.files[ob.file];
+            float y = ob.world[13] - 500.0f;
+            std::memcpy(lf.data.data() + ob.at[0] + 13 * 4, &y, 4);
+            r.out.emplace_back(lf.path, lf.data);
+            log("test: %s at %.1f %.1f sunk\n", ob.model.c_str(), ob.world[12], ob.world[14]);
+        }
+        if (!std::getenv("LS_TREE_AT")) return true;
+    }
     // (tests: LS_TREE_AT="x z": one more tree there, a copy of the nearest - its file - whatever stands around)
     if (const char *at = std::getenv("LS_TREE_AT")) {
         float x = 0, z = 0, best = 1e30f;

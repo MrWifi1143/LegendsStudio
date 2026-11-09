@@ -5,6 +5,7 @@
 #include "../fb/grow.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -287,6 +288,7 @@ bool Level::load(Game &g, const std::string &path, std::string &err) {
     std::map<std::string, Bytes> ov = std::move(overlay);
     *this = Level();
     overlay = std::move(ov);
+    game = &g;
     scene_path = path;
     Loader ld{g, *this, 0, 0, {}};
     int fi = ld.file(path);
@@ -382,6 +384,7 @@ bool Level::load_area(Game &g, const std::string &area, std::string &err) {
     std::map<std::string, Bytes> ov = std::move(overlay);
     *this = Level();
     overlay = std::move(ov);
+    game = &g;
     scene_path = area;
     layers.push_back(LevelLayer{area, -1, true, 0});
     Loader ld{g, *this, 0, 0, {}};
@@ -937,7 +940,8 @@ bool Level::add_model(int like, const std::string &model, const float pos[3], st
     SceneNode *n = entry_of(*this, like, t, &in, &idx, err);
     if (!n) return false;
     SceneNode c = *n;
-    std::vector<SceneNode> keep;  // (only its model: no collision or other parts of the original)
+    std::vector<SceneNode> keep;  // (only its model - the original's other parts are its own - and the new model's
+                                  // collision, when it has one)
     for (SceneNode &x : c.kids)
         if (x.type == "trinity_ModelComponent") {
             if (!nested_set_string(x.data, 0, model)) { err = "its model component has no model path"; return false; }
@@ -945,6 +949,32 @@ bool Level::add_model(int like, const std::string &model, const float pos[3], st
             break;
         }
     if (keep.empty()) { err = "the object copied has no model component"; return false; }
+    // its collision: <model>_col.trcol beside the model (as the game's own objects have it) in a collision component -
+    // the copied object's, or any in the scene (without one the new object can be walked through)
+    std::string col = model.substr(0, model.rfind('.')) + "_col.trcol";
+    if (game && game->find(fnv1a64(col)) >= 0) {
+        const SceneNode *cc = nullptr;
+        for (const SceneNode &x : n->kids) if (x.type == "trinity_CollisionComponent") { cc = &x; break; }
+        std::function<const SceneNode *(const std::vector<SceneNode> &)> any = [&](const std::vector<SceneNode> &v) -> const SceneNode * {
+            for (const SceneNode &x : v) {
+                if (x.type == "trinity_CollisionComponent") return &x;
+                if (const SceneNode *k = any(x.kids)) return k;
+            }
+            return nullptr;
+        };
+        if (!cc) cc = any(t.entries);
+        if (cc) {
+            SceneNode cn = *cc;
+            if (nested_set_string_at(cn.data, {1, 1, 0}, col)) {
+                // (its shape's own place in the object: none - the other object's offset, if it had one, doesn't apply)
+                fb::Table sh = fb::Table::root(fb::Buf{cn.data.data(), cn.data.size()}).table(1).table(1);
+                static const float zero[3] = {0, 0, 0}, one[3] = {1, 1, 1};
+                for (int f = 1; f <= 3 && sh.ok; f++)
+                    if (uint16_t fo = sh.field_off(f)) std::memcpy(cn.data.data() + sh.pos + fo, f == 3 ? one : zero, 12);
+                keep.push_back(std::move(cn));
+            }
+        }
+    }
     c.kids = std::move(keep);
     renew_ids(c);
     int64_t rel[3];

@@ -127,4 +127,22 @@ bool nested_set_string(Bytes &d, int field, const std::string &s) {
     return true;
 }
 
+bool nested_set_string_at(Bytes &d, const std::vector<int> &fields, const std::string &s) {
+    if (fields.empty()) return false;
+    fb::Table t = fb::Table::root(fb::Buf{d.data(), d.size()});
+    for (size_t i = 0; i + 1 < fields.size() && t.ok; i++) t = t.table(fields[i]);
+    uint16_t fo = t.ok ? t.field_off(fields.back()) : 0;
+    if (!fo) return false;
+    size_t slot = t.pos + fo;
+    while (d.size() % 4) d.push_back(0);
+    size_t at = d.size();
+    uint32_t len = (uint32_t)s.size(), rel = (uint32_t)(at - slot);
+    d.resize(at + 4 + len + 1, 0);
+    std::memcpy(d.data() + at, &len, 4);
+    std::memcpy(d.data() + at + 4, s.data(), len);
+    while (d.size() % 4) d.push_back(0);
+    std::memcpy(d.data() + slot, &rel, 4);
+    return true;
+}
+
 }  // namespace ls

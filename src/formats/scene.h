@@ -50,6 +50,9 @@ struct SceneTree {
 // a nested FlatBuffer (a component's data) with the string at field `field` of its root table changed (the new one
 // appended at its end, the field pointed at it); false when the root has no such field
 bool nested_set_string(Bytes &data, int field, const std::string &s);
+// the same for a string in nested tables: fields {1, 1, 0} = root field 1 -> its field 1 -> field 0 (a collision
+// component's .trcol path)
+bool nested_set_string_at(Bytes &data, const std::vector<int> &fields, const std::string &s);
 
 
 }  // namespace ls

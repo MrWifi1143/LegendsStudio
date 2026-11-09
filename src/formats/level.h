@@ -64,6 +64,7 @@ struct LevelLayer {
 
 struct Level {
     std::string scene_path;
+    Game *game = nullptr;           // (the game it was loaded from: add_model looks for the new model's collision)
     std::vector<LevelLayer> layers;
     std::vector<LevelFile> files;
     std::vector<LevelObject> objects;
