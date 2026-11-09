@@ -96,4 +96,100 @@ bool Gfpak::replace_entry(Bytes &pack, size_t i, const Bytes &data, std::string 
     return true;
 }
 
+bool Gfpak::add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntry> &add, std::string &err) {
+    const uint8_t *p = pack.data();
+    size_t n = pack.size();
+    if (n < 0x28 || std::memcmp(p, "GFLXPACK", 8)) { err = "not a GFPAK"; return false; }
+    int32_t nf = rd<int32_t>(p, n, 0x10), nd = rd<int32_t>(p, n, 0x14);
+    uint64_t ftab = rd<uint64_t>(p, n, 0x18), hashes = rd<uint64_t>(p, n, 0x20);
+    if (nf < 0 || nd <= 0 || ftab + (uint64_t)nf * 0x18 > n || hashes + (uint64_t)nf * 8 > n) { err = "GFPAK: bad header"; return false; }
+    struct Rec { uint8_t raw[0x18]; };
+    std::vector<uint64_t> ph((size_t)nf);
+    std::vector<Rec> recs((size_t)nf);
+    uint64_t data0 = ~0ull;
+    for (int i = 0; i < nf; i++) {
+        ph[(size_t)i] = rd<uint64_t>(p, n, hashes + (size_t)i * 8);
+        std::memcpy(recs[(size_t)i].raw, p + ftab + (size_t)i * 0x18, 0x18);
+        uint64_t off;
+        std::memcpy(&off, recs[(size_t)i].raw + 0x10, 8);
+        data0 = std::min(data0, off);
+    }
+    struct Folder { uint64_t hash; std::vector<std::pair<uint64_t, int32_t>> ents; };
+    std::vector<Folder> folders((size_t)nd);
+    int sib_idx = -1, sib_folder = -1;
+    for (int i = 0; i < nf; i++) if (ph[(size_t)i] == sibling) sib_idx = i;
+    for (int f = 0; f < nd; f++) {
+        uint64_t fo = rd<uint64_t>(p, n, 0x28 + (size_t)f * 8);
+        folders[(size_t)f].hash = rd<uint64_t>(p, n, fo);
+        int32_t cnt = rd<int32_t>(p, n, fo + 8);
+        if (cnt < 0 || fo + 0x10 + (uint64_t)cnt * 0x10 > n) { err = "GFPAK: bad folder"; return false; }
+        for (int k = 0; k < cnt; k++) {
+            uint64_t nh = rd<uint64_t>(p, n, fo + 0x10 + (size_t)k * 0x10);
+            int32_t idx = rd<int32_t>(p, n, fo + 0x10 + (size_t)k * 0x10 + 8);
+            folders[(size_t)f].ents.emplace_back(nh, idx);
+            if (idx == sib_idx) sib_folder = f;
+        }
+    }
+    if (sib_folder < 0 || data0 == ~0ull || data0 > n) { err = "GFPAK: the sibling entry wasn't found"; return false; }
+    // the new entries' records (LZ4 like replace_entry; the level field as the sibling's)
+    std::vector<Bytes> comp;
+    for (const NewEntry &e : add) {
+        Bytes c((size_t)LZ4_compressBound((int)e.data.size()));
+        int cn = LZ4_compress_default((const char *)e.data.data(), (char *)c.data(), (int)e.data.size(), (int)c.size());
+        if (cn <= 0) { err = "LZ4 compression failed"; return false; }
+        c.resize((size_t)cn);
+        comp.push_back(std::move(c));
+        Rec r{};
+        std::memcpy(r.raw, recs[(size_t)sib_idx].raw, 2);
+        uint16_t ctype = 2;
+        int32_t size = (int32_t)e.data.size(), packed = cn;
+        std::memcpy(r.raw + 2, &ctype, 2), std::memcpy(r.raw + 4, &size, 4), std::memcpy(r.raw + 8, &packed, 4);
+        folders[(size_t)sib_folder].ents.emplace_back(e.name_hash, (int32_t)recs.size());
+        ph.push_back(e.path_hash);
+        recs.push_back(r);
+    }
+    // the layout: header, folder offsets, path hashes, folders, file table, data
+    int32_t nf2 = (int32_t)recs.size();
+    uint64_t o = 0x28 + (uint64_t)nd * 8;
+    uint64_t h2 = o;
+    o += (uint64_t)nf2 * 8;
+    std::vector<uint64_t> fo2((size_t)nd);
+    for (int f = 0; f < nd; f++) fo2[(size_t)f] = o, o += 0x10 + folders[(size_t)f].ents.size() * 0x10;
+    uint64_t ft2 = o;
+    o += (uint64_t)nf2 * 0x18;
+    uint64_t d2 = (o + 0xF) & ~0xFull;
+    int64_t delta = (int64_t)d2 - (int64_t)data0;
+    Bytes out(d2, 0);
+    std::memcpy(out.data(), p, 0x10);  // (magic, version, relocated)
+    std::memcpy(out.data() + 0x10, &nf2, 4), std::memcpy(out.data() + 0x14, &nd, 4);
+    std::memcpy(out.data() + 0x18, &ft2, 8), std::memcpy(out.data() + 0x20, &h2, 8);
+    for (int f = 0; f < nd; f++) std::memcpy(out.data() + 0x28 + (size_t)f * 8, &fo2[(size_t)f], 8);
+    for (int i = 0; i < nf2; i++) std::memcpy(out.data() + h2 + (size_t)i * 8, &ph[(size_t)i], 8);
+    for (int f = 0; f < nd; f++) {
+        uint8_t *q = out.data() + fo2[(size_t)f];
+        int32_t cnt = (int32_t)folders[(size_t)f].ents.size();
+        std::memcpy(q, &folders[(size_t)f].hash, 8), std::memcpy(q + 8, &cnt, 4);
+        for (int k = 0; k < cnt; k++) {
+            std::memcpy(q + 0x10 + (size_t)k * 0x10, &folders[(size_t)f].ents[(size_t)k].first, 8);
+            std::memcpy(q + 0x10 + (size_t)k * 0x10 + 8, &folders[(size_t)f].ents[(size_t)k].second, 4);
+        }
+    }
+    out.insert(out.end(), pack.begin() + (long)data0, pack.end());  // (the old payloads, shifted by delta)
+    for (int i = 0; i < nf; i++) {
+        uint64_t off;
+        std::memcpy(&off, recs[(size_t)i].raw + 0x10, 8);
+        off = (uint64_t)((int64_t)off + delta);
+        std::memcpy(recs[(size_t)i].raw + 0x10, &off, 8);
+    }
+    for (size_t k = 0; k < add.size(); k++) {
+        uint64_t at = (out.size() + 0xF) & ~0xFull;
+        out.resize(at + comp[k].size(), 0);
+        std::memcpy(out.data() + at, comp[k].data(), comp[k].size());
+        std::memcpy(recs[(size_t)nf + k].raw + 0x10, &at, 8);
+    }
+    for (int i = 0; i < nf2; i++) std::memcpy(out.data() + ft2 + (size_t)i * 0x18, recs[(size_t)i].raw, 0x18);
+    pack = std::move(out);
+    return true;
+}
+
 }  // namespace ls

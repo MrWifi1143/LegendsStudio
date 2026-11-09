@@ -32,8 +32,10 @@ struct FoliageOpts {
 };
 
 struct FoliageResult {
-    int before = 0, added = 0, files = 0;
-    std::vector<std::pair<std::string, Bytes>> out;  // (the .trins files changed: path, new bytes)
+    int before = 0, added = 0, files = 0, added_trees = 0;  // (added_trees: in new files)
+    std::vector<std::pair<std::string, Bytes>> out;    // (the files changed - .trins grown, the .trtrr: path, new bytes)
+    std::vector<std::pair<std::string, Bytes>> new_files;  // (new .trins - the outskirts' tiles that had none of that tree)
+    std::string sibling;                               // (an existing file of their folder: Game::add_mod_files)
     std::string log;
 };
 

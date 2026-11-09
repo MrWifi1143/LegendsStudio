@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 
 #include "../core/bytes.h"
@@ -290,7 +291,8 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         obstacles.size(), tile, tile ? (flip ? " (z from the far edge)" : "") : " (not found: copies kept to their file's own extent)");
     // the outskirts (FoliageOpts::outskirts): forest clumps of the area's trees where nobody goes
     std::map<int, std::vector<float>> outskirt_mats;  // (lv.files index -> new matrices)
-    if (o.outskirts > 0) {
+    std::map<std::tuple<int, int, int>, std::vector<float>> new_tiles;  // ({a file of that tree, tile x, tile z} -> matrices: new files)
+    if (o.outskirts > 0 && tile > 0) {
         NavMask nm;
         if (read_navmesh(g, area, nm, r.log)) {
             struct Kind { std::string model; int count = 0; int obj = -1; std::vector<int> files; };
@@ -394,14 +396,15 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
                     float sp = value_noise(x / 150.0f, z / 150.0f, o.seed + 13) * (float)total;
                     const Kind *kd = pick.back();
                     for (const Kind *k : pick) { if (sp < k->count) { kd = k; break; } sp -= k->count; }
-                    // its file: the nearest of that model's (LS_OUT_FILE=tile later)
-                    int best = kd->files[0];
-                    float bd = 1e30f;
-                    for (int fi : kd->files)
-                        for (auto &t : by_file[fi]) {
-                            float dd = (t.x - x) * (t.x - x) + (t.z - z) * (t.z - z);
-                            if (dd < bd) bd = dd, best = fi;
-                        }
+                    // its file: its tile's of that model (the game's own when it has one, else a new one): a tile's
+                    // file streams in with the tile - trees heaped into another tile's file cost the frame they came in
+                    // (Jubilife: 2,000 in one file, 460 ms)
+                    int tx = (int)std::floor(x / tile), tz = (int)std::floor((flip ? extent - z : z) / tile);
+                    int best = -1;
+                    for (int fi : kd->files) {
+                        int fx, fz;
+                        if (tile_of(lv.files[fi].path, fx, fz) && fx == tx && fz == tz) { best = fi; break; }
+                    }
                     const float *m = lv.objects[kd->obj].world;
                     float yaw = orng.uni() * 6.2831853f, c = std::cos(yaw), sn = std::sin(yaw), sc = 0.8f + 0.4f * orng.uni();
                     float nmx[16];
@@ -419,7 +422,7 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
                         if (!df) df = std::fopen(dump, "w");
                         if (df) std::fprintf(df, "%.1f %.1f\n", x, z);
                     }
-                    auto &vec = outskirt_mats[best];
+                    auto &vec = best >= 0 ? outskirt_mats[best] : new_tiles[{kd->files[0], tx, tz}];
                     vec.insert(vec.end(), nmx, nmx + 16);
                     placed++;
                 }
@@ -553,6 +556,86 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         r.files++;
         if (o.verbose) log("  %s: %u + %zu\n", lf.path.c_str(), count, mats.size() / 16);
         r.out.emplace_back(lf.path, std::move(nd));
+    }
+    // the new files: a copy of a file of that tree with only the new matrices, named for its tile; listed in its tree's
+    // group of the chunk's .trtrr ({4 [{0 model, 1 [.trins names]}]}: a new names vector appended, the group pointed at it)
+    if (!new_tiles.empty()) {
+        std::map<std::string, Bytes> trtrr;  // (path -> bytes, as edited so far)
+        int nadded = 0;
+        for (auto &[key, mats] : new_tiles) {
+            auto [tfi, tx, tz] = key;
+            const LevelFile &tf = lv.files[tfi];
+            std::string dir = tf.path.substr(0, tf.path.rfind('/') + 1), name = tf.path.substr(dir.size());
+            size_t xp = name.rfind("_X"), dp = name.find("_d", xp);
+            if (xp == std::string::npos || dp == std::string::npos) continue;
+            std::string nname = name.substr(0, xp) + "_X" + std::to_string(tx) + "Z" + std::to_string(tz) + name.substr(dp);
+            // the file: the template's tables, its matrices replaced
+            const Bytes &d = tf.data;
+            fb::Table root = fb::Table::root(fb::Buf{d.data(), d.size()});
+            fb::Table body = root.table(4);
+            uint16_t fo = body.field_off(0), co = root.field_off(2);
+            if (!body.ok || !fo || !co) continue;
+            Bytes nd(d.begin(), d.end());
+            while ((nd.size() + 4) % 16) nd.push_back(0);
+            size_t at = nd.size();
+            uint32_t nb = (uint32_t)(mats.size() * 4), cnt = (uint32_t)(mats.size() / 16);
+            nd.resize(at + 4 + nb);
+            std::memcpy(nd.data() + at, &nb, 4), std::memcpy(nd.data() + at + 4, mats.data(), nb);
+            uint32_t rel = (uint32_t)(at - (body.pos + fo));
+            std::memcpy(nd.data() + body.pos + fo, &rel, 4), std::memcpy(nd.data() + root.pos + co, &cnt, 4);
+            // its listing: the chunk's .trtrr whose name starts the file's ("area00_0_0" + "_plants_...")
+            std::string tpath;
+            for (const TerrainChunk &ch : te.chunks()) {
+                std::string bn = ch.base.substr(ch.base.rfind('/') + 1);
+                if (name.compare(0, bn.size() + 1, bn + "_") == 0) tpath = ch.base + ".trtrr";
+            }
+            if (tpath.empty()) continue;
+            if (!trtrr.count(tpath)) {
+                int ti = g.find(fnv1a64(tpath));
+                Bytes tb;
+                std::string e2;
+                if (ti < 0 || !g.read(g.files()[ti], tb, e2)) continue;
+                trtrr[tpath] = std::move(tb);
+            }
+            Bytes &tb = trtrr[tpath];
+            std::string model = lv.objects[by_file[tfi][0].obj].model;
+            model = model.substr(model.rfind('/') + 1);
+            fb::Table tr = fb::Table::root(fb::Buf{tb.data(), tb.size()});
+            fb::Vec groups = tr.vec(4);
+            size_t slot = 0;
+            std::vector<std::string> names;
+            for (uint32_t gi = 0; gi < groups.count && !slot; gi++) {
+                fb::Table gt = groups.table(gi);
+                if (std::string(gt.string(0)) != model || !gt.field_off(1)) continue;
+                fb::Vec v = gt.vec(1);
+                for (uint32_t k = 0; k < v.count; k++) names.emplace_back(v.string(k));
+                slot = gt.pos + gt.field_off(1);
+            }
+            if (!slot) continue;
+            names.push_back(nname);
+            while (tb.size() % 4) tb.push_back(0);
+            size_t vp = tb.size();
+            tb.resize(vp + 4 + 4 * names.size());
+            uint32_t nn = (uint32_t)names.size();
+            std::memcpy(tb.data() + vp, &nn, 4);
+            for (size_t k = 0; k < names.size(); k++) {
+                while (tb.size() % 4) tb.push_back(0);
+                size_t sp = tb.size();
+                uint32_t len = (uint32_t)names[k].size(), off = (uint32_t)(sp - (vp + 4 + 4 * k));
+                tb.resize(sp + 4 + len + 1, 0);
+                std::memcpy(tb.data() + sp, &len, 4), std::memcpy(tb.data() + sp + 4, names[k].data(), len);
+                std::memcpy(tb.data() + vp + 4 + 4 * k, &off, 4);
+            }
+            uint32_t vrel = (uint32_t)(vp - slot);
+            std::memcpy(tb.data() + slot, &vrel, 4);
+            r.new_files.emplace_back(dir + nname, std::move(nd));
+            if (r.sibling.empty()) r.sibling = tf.path;
+            r.added_trees += (int)cnt, nadded++;
+            if (o.verbose) log("  new %s%s: %u\n", dir.c_str(), nname.c_str(), cnt);
+        }
+        for (auto &[path, bytes] : trtrr) r.out.emplace_back(path, std::move(bytes));
+        r.added += r.added_trees;
+        log("%s: %d new files for the outskirts' tiles (%d trees)\n", area.c_str(), nadded, r.added_trees);
     }
     log("%s: %d trees added (%d tries; turned away: tile %d, ground %d, gap %d, props %d, not a forest %d, other ground %d)\n",
         area.c_str(), r.added, tried, why[0], why[1], why[2], why[3], why[4], why[5]);

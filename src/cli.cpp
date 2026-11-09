@@ -373,6 +373,7 @@ int main(int argc, char **argv) {
                 int fi = g.find(fnv1a64(path));
                 if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
             }
+            if (!fr.new_files.empty() && !g.add_mod_files(fr.sibling, fr.new_files, err)) { std::fprintf(stderr, "%s: %s\n", ar.c_str(), err.c_str()); return 1; }
             total += fr.added;
         }
         if (!g.mod().empty()) std::printf("%d trees added, written to %s\n", total, g.mod().c_str());

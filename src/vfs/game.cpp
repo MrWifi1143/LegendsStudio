@@ -164,6 +164,23 @@ bool Game::write_mod(const FileRef &f, const Bytes &data, std::string &err) {
     return true;
 }
 
+bool Game::add_mod_files(const std::string &sibling, const std::vector<std::pair<std::string, Bytes>> &files, std::string &err) {
+    if (mod_.empty()) { err = "no mod is open"; return false; }
+    int si = find(fnv1a64(sibling));
+    if (si < 0 || files_[(size_t)si].container < 0) { err = sibling + ": not in a pack"; return false; }
+    const std::string &cp = containers_[files_[(size_t)si].container]->path;
+    Bytes pk;
+    if (!read_file(mod_ + "/" + cp, pk) && !read_file(romfs_ + "/" + cp, pk)) { err = "can't read " + cp; return false; }
+    std::vector<Gfpak::NewEntry> add;
+    for (auto &[path, data] : files) {
+        size_t sl = path.rfind('/');
+        add.push_back({fnv1a64(path), fnv1a64(path.substr(sl == std::string::npos ? 0 : sl + 1)), data});
+    }
+    if (!Gfpak::add_entries(pk, fnv1a64(sibling), add, err)) return false;
+    if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }
+    return true;
+}
+
 bool Game::revert_mod(const FileRef &f, std::string &err) {
     if (mod_.empty()) { err = "no mod is open"; return false; }
     std::error_code ec;

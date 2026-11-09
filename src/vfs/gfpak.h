@@ -24,6 +24,11 @@ public:
     bool read(size_t i, Bytes &out, std::string &err) const;
     // pack (a whole .gfpak's bytes) with entry i replaced by data: LZ4-compressed and appended, only its record changed
     static bool replace_entry(Bytes &pack, size_t i, const Bytes &data, std::string &err);
+    // pack with new entries (path hash, file name hash, data) put in the folder an existing entry (sibling: its path hash)
+    // is in: the tables rebuilt in the game's order (header, folder offsets, path hashes, folders, file table, data), the
+    // data shifted after them, the new entries LZ4-compressed at the end
+    struct NewEntry { uint64_t path_hash, name_hash; Bytes data; };
+    static bool add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntry> &add, std::string &err);
 
 private:
     std::string path_;
