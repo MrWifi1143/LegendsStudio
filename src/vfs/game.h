@@ -55,6 +55,7 @@ public:
     // Z-A: the mod's arc/data.trpfd, so the game loads the mod's files loose (redone after every save)
     bool update_mod_trpfd(std::string &err);
     std::string display_name(const FileRef &f) const;
+    std::string container_path(int c) const;  // (PLA: the .gfpak's RomFS path; "" none)
     void refresh_names();  // after Names learnt more
     // Z-A: scenes name their sub-scenes and templates by relative paths ("../x_/x.trscn", stored as "x_/x_0.trscn"):
     // followed from every known scene until nothing new turns up. Returns the names learnt.

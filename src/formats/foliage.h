@@ -22,6 +22,13 @@ struct FoliageOpts {
     float reach = 12.0f;     // a copy stands this far from its tree at most
     float clear = 3.0f;      // metres kept free around props (beyond their own size) and NPCs
     bool verbose = false;
+    // the outskirts: ground nobody gets to (out of the playing area: far from every prop, NPC and tree, but on the
+    // navigation mesh - not water, not cliffs) filled with forest clumps of the area's own trees
+    float outskirts = 0;     // how much of that ground becomes forest, 0..1 (0: none)
+    float out_margin = 45;   // metres kept from the playing area's things
+    float out_gap = 7;       // metres between their trees
+    float banks = 0.35f;     // the steep banks beside the playing area: this share of the spots the outskirts would take
+                             // (every tree near the player costs the game CPU time each frame: banks are all near)
 };
 
 struct FoliageResult {

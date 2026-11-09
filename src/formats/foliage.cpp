@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <unordered_map>
 
@@ -12,6 +13,7 @@
 #include "../fb/flatbuf.h"
 #include "level.h"
 #include "model.h"
+#include "pokemon.h"
 #include "terrain.h"
 
 namespace ls {
@@ -60,6 +62,141 @@ bool tile_of(const std::string &name, int &tx, int &tz) {  // ("..._X6Z0_d0.trin
     return p != std::string::npos && std::sscanf(name.c_str() + p, "_X%dZ%d_", &tx, &tz) == 2;
 }
 
+
+// ---- the area's navigation mesh (Havok AI, hkaiNavMesh): where the player and Pokemon can walk
+// It is the one Havok tagfile (TAG0) in bin/archive/field/terrain/<area>.gfpak (unnamed). TAG0 = sections {u32 big-endian
+// size | flags << 30, 4-char tag}: TAG0 {SDKV, DATA, TYPE {TST1 type-name strings, TNA1 types, ...}, INDX {ITEM: items
+// {u32 type | flags << 24, u32 offset in DATA, u32 count}}}. hkaiNavMesh::Face 16 bytes {i32 first edge, i32 first
+// user edge, i16 edges, ...}, ::Edge 20 bytes {i32 a, i32 b, ...}, vertices hkVector4. The biggest mesh is the one
+// for the player's size (a second, smaller one is for big Pokemon).
+struct NavMask {
+    int w = 0;              // (1 m cells, w x w from 0, 0)
+    std::vector<uint8_t> m;
+    bool walk(float x, float z) const {
+        int ix = (int)x, iz = (int)z;
+        return w && ix >= 0 && iz >= 0 && ix < w && iz < w && m[(size_t)iz * w + ix];
+    }
+};
+
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+static bool read_navmesh(Game &g, const std::string &area, NavMask &nm, std::string &log) {
+    std::string pack = "bin/archive/field/terrain/" + area + ".gfpak";
+    Bytes d;
+    for (const FileRef &f : g.files()) {
+        if (f.container < 0 || g.container_path(f.container) != pack) continue;
+        Bytes b;
+        std::string e;
+        if (g.read(f, b, e) && b.size() > 64 && !std::memcmp(b.data() + 4, "TAG0", 4)) { d = std::move(b); break; }
+    }
+    if (d.empty()) { log += "  no navigation mesh in " + pack + "\n"; return false; }
+    struct Sec { std::string tag; size_t a, b; };
+    std::vector<Sec> secs;
+    std::function<void(size_t, size_t)> walk = [&](size_t o, size_t end) {
+        while (o + 8 <= end) {
+            size_t sz = be32(d.data() + o) & 0x3fffffff;
+            if (sz < 8 || o + sz > end) break;
+            std::string tag((const char *)d.data() + o + 4, 4);
+            secs.push_back({tag, o + 8, o + sz});
+            if (tag == "TAG0" || tag == "TYPE" || tag == "INDX") walk(o + 8, o + sz);
+            o += sz;
+        }
+    };
+    walk(0, d.size());
+    auto sec = [&](const char *t) -> const Sec * { for (auto &x : secs) if (x.tag == t) return &x; return nullptr; };
+    const Sec *tst = sec("TST1"), *tna = sec("TNA1"), *item = sec("ITEM"), *data = sec("DATA");
+    if (!tst || !tna || !item || !data) { log += "  navigation mesh: not a tagfile we know\n"; return false; }
+    std::vector<std::string> strs;
+    for (size_t i = tst->a; i < tst->b;) {
+        size_t e = i;
+        while (e < tst->b && d[e]) e++;
+        strs.emplace_back((const char *)d.data() + i, e - i);
+        i = e + 1;
+    }
+    size_t i = tna->a;
+    auto varint = [&](size_t &k) -> uint32_t {
+        uint8_t x = d[k];
+        if (x < 0x80) return k += 1, x;
+        if ((x & 0xc0) == 0x80) return k += 2, (uint32_t)(x & 0x3f) << 8 | d[k - 1];
+        if ((x & 0xe0) == 0xc0) return k += 3, (uint32_t)(x & 0x1f) << 16 | d[k - 2] << 8 | d[k - 1];
+        return k += 4, (uint32_t)(x & 0x07) << 24 | d[k - 3] << 16 | d[k - 2] << 8 | d[k - 1];
+    };
+    uint32_t ntypes = varint(i);
+    std::vector<std::string> tname(ntypes);
+    for (uint32_t t = 1; t < ntypes && i < tna->b; t++) {
+        uint32_t sidx = varint(i), tc = varint(i);
+        if (sidx < strs.size()) tname[t] = strs[sidx];
+        for (uint32_t k = 0; k < tc; k++) varint(i), varint(i);
+    }
+    struct Item { uint32_t type, off, count; };
+    std::vector<Item> items;
+    for (size_t o = item->a; o + 12 <= item->b; o += 12) {
+        uint32_t f, off, cnt;
+        std::memcpy(&f, d.data() + o, 4), std::memcpy(&off, d.data() + o + 4, 4), std::memcpy(&cnt, d.data() + o + 8, 4);
+        items.push_back({f & 0xffffff, off, cnt});
+    }
+    int best = -1;
+    for (size_t k = 0; k + 2 < items.size(); k++)
+        if (items[k].type < ntypes && tname[items[k].type] == "hkaiNavMesh::Face" && (best < 0 || items[k].count > items[(size_t)best].count)) best = (int)k;
+    if (best < 0 || tname[items[(size_t)best + 1].type] != "hkaiNavMesh::Edge" || tname[items[(size_t)best + 2].type] != "hkVector4") {
+        log += "  navigation mesh: no faces / edges / vertices\n";
+        return false;
+    }
+    const Item &F = items[(size_t)best], &E = items[(size_t)best + 1], &V = items[(size_t)best + 2];
+    const uint8_t *fp = d.data() + data->a + F.off, *ep = d.data() + data->a + E.off, *vp = d.data() + data->a + V.off;
+    if (data->a + V.off + (size_t)V.count * 16 > data->b || data->a + E.off + (size_t)E.count * 20 > data->b) { log += "  navigation mesh: out of range\n"; return false; }
+    float maxc = 0;
+    for (uint32_t v = 0; v < V.count; v++) { float x, z; std::memcpy(&x, vp + v * 16, 4), std::memcpy(&z, vp + v * 16 + 8, 4); maxc = std::max({maxc, x, z}); }
+    nm.w = (int)std::ceil(maxc) + 2;
+    nm.m.assign((size_t)nm.w * nm.w, 0);
+    std::vector<float> px, pz, xs;
+    for (uint32_t f = 0; f < F.count; f++) {
+        int32_t se;
+        int16_t ne;
+        std::memcpy(&se, fp + f * 16, 4), std::memcpy(&ne, fp + f * 16 + 8, 2);
+        if (ne < 3 || se < 0 || (uint32_t)se + (uint32_t)ne > E.count) continue;
+        px.clear(), pz.clear();
+        for (int k = 0; k < ne; k++) {
+            int32_t a;
+            std::memcpy(&a, ep + (size_t)(se + k) * 20, 4);
+            if (a < 0 || (uint32_t)a >= V.count) break;
+            float x, z;
+            std::memcpy(&x, vp + (size_t)a * 16, 4), std::memcpy(&z, vp + (size_t)a * 16 + 8, 4);
+            px.push_back(x), pz.push_back(z);
+        }
+        if (px.size() < 3) continue;
+        float z0 = *std::min_element(pz.begin(), pz.end()), z1 = *std::max_element(pz.begin(), pz.end());
+        for (int row = std::max(0, (int)std::floor(z0)); row <= std::min(nm.w - 1, (int)std::ceil(z1)); row++) {
+            float zc = row + 0.5f;  // (cells whose centre is inside: scanline, even-odd)
+            xs.clear();
+            for (size_t k = 0, j = px.size() - 1; k < px.size(); j = k++)
+                if ((pz[k] > zc) != (pz[j] > zc)) xs.push_back(px[k] + (zc - pz[k]) / (pz[j] - pz[k]) * (px[j] - px[k]));
+            std::sort(xs.begin(), xs.end());
+            for (size_t k = 0; k + 1 < xs.size(); k += 2)
+                for (int col = std::max(0, (int)std::ceil(xs[k] - 0.5f)); col <= std::min(nm.w - 1, (int)std::floor(xs[k + 1] - 0.5f)); col++)
+                    nm.m[(size_t)row * nm.w + col] = 1;
+        }
+    }
+    size_t on = 0;
+    for (uint8_t c : nm.m) on += c;
+    char ln[160];
+    std::snprintf(ln, sizeof ln, "  navigation mesh: %u faces, %u vertices, %.0f%% of %d x %d m walkable\n", F.count, V.count, 100.0 * on / nm.m.size(), nm.w, nm.w);
+    log += ln;
+    return true;
+}
+
+static float value_noise(float x, float z, uint32_t seed) {  // (0..1, smooth, one octave on a unit grid)
+    auto h = [&](int ix, int iz) {
+        uint32_t v = (uint32_t)ix * 0x8da6b343u ^ (uint32_t)iz * 0xd8163841u ^ seed * 0xcb1ab31fu;
+        v ^= v >> 13, v *= 0x5bd1e995u, v ^= v >> 15;
+        return (float)(v & 0xffffff) / (float)0xffffff;
+    };
+    int ix = (int)std::floor(x), iz = (int)std::floor(z);
+    float fx = x - ix, fz = z - iz;
+    fx = fx * fx * (3 - 2 * fx), fz = fz * fz * (3 - 2 * fz);
+    float a = h(ix, iz) + (h(ix + 1, iz) - h(ix, iz)) * fx, b = h(ix, iz + 1) + (h(ix + 1, iz + 1) - h(ix, iz + 1)) * fx;
+    return a + (b - a) * fz;
+}
 }  // namespace
 
 bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, FoliageResult &r, std::string &err) {
@@ -78,6 +215,13 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         float x = 0, z = 0;
         std::sscanf(at, "%f %f", &x, &z);
         int l = te.layer_at(x, z);
+        for (size_t k = 0; k < te.layers().size(); k++) log("  ground layer %zu: %s\n", k, te.layers()[k].c_str());
+        if (const char *hm = std::getenv("LS_HEIGHTS")) {  // (tests: the heights on a 2 m grid, f32 rows of 513)
+            FILE *hf = std::fopen(hm, "wb");
+            for (int z = 0; hf && z < 513; z++)
+                for (int x = 0; x < 513; x++) { float h = te.height_at(x * 2.0f, z * 2.0f); std::fwrite(&h, 4, 1, hf); }
+            if (hf) std::fclose(hf);
+        }
         log("%s at %.1f %.1f: height %.2f, ground %s\n", area.c_str(), x, z, te.height_at(x, z), l >= 0 && l < (int)te.layers().size() ? te.layers()[l].c_str() : "-");
     }
     // the trees (instances, by file) and what stands around them
@@ -144,6 +288,145 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         }
     log("%s: %d instances, %zu files with trees, %zu props / NPCs, tiles %g m%s\n", area.c_str(), r.before, by_file.size(),
         obstacles.size(), tile, tile ? (flip ? " (z from the far edge)" : "") : " (not found: copies kept to their file's own extent)");
+    // the outskirts (FoliageOpts::outskirts): forest clumps of the area's trees where nobody goes
+    std::map<int, std::vector<float>> outskirt_mats;  // (lv.files index -> new matrices)
+    if (o.outskirts > 0) {
+        NavMask nm;
+        if (read_navmesh(g, area, nm, r.log)) {
+            struct Kind { std::string model; int count = 0; int obj = -1; std::vector<int> files; };
+            std::map<std::string, Kind> kinds;
+            struct Thing { float x, z, r; };
+            std::vector<Thing> things;  // (everything the playing area has: props, NPCs, trees, where Pokemon appear)
+            for (auto &ob : obstacles) things.push_back({ob.x, ob.z, 0});
+            {
+                PokemonData &pd = pokemon_data();
+                std::string e2;
+                int ns = 0;
+                if (pd.load(g, e2))
+                    for (const PokemonSpawn &sp : pd.arceus_area(g, area)) things.push_back({sp.pos[0], sp.pos[2], std::min(sp.radius, 80.0f)}), ns++;
+                log("  %d Pokemon spawners\n", ns);
+            }
+            for (auto &[fi, ts] : by_file)
+                for (auto &t : ts) {
+                    things.push_back({t.x, t.z, 0});
+                    const std::string &m = lv.objects[t.obj].model;
+                    if (m.find("tree") == std::string::npos) continue;
+                    Kind &k = kinds[m];
+                    k.model = m, k.count++;
+                    if (k.obj < 0) k.obj = t.obj;
+                    if (std::find(k.files.begin(), k.files.end(), fi) == k.files.end()) k.files.push_back(fi);
+                }
+            const int S = 4, W = nm.w / S + 1;  // (distance to the nearest thing, on a 4 m grid)
+            std::vector<float> dist((size_t)W * W, 1e9f);
+            for (auto &p : things) {
+                int cx = (int)(p.x / S), cz = (int)(p.z / S), R = (int)((o.out_margin + p.r) / S) + 2;
+                for (int z = std::max(0, cz - R); z <= std::min(W - 1, cz + R); z++)
+                    for (int x = std::max(0, cx - R); x <= std::min(W - 1, cx + R); x++) {
+                        float dx = x * S - p.x, dz = z * S - p.z, dd = std::max(0.0f, std::sqrt(dx * dx + dz * dz) - p.r);
+                        float &v = dist[(size_t)z * W + x];
+                        v = std::min(v, dd);
+                    }
+            }
+            std::vector<float> near_d((size_t)W * W, 1e9f);  // (the same without the spawners: the steep banks' clearance)
+            for (auto &p : things) {
+                if (p.r > 0) continue;
+                int cx = (int)(p.x / S), cz = (int)(p.z / S), R = 4;
+                for (int z = std::max(0, cz - R); z <= std::min(W - 1, cz + R); z++)
+                    for (int x = std::max(0, cx - R); x <= std::min(W - 1, cx + R); x++) {
+                        float dx = x * S - p.x, dz = z * S - p.z;
+                        float &v = near_d[(size_t)z * W + x];
+                        v = std::min(v, std::sqrt(dx * dx + dz * dz));
+                    }
+            }
+            int banks = 0;
+            if (const char *pr = std::getenv("LS_PROBE")) {  // (tests: "x z": slope, walkable, ground, clearance around there)
+                float px = 0, pz = 0;
+                std::sscanf(pr, "%f %f", &px, &pz);
+                for (float z = pz - 40; z <= pz + 40; z += 10) {
+                    std::string row;
+                    for (float x = px - 40; x <= px + 40; x += 10) {
+                        float hx = te.height_at(x + 1.5f, z) - te.height_at(x - 1.5f, z), hz = te.height_at(x, z + 1.5f) - te.height_at(x, z - 1.5f);
+                        int L = te.layer_at(x, z);
+                        char c[48];
+                        std::snprintf(c, sizeof c, " %4.2f%c%-7.7s", std::sqrt(hx * hx + hz * hz) / 3, nm.walk(x, z) ? 'w' : '-',
+                                      L >= 0 ? te.layers()[(size_t)L].c_str() + 10 : "?");
+                        row += c;
+                    }
+                    log("  z %5.0f:%s\n", z, row.c_str());
+                }
+            }
+            std::vector<const Kind *> pick;
+            int total = 0;
+            for (auto &[m, k] : kinds) pick.push_back(&k), total += k.count;
+            Rng orng{o.seed * 0x9e3779b97f4a7c15ull ^ fnv1a64(area) ^ 0x5157u};
+            int placed = 0, tried = 0;
+            for (float gz = 0; gz < nm.w && total; gz += o.out_gap)
+                for (float gx = 0; gx < nm.w; gx += o.out_gap) {
+                    float x = gx + orng.uni() * o.out_gap, z = gz + orng.uni() * o.out_gap;
+                    tried++;
+                    int dx = (int)(x / S), dz = (int)(z / S);
+                    if (dx >= W || dz >= W) continue;
+                    float h = te.height_at(x, z);
+                    float hx = te.height_at(x + 1.5f, z) - te.height_at(x - 1.5f, z), hz = te.height_at(x, z + 1.5f) - te.height_at(x, z - 1.5f);
+                    if (std::isnan(h) || std::isnan(hx) || std::isnan(hz)) continue;
+                    float slope = std::sqrt(hx * hx + hz * hz) / 3.0f;
+                    bool walk = nm.walk(x, z);
+                    // two kinds of ground nobody stands on: beyond the playing area (far from all its things - walkable
+                    // up to a 0.6 slope, or a hillside off the navigation mesh), and the steep banks off the mesh
+                    // anywhere (0.35 .. 1: too steep to walk, not yet a cliff), 8 m clear of props and trees
+                    bool far = dist[(size_t)dz * W + dx] >= o.out_margin && (walk ? slope <= 0.6f : slope >= 0.12f && slope <= 1.0f);
+                    bool bank = slope >= 0.55f && slope <= 1.0f && near_d[(size_t)dz * W + dx] >= 8.0f;  // (the navigation
+                    // mesh - Pokemon's - takes in slopes the player can't climb: 29 .. 45 degrees, mesh or not)
+                    if (!far && !bank) continue;
+                    // clumps: a smooth 70 m noise over the threshold, a little ragged at its edges (banks: fuller)
+                    float n = value_noise(x / 70.0f, z / 70.0f, o.seed) * 0.75f + value_noise(x / 23.0f, z / 23.0f, o.seed + 7) * 0.25f;
+                    if (n < 1.0f - std::min(1.0f, o.outskirts * (far ? 1.0f : 1.3f))) continue;
+                    if (!far && orng.uni() >= o.banks) continue;
+                    int L = te.layer_at(x, z);
+                    if (L >= 0 && L < (int)te.layers().size()) {
+                        const std::string &ln = te.layers()[(size_t)L];
+                        bool bare = false;
+                        for (const char *b : {"gravel", "beach", "sand", "lava", "ice", "mountain"}) bare |= ln.find(b) != std::string::npos;
+                        bare |= !bank && ln.find("cliff") != std::string::npos;  // (a cliff layer: only its banks, up to 45 degrees)
+                        if (bare) continue;
+                    }
+                    // the species: one per 150 m patch, as many of each as the area has
+                    float sp = value_noise(x / 150.0f, z / 150.0f, o.seed + 13) * (float)total;
+                    const Kind *kd = pick.back();
+                    for (const Kind *k : pick) { if (sp < k->count) { kd = k; break; } sp -= k->count; }
+                    // its file: the nearest of that model's (LS_OUT_FILE=tile later)
+                    int best = kd->files[0];
+                    float bd = 1e30f;
+                    for (int fi : kd->files)
+                        for (auto &t : by_file[fi]) {
+                            float dd = (t.x - x) * (t.x - x) + (t.z - z) * (t.z - z);
+                            if (dd < bd) bd = dd, best = fi;
+                        }
+                    const float *m = lv.objects[kd->obj].world;
+                    float yaw = orng.uni() * 6.2831853f, c = std::cos(yaw), sn = std::sin(yaw), sc = 0.8f + 0.4f * orng.uni();
+                    float nmx[16];
+                    for (int col = 0; col < 3; col++) {
+                        const float *v = m + col * 4;
+                        nmx[col * 4 + 0] = (c * v[0] + sn * v[2]) * sc;
+                        nmx[col * 4 + 1] = v[1] * sc;
+                        nmx[col * 4 + 2] = (-sn * v[0] + c * v[2]) * sc;
+                        nmx[col * 4 + 3] = v[3];
+                    }
+                    nmx[12] = x, nmx[13] = h - 0.2f - 0.6f * std::min(slope, 1.0f), nmx[14] = z, nmx[15] = m[15];  // (on a slope: sunk, no root in the air)
+                    banks += !far;
+                    if (const char *dump = std::getenv("LS_OUT_DUMP")) {  // (tests: where they went, "x z" lines)
+                        static FILE *df = nullptr;
+                        if (!df) df = std::fopen(dump, "w");
+                        if (df) std::fprintf(df, "%.1f %.1f\n", x, z);
+                    }
+                    auto &vec = outskirt_mats[best];
+                    vec.insert(vec.end(), nmx, nmx + 16);
+                    placed++;
+                }
+            log("%s: outskirts: %d trees, %d of them on steep banks (%zu kinds of tree, %d m from the playing area, %d spots looked at)\n", area.c_str(), placed, banks,
+                kinds.size(), (int)o.out_margin, tried);
+        }
+    }
     // (tests: LS_TREE_SINK="x z": the tree nearest there put 500 m underground - a walk with and without it)
     if (const char *at = std::getenv("LS_TREE_SINK")) {
         float x = 0, z = 0, best = 1e30f;
@@ -170,10 +453,11 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         std::sscanf(at, "%f %f", &x, &z);
         int bf = -1;
         const Tree *bt = nullptr;
+        bool farthest = std::getenv("LS_TREE_FAR") != nullptr;  // (tests: the tree's file the farthest one - culling)
         for (auto &[fi, ts] : by_file)
             for (auto &t : ts) {
                 float d = (t.x - x) * (t.x - x) + (t.z - z) * (t.z - z);
-                if (d < best) best = d, bf = fi, bt = &t;
+                if (farthest ? (best > 1e29f || d > best) : d < best) best = d, bf = fi, bt = &t;
             }
         if (bt) {
             Tree c = *bt;
@@ -203,6 +487,7 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         }
         std::vector<float> mats;  // (the new matrices, 16 floats each)
         for (auto &fm : forced_) if (fm.first == fi) mats.insert(mats.end(), fm.second.begin(), fm.second.end());
+        if (auto it = outskirt_mats.find(fi); it != outskirt_mats.end()) mats.insert(mats.end(), it->second.begin(), it->second.end());
         for (const Tree &t : ts) {
             int want = (int)extra + (rng.uni() < extra - (float)(int)extra ? 1 : 0);
             float h0 = te.height_at(t.x, t.z);

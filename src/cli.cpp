@@ -348,11 +348,14 @@ int main(int argc, char **argv) {
                 for (size_t k = 0; k < 16 && k < d.size(); k++) std::snprintf(head + k * 2, 3, "%02x", d[k]);
             std::printf("%016llx %9u %s %s name %016llx folder %016llx\n", (unsigned long long)e.path_hash, e.size, head, nm.empty() ? "-" : nm.c_str(), (unsigned long long)e.name_hash, (unsigned long long)e.folder_hash);
         }
-    } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed]: more trees (formats/foliage.h)
+    } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed] [outskirts 0..1]: more trees (formats/foliage.h)
         FoliageOpts fo;
         if (argc - a > 3) fo.trees = (float)std::atof(argv[a + 3]);
         if (argc - a > 4) fo.seed = (uint32_t)std::atoi(argv[a + 4]);
+        if (argc - a > 5) fo.outskirts = (float)std::atof(argv[a + 5]);  // (forest where nobody goes: beyond the playing area, steep banks)
         fo.verbose = std::getenv("LS_VERBOSE") != nullptr;
+        if (const char *v = std::getenv("LS_OUTSKIRTS")) fo.outskirts = (float)std::atof(v);  // (0..1: forest beyond the playing area)
+        if (const char *v = std::getenv("LS_BANKS")) fo.banks = (float)std::atof(v);          // (0..1: of the steep banks' spots)
         std::vector<std::string> areas;
         if (std::string(argv[a + 2]) == "all") {
             for (int i = 0; i < 10; i++) {

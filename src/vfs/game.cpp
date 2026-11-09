@@ -116,6 +116,10 @@ std::vector<int> Game::read_order() const {
     return o;
 }
 
+std::string Game::container_path(int c) const {
+    return c >= 0 && c < (int)containers_.size() ? containers_[(size_t)c]->path : std::string();
+}
+
 std::string Game::display_name(const FileRef &f) const {
     std::string n = f.path.empty() ? "#" + hex64(f.hash) : f.path;
     if (f.container >= 0) n = containers_[f.container]->path + " : " + n;
