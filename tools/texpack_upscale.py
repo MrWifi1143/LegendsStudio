@@ -88,7 +88,7 @@ def merge_alpha(src, rgb_up, dst, size):
 
 
 def job(args):
-    kind, src, dst, size = args
+    kind, src, dst, size = args  # (kind by format: normal = BC5, mask = BC4 / R8 - formats/texture.cpp tex_pack_kind)
     try:
         (upscale_normal if kind == 'normal' else upscale_plain)(src, dst, size)
         return None

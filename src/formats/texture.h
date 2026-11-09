@@ -58,9 +58,9 @@ void bc7_encode_block(const uint8_t rgba[64], uint8_t out[16]);
 // named by this key - the recomps' textures.c hash_full of level 0's unswizzled block rows (layer 0, as mip_linear gives
 // them), | 1: the same bytes the runtime holds when the game uploads the texture. Keep the two in step.
 uint64_t tex_pack_key(const uint8_t *p, size_t n);
-// What a texture holds, for the upscaler: "color" (sRGB colour: AI upscaling is fine), "normal" (BC5 / normal-map names:
-// filter + renormalize), "mask" (one channel, or mask / roughness / layer-map names: plain filtering), "data" (other
-// linear RGBA: plain filtering), "hdr" (BC6H / float: not exported)
+// What a texture holds, by its format (names lie: "_windmask" is a 4-channel BC7): "color" (sRGB: AI upscaling is fine),
+// "normal" (BC5: filter + renormalize), "mask" (BC4 / R8, one channel: plain filtering), "data" (other linear: plain
+// filtering), "hdr" (BC6H / float: not exported)
 const char *tex_pack_kind(const TexInfo &ti, const TexFormat &f);
 
 // PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)

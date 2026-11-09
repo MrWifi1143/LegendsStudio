@@ -25,4 +25,18 @@ struct TexExportStats {
 bool texpack_export(Game &g, const std::string &out, long max, const std::string &part, TexExportStats &st,
                     const std::function<void(long)> &progress, std::string &err);
 
+// A pack's PNGs made GPU-ready: <pack>/textures/<key>.dds beside each <key>.png - BC5 where the original was BC5 (normal
+// maps), BC4 where it was BC4 / R8 (masks), BC7 for the rest (sRGB when the original was), all mips (normal maps renormalized per level) - so the recomp uploads
+// them as they are: no decoding, a quarter / an eighth of RGBA8's video memory. The kinds and sRGB come from
+// <pack>/manifest.tsv (tools/texpack_upscale.py writes it; else the export's). Existing .dds newer than their PNG are
+// kept. threads: 0 = all cores. progress(done, total) now and then.
+struct TexBuildStats {
+    long done = 0, kept = 0, failed = 0;
+};
+bool texpack_build(const std::string &pack, int threads, TexBuildStats &st, const std::function<void(long, long)> &progress,
+                   std::string &err);
+
+// BC4 (one channel, 8 bytes) of a 4x4 block of values
+void bc4_encode_block(const uint8_t v[16], uint8_t out[8]);
+
 }  // namespace ls

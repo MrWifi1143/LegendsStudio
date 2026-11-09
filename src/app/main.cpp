@@ -599,6 +599,20 @@ void apply_pending_folder() {
         return;
     }
     if (k == 10) { export_texture(g.tex_target, f); return; }
+    if (k == 13) {  // a texture pack's PNGs compressed (formats/texpack.h texpack_build)
+        g.busy = true;
+        logf("Compressing the texture pack %s (BC7 / BC5 / BC4 with mips, all cores)...", f.c_str());
+        std::thread([f] {
+            TexBuildStats st;
+            std::string err;
+            bool ok = texpack_build(f, 0, st, [](long d, long n) { logf("  %ld / %ld", d, n); }, err);
+            if (!ok) logf("Texture pack: %s", err.c_str());
+            else logf("Texture pack: %ld compressed, %ld up to date, %ld failed - copy its textures/ into <mods>/<name>/texpack/",
+                      st.done, st.kept, st.failed);
+            g.busy = false;
+        }).detach();
+        return;
+    }
     if (k == 12) {  // every texture, for a texture pack (formats/texpack.h)
         if (!g.game) return;
         g.busy = true;
@@ -703,6 +717,10 @@ void menu_bar(SDL_Window *win) {
             SDL_ShowOpenFileDialog(list_cb, nullptr, win, flt, 2, nullptr, false);
         }
         if (ImGui::MenuItem("Export all textures (for a texture pack)...")) SDL_ShowOpenFolderDialog(folder_cb, (void *)(intptr_t)12, win, nullptr, false);
+        if (ImGui::MenuItem("Compress a texture pack...")) SDL_ShowOpenFolderDialog(folder_cb, (void *)(intptr_t)13, win, nullptr, false);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A pack folder's textures/*.png made GPU-ready (.dds: BC7 / BC5 / BC4 with mips) - the recomp\n"
+                              "uploads those as they are: no decoding, a quarter of the video memory.");
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Every texture of the game as a PNG named by its key, with manifest.tsv (kind: colour / normal / mask).\n"
                               "Edit or upscale them (tools/texpack_upscale.py), then put the results in <mods>/<name>/texpack/:\n"

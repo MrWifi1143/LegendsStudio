@@ -101,6 +101,17 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: %s [--oodle lib] [--recomp dir] <romfs> info|ls|cat|names ...\n", argv[0]);
         return 2;
     }
+    if (!std::strcmp(argv[a], "texpackbuild")) {  // texpackbuild <pack folder> [threads]: its PNGs as GPU-ready .dds (formats/texpack.h)
+        TexBuildStats st;
+        std::string e;
+        if (!texpack_build(argv[a + 1], argc - a > 2 ? std::atoi(argv[a + 2]) : 0, st,
+                           [](long d, long n) { std::printf("  %ld / %ld\n", d, n), std::fflush(stdout); }, e)) {
+            std::fprintf(stderr, "%s\n", e.c_str());
+            return 1;
+        }
+        std::printf("%ld textures compressed, %ld up to date, %ld failed\n", st.done, st.kept, st.failed);
+        return st.failed && !st.done ? 1 : 0;
+    }
     if (!std::strcmp(argv[a], "zasave")) {  // zasave <save main> [place <level> x y z yaw] [get <name>]: Z-A's save (no game files needed)
         Bytes f;
         std::string e;

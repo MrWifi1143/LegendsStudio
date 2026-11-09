@@ -778,16 +778,12 @@ uint64_t tex_pack_key(const uint8_t *p, size_t n) {  // (the recomps' textures.c
 }
 
 const char *tex_pack_kind(const TexInfo &ti, const TexFormat &f) {
+    // (by the format alone: a name like "_windmask" on a 4-channel BC7 would have lost channels as a one-channel mask)
+    (void)ti;
     if (f.kind == TexFormat::BC6H || f.kind == TexFormat::R16F) return "hdr";
-    std::string n = ti.name;
-    for (char &c : n) c = (char)std::tolower((unsigned char)c);
-    auto has = [&](const char *s) { return n.find(s) != std::string::npos; };
-    if (f.kind == TexFormat::BC5 || has("nrm") || has("normal") || has("_nor")) return "normal";
-    if (f.kind == TexFormat::BC4 || f.kind == TexFormat::R8 || has("lym") || has("msk") || has("mask") || has("rgh") ||
-        has("rough") || has("mtl") || has("metal") || has("_ao") || has("hgt") || has("height") || has("_spc"))
-        return "mask";
-    if (f.srgb || has("alb") || has("col") || has("_bc")) return "color";
-    return "data";
+    if (f.kind == TexFormat::BC5) return "normal";
+    if (f.kind == TexFormat::BC4 || f.kind == TexFormat::R8) return "mask";
+    return f.srgb ? "color" : "data";
 }
 
 }  // namespace ls
