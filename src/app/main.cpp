@@ -33,6 +33,7 @@
 #include "animview.h"
 #include "formats/za_save.h"
 #include "formats/gltf.h"
+#include "formats/texpack.h"
 #include "formats/texture.h"
 #include "texcache.h"
 #include "formats/arceus_items.h"
@@ -598,6 +599,24 @@ void apply_pending_folder() {
         return;
     }
     if (k == 10) { export_texture(g.tex_target, f); return; }
+    if (k == 12) {  // every texture, for a texture pack (formats/texpack.h)
+        if (!g.game) return;
+        g.busy = true;
+        logf("Exporting every texture to %s (tens of thousands of PNGs: a while)...", f.c_str());
+        std::thread([f] {
+            TexExportStats st;
+            std::string err;
+            bool ok = texpack_export(*g.game, f, 0, "", st, [](long n) { logf("  %ld textures...", n); }, err);
+            if (!ok) logf("Texture export: %s", err.c_str());
+            else {
+                logf("Texture export: %ld textures (%ld colour, %ld normal, %ld mask, %ld data), %ld already there, %ld skipped -> %s",
+                     st.exported, st.kinds["color"], st.kinds["normal"], st.kinds["mask"], st.kinds["data"], st.dupes, st.skipped, f.c_str());
+                logf("Next: python tools/texpack_upscale.py \"%s\" <pack folder>, then the pack's textures/ into <mods>/<name>/texpack/", f.c_str());
+            }
+            g.busy = false;
+        }).detach();
+        return;
+    }
     if (k == 11) { replace_texture(g.tex_target, f); return; }
     if (k == 9) {  // import: options first
         g.import_file = f;
@@ -683,6 +702,11 @@ void menu_bar(SDL_Window *win) {
             static const SDL_DialogFileFilter flt[] = {{"Hash lists", "txt"}, {"All files", "*"}};
             SDL_ShowOpenFileDialog(list_cb, nullptr, win, flt, 2, nullptr, false);
         }
+        if (ImGui::MenuItem("Export all textures (for a texture pack)...")) SDL_ShowOpenFolderDialog(folder_cb, (void *)(intptr_t)12, win, nullptr, false);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Every texture of the game as a PNG named by its key, with manifest.tsv (kind: colour / normal / mask).\n"
+                              "Edit or upscale them (tools/texpack_upscale.py), then put the results in <mods>/<name>/texpack/:\n"
+                              "the recomp swaps them in when that mod is on.");
         if (ImGui::MenuItem("Discover file names", nullptr, false, !g.busy)) {
             g.busy = true;
             logf("Reading every file for the names they mention...");

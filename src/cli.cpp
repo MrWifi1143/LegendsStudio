@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +38,7 @@
 #include "formats/pokemon.h"
 #include "formats/quests.h"
 #include "formats/terrain.h"
+#include "formats/texpack.h"
 #include "formats/texture.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
@@ -1933,6 +1935,20 @@ int main(int argc, char **argv) {
         }
         for (auto &[k, c] : use) std::printf("%6d  %s\n", c, k.c_str());
         std::printf("%d files, %d textures decoded, %d failures\n", n, dec, fail);
+    } else if (cmd == "texexport" && argc - a > 2) {
+        // texexport <out dir> [max textures] [name part]: every texture of the game for a texture pack (formats/texpack.h:
+        // <out>/textures/<key>.png + manifest.tsv); then tools/texpack_upscale.py <out> <pack> makes the pack
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        TexExportStats st;
+        if (!texpack_export(g, argv[a + 2], argc - a > 3 ? std::atol(argv[a + 3]) : 0, argc - a > 4 ? argv[a + 4] : "", st,
+                            [](long n) { std::printf("  %ld textures...\n", n), std::fflush(stdout); }, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        std::printf("%ld texture files: %ld textures exported, %ld already exported (same content), %ld skipped, %ld unreadable\n",
+                    st.files, st.exported, st.dupes, st.skipped, st.failed);
+        for (auto &[k, n] : st.kinds) std::printf("  %s: %ld\n", k.c_str(), n);
     } else if (cmd == "tex" && argc - a > 3) {  // tex <file.bntx> <out.png>: a texture as PNG
         int fi = g.find(fnv1a64(argv[a + 2]));
         Bytes b;

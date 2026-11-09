@@ -54,6 +54,15 @@ bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w,
 // (rows of 4) -> 16 bytes. Good for smooth data (splat weights); the decoder gives back within a few steps of each value
 void bc7_encode_block(const uint8_t rgba[64], uint8_t out[16]);
 
+// Texture packs (cli texexport, tools/texpack_upscale.py, the recomps' runtime/nvn/vulkan/texpack.c): a replacement is
+// named by this key - the recomps' textures.c hash_full of level 0's unswizzled block rows (layer 0, as mip_linear gives
+// them), | 1: the same bytes the runtime holds when the game uploads the texture. Keep the two in step.
+uint64_t tex_pack_key(const uint8_t *p, size_t n);
+// What a texture holds, for the upscaler: "color" (sRGB colour: AI upscaling is fine), "normal" (BC5 / normal-map names:
+// filter + renormalize), "mask" (one channel, or mask / roughness / layer-map names: plain filtering), "data" (other
+// linear RGBA: plain filtering), "hdr" (BC6H / float: not exported)
+const char *tex_pack_kind(const TexInfo &ti, const TexFormat &f);
+
 // PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)
 bool png_read(const Bytes &file, std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, std::string &err);
 bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h);
