@@ -28,6 +28,7 @@
 #include "fb/reflection.h"
 #include "formats/material.h"
 #include "formats/level.h"
+#include "formats/foliage.h"
 #include "formats/gltf.h"
 #include "formats/importer.h"
 #include "formats/message.h"
@@ -329,6 +330,31 @@ int main(int argc, char **argv) {
             std::printf("  %-40s %-14s at %8.2f %8.2f %8.2f  %s\n", o.name.c_str(), o.type.c_str(), o.world[12], o.world[13], o.world[14], o.model.c_str());
         }
         for (size_t i = 0; i < lv.warnings.size() && i < 5; i++) std::printf("  warning: %s\n", lv.warnings[i].c_str());
+    } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed]: more trees (formats/foliage.h)
+        FoliageOpts fo;
+        if (argc - a > 3) fo.trees = (float)std::atof(argv[a + 3]);
+        if (argc - a > 4) fo.seed = (uint32_t)std::atoi(argv[a + 4]);
+        fo.verbose = std::getenv("LS_VERBOSE") != nullptr;
+        std::vector<std::string> areas;
+        if (std::string(argv[a + 2]) == "all") {
+            for (int i = 0; i < 10; i++) {
+                std::string ar = "ha_area0" + std::to_string(i);
+                if (g.find(fnv1a64("bin/field/terrain/" + ar + "/" + ar + "_terrain_table.bin")) >= 0) areas.push_back(ar);
+            }
+        } else areas.push_back(argv[a + 2]);
+        int total = 0;
+        for (const std::string &ar : areas) {
+            FoliageResult fr;
+            if (!foliage_area(g, ar, fo, fr, err)) { std::fprintf(stderr, "%s: %s\n", ar.c_str(), err.c_str()); continue; }
+            std::fputs(fr.log.c_str(), stdout);
+            if (g.mod().empty()) continue;  // (no --mod: a dry run)
+            for (auto &[path, data] : fr.out) {
+                int fi = g.find(fnv1a64(path));
+                if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            }
+            total += fr.added;
+        }
+        if (!g.mod().empty()) std::printf("%d trees added, written to %s\n", total, g.mod().c_str());
     } else if (cmd == "spawnset" && argc - a > 4) {  // --mod <dir> spawnset <Z-A spawner object | Arceus area:index> <row> <species> [min max]
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

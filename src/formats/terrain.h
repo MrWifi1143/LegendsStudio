@@ -35,7 +35,8 @@ struct TerrainChunk {
 class TerrainEdit {
 public:
     enum Mode { Raise, Lower, Smooth, Flatten };
-    bool load(Game &g, const std::string &area, std::string &err);
+    // (look_only: heights and ground layers only - no drawn maps, nothing to save: foliage placement)
+    bool load(Game &g, const std::string &area, std::string &err, bool look_only = false);
     bool loaded() const { return !chunks_.empty(); }
     const std::string &area() const { return area_; }
     // the brush at world x z: radius metres, strength metres (raise / lower: at the centre; smooth: 0..1 a pass;

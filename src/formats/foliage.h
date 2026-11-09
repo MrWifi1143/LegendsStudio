@@ -1,0 +1,35 @@
+// Lush Foliage: more trees in Arceus's forests, as data (a mod's romfs). Each area's trees are instancers beside its
+// terrain - <chunk>.trtrr {4 [{0 model, 1 [.trins]}]}, one .trins per model and map tile ("<chunk>_<model>_X6Z0_d0"):
+// {0 "SrtInstanceBuffer", 2 instance count, 4 {0 [ubyte]: 64-byte column-major matrices}}. foliage_area adds copies of
+// the area's trees beside the ones that are there: same model, same tile, a random turn and size, standing on the
+// terrain's height (TerrainEdit), on the same ground layer as the tree it copies (no trees on paths, sand or dirt), in
+// forests only (trees around already), clear of other trees, placed props and NPCs. The .trins files grow (a new
+// matrix vector appended, the table pointed at it, the count raised).
+#pragma once
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../vfs/game.h"
+
+namespace ls {
+
+struct FoliageOpts {
+    float trees = 1.5f;      // trees afterwards per tree before (1.5: half as many again)
+    uint32_t seed = 1;
+    bool shrubs = true;      // (plants_shrub* too)
+    float min_gap = 4.5f;    // metres between trunks, at least
+    float reach = 12.0f;     // a copy stands this far from its tree at most
+    float clear = 3.0f;      // metres kept free around props (beyond their own size) and NPCs
+    bool verbose = false;
+};
+
+struct FoliageResult {
+    int before = 0, added = 0, files = 0;
+    std::vector<std::pair<std::string, Bytes>> out;  // (the .trins files changed: path, new bytes)
+    std::string log;
+};
+
+bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, FoliageResult &r, std::string &err);
+
+}  // namespace ls

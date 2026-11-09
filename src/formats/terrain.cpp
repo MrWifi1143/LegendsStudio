@@ -29,7 +29,7 @@ void TerrainChunk::set_height(uint32_t x, uint32_t z, float m) {
     dirty = true;
 }
 
-bool TerrainEdit::load(Game &g, const std::string &area, std::string &err) {
+bool TerrainEdit::load(Game &g, const std::string &area, std::string &err, bool look_only) {
     *this = TerrainEdit();
     area_ = area;
     std::string tdir = "bin/field/terrain/" + area + "/";
@@ -43,9 +43,10 @@ bool TerrainEdit::load(Game &g, const std::string &area, std::string &err) {
             c.base = std::string(cs.string(ci));
             Bytes hm, nm;
             uint32_t w, h;
-            if (c.base.empty() || !read_path(g, c.base + ".trhf", c.hf, err) || !read_path(g, c.base + "_heightmap.bntx", hm, err) ||
-                !read_path(g, c.base + "_normalmap.bntx", nm, err) || !c.hmap.parse(hm, err) || !c.nmap.parse(nm, err) ||
-                !c.hmap.mip_linear(0, 0, 0, c.lh, w, h, err) || !c.nmap.mip_linear(0, 0, 0, c.ln, w, h, err))
+            if (c.base.empty() || !read_path(g, c.base + ".trhf", c.hf, err)) continue;
+            if (!look_only && (!read_path(g, c.base + "_heightmap.bntx", hm, err) || !read_path(g, c.base + "_normalmap.bntx", nm, err) ||
+                               !c.hmap.parse(hm, err) || !c.nmap.parse(nm, err) || !c.hmap.mip_linear(0, 0, 0, c.lh, w, h, err) ||
+                               !c.nmap.mip_linear(0, 0, 0, c.ln, w, h, err)))
                 continue;
             fb::Table r = fb::Table::root(fb::Buf{c.hf.data(), c.hf.size()});
             fb::Table cell = r.table(1);
@@ -54,8 +55,8 @@ bool TerrainEdit::load(Game &g, const std::string &area, std::string &err) {
             fb::Vec hv = r.vec(5);
             c.hv = hv.pos;
             // (the textures must be the heightfield's grid: one texel a sample)
-            if (c.nx < 2 || hv.count < c.nx * c.nz || c.hmap.tex[0].width != c.nx || c.hmap.tex[0].height != c.nz ||
-                c.nmap.tex[0].width != c.nx || c.nmap.tex[0].height != c.nz) { err = c.base + ": its maps aren't its heightfield's size"; continue; }
+            if (c.nx < 2 || hv.count < c.nx * c.nz || (!look_only && (c.hmap.tex[0].width != c.nx || c.hmap.tex[0].height != c.nz ||
+                c.nmap.tex[0].width != c.nx || c.nmap.tex[0].height != c.nz))) { err = c.base + ": its maps aren't its heightfield's size"; continue; }
             c.ox = ci * (c.nx - 1) * c.cx, c.oz = ri * (c.nz - 1) * c.cz;
             // its splat map (painting): both layers' blocks and their pixels
             Bytes sb;
