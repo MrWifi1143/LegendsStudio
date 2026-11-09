@@ -31,6 +31,7 @@ import numpy as np
 from PIL import Image
 
 MAX_SIDE = 8192  # (the recomps' texture limit stays far above; keeps a 4x of a 4096 map out)
+Image.MAX_IMAGE_PIXELS = None  # (our own exports: Real-ESRGAN's 4x of a 4096 map is 268 M pixels, over Pillow's bomb limit)
 
 
 def read_manifest(path):
@@ -149,7 +150,10 @@ def main():
                 if not os.path.exists(up):
                     errors.append(r['key'] + ': Real-ESRGAN wrote nothing')
                     continue
-                merge_alpha(r['src'], up, r['dst'], r['size'])
+                try:
+                    merge_alpha(r['src'], up, r['dst'], r['size'])
+                except Exception as e:  # (one bad file shouldn't throw away the rest of the batch)
+                    errors.append('%s: %s' % (r['key'], e))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
