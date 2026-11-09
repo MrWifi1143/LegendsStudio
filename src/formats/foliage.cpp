@@ -555,6 +555,13 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
         r.added += (int)(mats.size() / 16);
         r.files++;
         if (o.verbose) log("  %s: %u + %zu\n", lf.path.c_str(), count, mats.size() / 16);
+        {
+            FoliageResult::PatchOp op;
+            op.kind = 0, op.path = lf.path, op.mats = mats;
+            int pfi = g.find(fnv1a64(lf.path));
+            if (pfi >= 0) op.pack = g.container_path(g.files()[pfi].container);
+            r.ops.push_back(std::move(op));
+        }
         r.out.emplace_back(lf.path, std::move(nd));
     }
     // the new files: a copy of a file of that tree with only the new matrices, named for its tile; listed in its tree's
@@ -628,6 +635,13 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
             }
             uint32_t vrel = (uint32_t)(vp - slot);
             std::memcpy(tb.data() + slot, &vrel, 4);
+            {
+                FoliageResult::PatchOp op;
+                op.kind = 1, op.path = dir + nname, op.tmpl = tf.path, op.model = model, op.trtrr = tpath, op.mats = mats;
+                int pfi = g.find(fnv1a64(tf.path));
+                if (pfi >= 0) op.pack = g.container_path(g.files()[pfi].container);
+                r.ops.push_back(std::move(op));
+            }
             r.new_files.emplace_back(dir + nname, std::move(nd));
             if (r.sibling.empty()) r.sibling = tf.path;
             r.added_trees += (int)cnt, nadded++;
@@ -639,6 +653,28 @@ bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, Foliag
     }
     log("%s: %d trees added (%d tries; turned away: tile %d, ground %d, gap %d, props %d, not a forest %d, other ground %d)\n",
         area.c_str(), r.added, tried, why[0], why[1], why[2], why[3], why[4], why[5]);
+    return true;
+}
+
+bool foliage_write_patch(const std::string &file, const std::vector<FoliageResult::PatchOp> &ops, std::string &err) {
+    Bytes b;
+    auto u8 = [&](uint8_t v) { b.push_back(v); };
+    auto u32 = [&](uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> (8 * i))); };
+    auto str = [&](const std::string &s) {
+        uint16_t n = (uint16_t)s.size();
+        b.push_back((uint8_t)n), b.push_back((uint8_t)(n >> 8));
+        b.insert(b.end(), s.begin(), s.end());
+    };
+    b.insert(b.end(), {'L', 'F', 'T', '1'});
+    u32((uint32_t)ops.size());
+    for (const auto &op : ops) {
+        if (op.pack.empty()) { err = op.path + ": its pack isn't known"; return false; }
+        u8((uint8_t)op.kind), str(op.pack), str(op.path), str(op.tmpl), str(op.model), str(op.trtrr);
+        u32((uint32_t)(op.mats.size() / 16));
+        const uint8_t *m = (const uint8_t *)op.mats.data();
+        b.insert(b.end(), m, m + op.mats.size() * 4);
+    }
+    if (!write_file(file, b.data(), b.size())) { err = "can't write " + file; return false; }
     return true;
 }
 

@@ -353,6 +353,8 @@ int main(int argc, char **argv) {
         if (argc - a > 3) fo.trees = (float)std::atof(argv[a + 3]);
         if (argc - a > 4) fo.seed = (uint32_t)std::atoi(argv[a + 4]);
         if (argc - a > 5) fo.outskirts = (float)std::atof(argv[a + 5]);  // (forest where nobody goes: beyond the playing area, steep banks)
+        std::string patch_out = argc - a > 6 ? argv[a + 6] : "";         // (a patch for the recomp's --build-trees: no game data)
+        std::vector<FoliageResult::PatchOp> all_ops;
         fo.verbose = std::getenv("LS_VERBOSE") != nullptr;
         if (const char *v = std::getenv("LS_OUTSKIRTS")) fo.outskirts = (float)std::atof(v);  // (0..1: forest beyond the playing area)
         if (const char *v = std::getenv("LS_BANKS")) fo.banks = (float)std::atof(v);          // (0..1: of the steep banks' spots)
@@ -368,6 +370,7 @@ int main(int argc, char **argv) {
             FoliageResult fr;
             if (!foliage_area(g, ar, fo, fr, err)) { std::fprintf(stderr, "%s: %s\n", ar.c_str(), err.c_str()); continue; }
             std::fputs(fr.log.c_str(), stdout);
+            all_ops.insert(all_ops.end(), fr.ops.begin(), fr.ops.end());
             if (g.mod().empty()) continue;  // (no --mod: a dry run)
             for (auto &[path, data] : fr.out) {
                 int fi = g.find(fnv1a64(path));
@@ -377,6 +380,12 @@ int main(int argc, char **argv) {
             total += fr.added;
         }
         if (!g.mod().empty()) std::printf("%d trees added, written to %s\n", total, g.mod().c_str());
+        if (!patch_out.empty()) {
+            if (!foliage_write_patch(patch_out, all_ops, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            size_t trees = 0;
+            for (auto &op : all_ops) trees += op.mats.size() / 16;
+            std::printf("patch: %zu operations, %zu trees -> %s\n", all_ops.size(), trees, patch_out.c_str());
+        }
     } else if (cmd == "spawnset" && argc - a > 4) {  // --mod <dir> spawnset <Z-A spawner object | Arceus area:index> <row> <species> [min max]
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

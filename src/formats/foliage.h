@@ -36,9 +36,21 @@ struct FoliageResult {
     std::vector<std::pair<std::string, Bytes>> out;    // (the files changed - .trins grown, the .trtrr: path, new bytes)
     std::vector<std::pair<std::string, Bytes>> new_files;  // (new .trins - the outskirts' tiles that had none of that tree)
     std::string sibling;                               // (an existing file of their folder: Game::add_mod_files)
+    // the same as a patch of the game's files - only the trees' matrices and file names (no game data): what the
+    // recomp's --build-trees applies to the player's own files (foliage_write_patch)
+    struct PatchOp {
+        int kind = 0;               // 0: these matrices appended to the existing file path; 1: path made new from tmpl (a
+                                    // file of the same tree), listed in model's group of trtrr
+        std::string pack, path, tmpl, model, trtrr;
+        std::vector<float> mats;
+    };
+    std::vector<PatchOp> ops;
     std::string log;
 };
 
 bool foliage_area(Game &g, const std::string &area, const FoliageOpts &o, FoliageResult &r, std::string &err);
+// "LFT1", u32 ops, each {u8 kind, str pack, str path, str tmpl, str model, str trtrr, u32 trees, f32[16] each}; str =
+// u16 length + bytes. The recomp's runtime/oodle_server.c (--build-trees) reads it.
+bool foliage_write_patch(const std::string &file, const std::vector<FoliageResult::PatchOp> &ops, std::string &err);
 
 }  // namespace ls
