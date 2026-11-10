@@ -99,6 +99,13 @@ struct Grower {
 
 bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape, Bytes &out,
           std::vector<size_t> &copies, std::string &err, const Bytes *extra, const std::vector<int> &path) {
+    std::vector<Step> steps;
+    for (int f : path) steps.push_back({f, -1});
+    return grow_at(in, steps, vf, idx, shape, out, copies, err, extra);
+}
+
+bool grow_at(const Bytes &in, const std::vector<Step> &path, int vf, const std::vector<uint32_t> &idx, const GrowShape &shape,
+             Bytes &out, std::vector<size_t> &copies, std::string &err, const Bytes *extra) {
     Grower g{in, {}, {}, {}, {}};
     if (in.size() < 8) { err = "too small"; return false; }
     size_t root = g.u32(0);
@@ -108,7 +115,7 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
     g.f.resize(4);
     size_t at = 0, nroot = 0, lfo = 0;
     for (size_t level = 0; level <= path.size(); level++) {
-        int fid = level < path.size() ? path[level] : vf;
+        int fid = level < path.size() ? path[level].field : vf;
         size_t rvt = root - g.i32(root);
         if (rvt + 4 > in.size()) { err = "a bad vtable"; return false; }
         uint16_t rvs = g.u16(rvt);
@@ -123,6 +130,21 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
         at = nroot + lfo;
         root = root + lfo + g.u32(root + lfo);
         if (root + 4 > in.size()) { err = "a table out of the file"; return false; }
+        if (int ei = path[level].index; ei >= 0) {  // (an entry of a list: the list copied - its other entries pointing
+            size_t ol = root;                       // at the old ones - and this entry's table copied next)
+            uint32_t on = g.u32(ol);
+            if ((uint32_t)ei >= on || ol + 4 + 4ull * on > in.size()) { err = "no such entry on the path"; return false; }
+            g.align(4);
+            size_t cl = g.f.size();
+            g.f.resize(cl + 4 + 4 * on);
+            g.put32(cl, on);
+            g.put32(at, (uint32_t)(cl - at));
+            for (uint32_t k = 0; k < on; k++)
+                if (k != (uint32_t)ei) g.to_old.push_back({cl + 4 + 4 * k, ol + 4 + 4 * k + g.u32(ol + 4 + 4 * k)});
+            at = cl + 4 + 4 * (size_t)ei;
+            root = ol + 4 + 4 * (size_t)ei + g.u32(ol + 4 + 4 * (size_t)ei);
+            if (root + 4 > in.size()) { err = "a table out of the file"; return false; }
+        }
     }
     size_t list = root + lfo + g.u32(root + lfo);
     uint32_t n = g.u32(list);
@@ -178,19 +200,36 @@ bool grow(const Bytes &in, int vf, const std::vector<uint32_t> &idx, const GrowS
     return true;
 }
 
-bool remove_entry(Bytes &b, int vf, uint32_t idx, std::string &err) {
+bool remove_entry(Bytes &b, int vf, uint32_t idx, std::string &err) { return remove_at(b, {}, vf, idx, err); }
+
+bool remove_at(Bytes &b, const std::vector<Step> &path, int vf, uint32_t idx, std::string &err) {
     auto u32 = [&b](size_t o) { uint32_t v; std::memcpy(&v, b.data() + o, 4); return v; };
     auto put = [&b](size_t o, uint32_t v) { std::memcpy(b.data() + o, &v, 4); };
     if (b.size() < 8) { err = "too small"; return false; }
     size_t root = u32(0);
     if (root + 4 > b.size()) { err = "no root"; return false; }
+    for (const Step &st : path) {  // (down to the table holding the list)
+        int32_t vo;
+        std::memcpy(&vo, b.data() + root, 4);
+        size_t vt = root - vo;
+        uint16_t vs = 0, fo = 0;
+        if (vt + 4 <= b.size()) std::memcpy(&vs, b.data() + vt, 2);
+        if (4 + 2 * st.field < vs) std::memcpy(&fo, b.data() + vt + 4 + 2 * st.field, 2);
+        if (!fo) { err = "no table on the path"; return false; }
+        root = root + fo + u32(root + fo);
+        if (st.index >= 0) {
+            if (root + 4 > b.size() || (uint32_t)st.index >= u32(root)) { err = "no such entry on the path"; return false; }
+            root = root + 4 + 4 * (size_t)st.index + u32(root + 4 + 4 * (size_t)st.index);
+        }
+        if (root + 4 > b.size()) { err = "a table out of the file"; return false; }
+    }
     int32_t so;
     std::memcpy(&so, b.data() + root, 4);
     size_t rvt = root - so;
     uint16_t rvs, lfo = 0;
     std::memcpy(&rvs, b.data() + rvt, 2);
     if (4 + 2 * vf < rvs) std::memcpy(&lfo, b.data() + rvt + 4 + 2 * vf, 2);
-    if (!lfo) { err = "the root has no such list"; return false; }
+    if (!lfo) { err = "the table has no such list"; return false; }
     size_t list = root + lfo + u32(root + lfo);
     uint32_t n = list + 4 <= b.size() ? u32(list) : 0;
     if (idx >= n || list + 4 + 4ull * n > b.size()) { err = "no such entry"; return false; }

@@ -5,6 +5,7 @@
 #include <SDL3/SDL_opengl.h>
 
 #include <algorithm>
+#include <functional>
 #include <atomic>
 #include <cctype>
 #include <cstdarg>
@@ -945,6 +946,8 @@ void timeline_tab() {
     ImGui::TextDisabled("%u frames (%.1f s at 30), %zu tracks%s", tl.length, tl.length / 30.0f, tl.tracks.size(), g.sel_dirty ? " - changed (not saved)" : "");
     for (const std::string &s : tl.scenes) ImGui::TextDisabled("scene %s", s.c_str());
     static int open_clip = -1;
+    static int of = -2;
+    if (of != g.selected) of = g.selected, open_clip = -1;  // (another file: nothing picked)
     float w = ImGui::GetContentRegionAvail().x, label_w = std::min(220.0f, w * 0.35f), bar_w = std::max(50.0f, w - label_w - 8);
     float row = ImGui::GetTextLineHeight() + 4, scale = tl.length ? bar_w / (float)tl.length : 1;
     ImGui::BeginChild("##tl", ImVec2(0, std::min(420.0f, (tl.tracks.size() + 1) * row + 12)), ImGuiChildFlags_Borders);
@@ -973,12 +976,62 @@ void timeline_tab() {
         ImGui::Dummy(ImVec2(1, 0));
     }
     ImGui::EndChild();
-    // the clip clicked: its frames (Enter applies), its parameters' names
+    // a structural edit (a clip or track copied / removed): the whole file before and after on the undo stack; the
+    // clip picked afterwards (-1: none)
+    auto restructure = [](const char *what, const std::function<bool(Bytes &, std::string &)> &fn, const std::function<int(const Timeline &)> &pick) {
+        Bytes before = g.sel_edit, after = g.sel_edit;
+        std::string err;
+        if (!fn(after, err)) { logf("Timeline: %s failed: %s", what, err.c_str()); return; }
+        g.sel_edit = after, g.sel_dirty = true;
+        Timeline n;
+        n.parse(g.sel_edit);
+        open_clip = pick(n);
+        int s = g.selected;
+        undo_stack().push({what, UndoOwner::Table, [s, before] { if (g.selected == s) g.sel_edit = before, g.sel_dirty = true, open_clip = -1; },
+                           [s, after] { if (g.selected == s) g.sel_edit = after, g.sel_dirty = true, open_clip = -1; }});
+    };
+    // the clip clicked: its frames (Enter applies), its parameters' names; copy / delete it or its track
     ci = 0;
-    for (const TlTrack &tr : tl.tracks)
-        for (const TlClip &c : tr.clips) {
+    for (size_t t = 0; t < tl.tracks.size(); t++)
+        for (const TlClip &c : tl.tracks[t].clips) {
+            const TlTrack &tr = tl.tracks[t];
             if (ci++ != open_clip) continue;
             ImGui::SeparatorText((c.command + "  " + c.target).c_str());
+            const int ti = (int)t, lane = c.lane, idx = c.index;
+            if (ImGui::Button("Copy clip")) {  // (the copy: at the end of its lane, picked)
+                int lane_n = 0;
+                for (const TlClip &k : tr.clips) lane_n += k.lane == lane;
+                restructure("copy clip", [&](Bytes &b, std::string &e) { return timeline_copy_clip(b, ti, lane, idx, e); }, [&](const Timeline &n) {
+                    int k = 0;
+                    for (size_t u = 0; u < n.tracks.size(); u++)
+                        for (const TlClip &x : n.tracks[u].clips) {
+                            if ((int)u == ti && x.lane == lane && x.index == lane_n) return k;
+                            k++;
+                        }
+                    return -1;
+                });
+                return;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Delete clip")) {
+                restructure("delete clip", [&](Bytes &b, std::string &e) { return timeline_remove_clip(b, ti, lane, idx, e); }, [](const Timeline &) { return -1; });
+                return;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Copy track")) {  // (the copy: the last track, its first clip picked)
+                restructure("copy track", [&](Bytes &b, std::string &e) { return timeline_copy_track(b, ti, e); }, [](const Timeline &n) {
+                    int k = 0;
+                    for (size_t u = 0; u + 1 < n.tracks.size(); u++) k += (int)n.tracks[u].clips.size();
+                    return n.tracks.empty() || n.tracks.back().clips.empty() ? -1 : k;
+                });
+                return;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Delete track")) {
+                restructure("delete track", [&](Bytes &b, std::string &e) { return timeline_remove_track(b, ti, e); }, [](const Timeline &) { return -1; });
+                return;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s, with its %zu clips", tr.name.c_str(), tr.clips.size());
             for (int k = 0; k < 2; k++) {
                 size_t at = k ? c.at_end : c.at_start;
                 int v = (int)(k ? c.end : c.start);

@@ -16,6 +16,7 @@ struct TlClip {
     uint32_t start = 0, end = 0;
     size_t at_start = 0, at_end = 0;  // (where the frames sit in the file; 0 absent)
     std::vector<std::string> params;
+    int lane = 0, index = 0;  // (its place: the track's lane, its place in that lane's clips)
 };
 struct TlTrack { std::string name; uint32_t kind = 0; std::vector<TlClip> clips; };
 struct Timeline {
@@ -24,5 +25,13 @@ struct Timeline {
     std::vector<TlTrack> tracks;
     bool parse(const Bytes &b);
 };
+
+// Edits of a timeline file (b changed; parse it again after). A copy goes at the end of its list, with its own name,
+// frames and (a track's) lanes and clips - their parameters shared with the original's, as the game only reads them.
+// A removed entry's data stays in the file, unreferenced. The tracks / clips as Timeline::parse numbers them.
+bool timeline_copy_clip(Bytes &b, int track, int lane, int clip, std::string &err);
+bool timeline_remove_clip(Bytes &b, int track, int lane, int clip, std::string &err);
+bool timeline_copy_track(Bytes &b, int track, std::string &err);
+bool timeline_remove_track(Bytes &b, int track, std::string &err);
 
 }  // namespace ls

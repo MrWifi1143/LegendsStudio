@@ -48,8 +48,10 @@
 #include "formats/evrun.h"
 #include "formats/luadec.h"
 #include "formats/bseq.h"
+#include "formats/trtml.h"
 #include "formats/lua54c.h"
 #include "formats/luadec54.h"
+#include "vfs/nso.h"
 #include "formats/za_lua.h"
 #include "formats/za_save.h"
 #include "formats/scene.h"
@@ -79,15 +81,19 @@ static uint64_t npc_speaker(Game &g, const std::string &npc) {
     return 0;
 }
 
-static std::string names_default_pla() {
+static std::string config_dir() {  // (the editor's folder, as app/settings.cpp has it: %APPDATA% on Windows)
+#ifdef _WIN32
+    const char *b = std::getenv("APPDATA");
+    return std::string(b ? b : ".") + "/LegendsStudio";
+#else
     const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
-    return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/names_pla.txt";
+    return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio";
+#endif
 }
 
-static std::string names_default() {  // (the editor's remembered names, if any)
-    const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
-    return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/names_za.txt";  // (Z-A)
-}
+static std::string names_default_pla() { return config_dir() + "/names_pla.txt"; }
+
+static std::string names_default() { return config_dir() + "/names_za.txt"; }  // (the editor's remembered names, if any: Z-A)
 
 int main(int argc, char **argv) {
     std::string oodle, recomp, mod;
@@ -144,8 +150,7 @@ int main(int argc, char **argv) {
     if (!g.open(argv[a], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     if (!mod.empty()) g.set_mod(mod);
     if (recomp.empty() && oodle.empty()) {  // (no --recomp: the editor's recomp folder for this game, as the GUI uses it)
-        const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
-        std::ifstream in((x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/settings.ini");
+        std::ifstream in(config_dir() + "/settings.ini");
         const char *want = g.kind() == GameKind::Arceus ? "recomp_pla" : "recomp_za";
         for (std::string line; std::getline(in, line);) {
             size_t eq = line.find('=');
@@ -161,6 +166,25 @@ int main(int argc, char **argv) {
         size_t named = 0;
         for (const FileRef &f : g.files()) named += !f.path.empty();
         std::printf("%s: %zu files, %zu named\n", game_title(g.kind()), g.files().size(), named);
+    } else if (cmd == "discover") {  // discover: every file (and the game's code) read for the paths it names - the GUI's Tools > Discover names, saved where it keeps them
+        std::string nf = g.kind() == GameKind::Arceus ? names_default_pla() : names_default();
+        g.names().load_list(nf);
+        auto has = [&](uint64_t h) { return g.has_hash(h); };
+        size_t found = 0, read = 0, failed = 0;
+        for (int i : g.read_order()) {
+            Bytes b;
+            if (!g.read(g.files()[i], b, err)) { failed++; continue; }
+            read++, found += g.names().discover(b.data(), b.size(), has);
+        }
+        Bytes img;
+        if (nso_image(g.romfs() + "/../exefs/main", img, err)) found += g.names().discover(img.data(), img.size(), has);
+        else std::fprintf(stderr, "(the game's code: %s)\n", err.c_str());
+        found += g.names().expand(has);
+        g.refresh_names();
+        if (g.kind() == GameKind::ZA) found += g.follow_scenes();
+        std::filesystem::create_directories(config_dir());
+        g.names().save(nf);
+        std::printf("%zu files read, %zu unreadable, %zu new names -> %s\n", read, failed, found, nf.c_str());
     } else if (cmd == "ls") {
         const char *filt = argc - a > 2 ? argv[a + 2] : nullptr;
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());  // (the editor's known names)
@@ -319,7 +343,8 @@ int main(int argc, char **argv) {
             if (load_model(g, m, md, err)) {
                 ok++, tris += md.idx.size() / 3;
                 if (std::getenv("LS_MATERIALS")) {
-                    std::printf("  %s: %.0fx%.0fx%.0f m\n", m.c_str(), md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2]);
+                    std::printf("  %s: %.0fx%.0fx%.0f m (%.2f %.2f %.2f .. %.2f %.2f %.2f)\n", m.c_str(), md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2],
+                                md.lo[0], md.lo[1], md.lo[2], md.hi[0], md.hi[1], md.hi[2]);
                     for (const MeshPart &p : md.parts) std::printf("      %-40s %u tris\n", p.material.c_str(), p.count / 3);
                 }
             }
@@ -1729,6 +1754,115 @@ int main(int argc, char **argv) {
         Bseq back;
         back.parse(b, err);
         std::printf("command %zu now %u-%u %s - saved\n", ci, back.cmds[ci].start, back.cmds[ci].end, bseq_summary(b.data() + back.cmds[ci].at_data, back.cmds[ci].size).c_str());
+    } else if (cmd == "timeline" && argc - a > 2) {  // timeline <.trtml>: a Z-A cutscene's tracks and clips (track/lane/clip numbers for tlset)
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        Timeline tl;
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], b, err) || !tl.parse(b)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        std::printf("%u frames, %zu tracks\n", tl.length, tl.tracks.size());
+        for (size_t t = 0; t < tl.tracks.size(); t++) {
+            std::printf("track %zu %s (kind %u)\n", t, tl.tracks[t].name.c_str(), tl.tracks[t].kind);
+            for (const TlClip &c : tl.tracks[t].clips)
+                std::printf("  %zu/%d/%d  %5u-%-5u %-40s %s\n", t, c.lane, c.index, c.start, c.end, c.command.c_str(), c.target.c_str());
+        }
+    } else if (cmd == "tlset" && argc - a > 4) {  // --mod <dir> tlset <.trtml> copyclip|rmclip <track> <lane> <clip> | copytrack|rmtrack <track>: saved
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], b, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        std::string op = argv[a + 3];
+        int t = std::atoi(argv[a + 4]), l = argc - a > 5 ? std::atoi(argv[a + 5]) : 0, c = argc - a > 6 ? std::atoi(argv[a + 6]) : 0;
+        bool ok = op == "copyclip" && argc - a > 6 ? timeline_copy_clip(b, t, l, c, err)
+                : op == "rmclip" && argc - a > 6   ? timeline_remove_clip(b, t, l, c, err)
+                : op == "copytrack"                ? timeline_copy_track(b, t, err)
+                : op == "rmtrack"                  ? timeline_remove_track(b, t, err)
+                                                   : (err = "copyclip|rmclip <track> <lane> <clip> | copytrack|rmtrack <track>", false);
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.write_mod(g.files()[(size_t)fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Timeline back;
+        back.parse(b);
+        size_t clips = 0;
+        for (const TlTrack &tr : back.tracks) clips += tr.clips.size();
+        std::printf("%s: now %zu tracks, %zu clips - saved\n", op.c_str(), back.tracks.size(), clips);
+    } else if (cmd == "tltest") {  // tltest: every timeline's edits checked - a clip copied / removed, a track copied / removed, a copy's frames apart
+        g.names().load_list(names_default());
+        g.refresh_names();
+        auto same = [](const TlClip &x, const TlClip &y) {
+            return x.target == y.target && x.command == y.command && x.start == y.start && x.end == y.end && x.params == y.params;
+        };
+        auto same_track = [&](const TlTrack &x, const TlTrack &y) {
+            if (x.name != y.name || x.kind != y.kind || x.clips.size() != y.clips.size()) return false;
+            for (size_t i = 0; i < x.clips.size(); i++) if (!same(x.clips[i], y.clips[i]) || x.clips[i].lane != y.clips[i].lane) return false;
+            return true;
+        };
+        size_t files = 0, tests = 0, bad = 0;
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trtml")) continue;
+            Bytes b;
+            Timeline tl;
+            if (!g.read(f, b, err) || !tl.parse(b) || tl.tracks.empty()) continue;
+            files++;
+            auto fail = [&](const char *what, size_t t) { bad++; std::printf("FAIL %s: %s (track %zu) %s\n", f.path.c_str(), what, t, err.c_str()); };
+            for (size_t t = 0; t < tl.tracks.size(); t++) {
+                const TlTrack &tr = tl.tracks[t];
+                if (tr.clips.empty()) continue;
+                // the track's last clip copied: one more in its lane, right after it, the same; the rest as they were
+                const TlClip &c = tr.clips.back();
+                Bytes e = b;
+                Timeline x;
+                tests++;
+                if (!timeline_copy_clip(e, (int)t, c.lane, c.index, err) || !x.parse(e) || x.tracks.size() != tl.tracks.size()) { fail("copyclip", t); continue; }
+                bool ok = x.tracks[t].clips.size() == tr.clips.size() + 1;
+                for (size_t u = 0; u < tl.tracks.size() && ok; u++) if (u != t) ok = same_track(x.tracks[u], tl.tracks[u]);
+                const TlClip *nc = nullptr;
+                for (const TlClip &k : x.tracks[t].clips) if (k.lane == c.lane && k.index == c.index + 1) nc = &k;
+                ok = ok && nc && same(*nc, c);
+                if (ok && nc->at_start) {  // its frames apart: the copy's start changed, the original's kept
+                    uint32_t v = c.start + 7;
+                    std::memcpy(e.data() + nc->at_start, &v, 4);
+                    Timeline y;
+                    y.parse(e);
+                    const TlClip *orig = nullptr, *copy = nullptr;
+                    for (const TlClip &k : y.tracks[t].clips) {
+                        if (k.lane == c.lane && k.index == c.index) orig = &k;
+                        if (k.lane == c.lane && k.index == c.index + 1) copy = &k;
+                    }
+                    ok = orig && copy && orig->start == c.start && copy->start == v;
+                }
+                if (!ok) { fail("copyclip result", t); continue; }
+                // ... and removed again: as it was
+                tests++;
+                if (!timeline_remove_clip(e, (int)t, c.lane, c.index + 1, err) || !x.parse(e)) { fail("rmclip", t); continue; }
+                ok = x.tracks.size() == tl.tracks.size();
+                for (size_t u = 0; u < tl.tracks.size() && ok; u++) ok = u == t ? x.tracks[u].clips.size() == tr.clips.size() : same_track(x.tracks[u], tl.tracks[u]);
+                if (!ok) fail("rmclip result", t);
+                // the original removed: one clip fewer, the rest the same
+                Bytes r = b;
+                tests++;
+                if (!timeline_remove_clip(r, (int)t, c.lane, c.index, err) || !x.parse(r) || x.tracks[t].clips.size() + 1 != tr.clips.size()) fail("rmclip original", t);
+            }
+            {  // the first track copied (its own clips: one edited, the original's kept) and the first removed
+                Bytes e = b;
+                Timeline x;
+                tests++;
+                bool ok = timeline_copy_track(e, 0, err) && x.parse(e) && x.tracks.size() == tl.tracks.size() + 1 && same_track(x.tracks.back(), tl.tracks[0]);
+                for (size_t u = 0; u < tl.tracks.size() && ok; u++) ok = same_track(x.tracks[u], tl.tracks[u]);
+                if (ok && !x.tracks.back().clips.empty() && x.tracks.back().clips[0].at_start) {
+                    uint32_t v = tl.tracks[0].clips[0].start + 5;
+                    std::memcpy(e.data() + x.tracks.back().clips[0].at_start, &v, 4);
+                    Timeline y;
+                    y.parse(e);
+                    ok = y.tracks[0].clips[0].start == tl.tracks[0].clips[0].start && y.tracks.back().clips[0].start == v;
+                }
+                if (!ok) fail("copytrack", 0);
+                Bytes r = b;
+                tests++;
+                ok = timeline_remove_track(r, 0, err) && x.parse(r) && x.tracks.size() + 1 == tl.tracks.size();
+                for (size_t u = 1; u < tl.tracks.size() && ok; u++) ok = same_track(x.tracks[u - 1], tl.tracks[u]);
+                if (!ok) fail("rmtrack", 0);
+            }
+        }
+        std::printf("%zu timelines, %zu edits checked, %zu failed\n", files, tests, bad);
     } else if (cmd == "terraininfo" && argc - a > 2) {  // terraininfo <Arceus area>: its chunks, the first one's material (its layers)
         TerrainEdit &te = terrain_edit();
         if (!te.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

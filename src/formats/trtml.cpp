@@ -1,6 +1,7 @@
 #include "trtml.h"
 
 #include "../fb/flatbuf.h"
+#include "../fb/grow.h"
 
 namespace ls {
 
@@ -31,6 +32,7 @@ bool Timeline::parse(const Bytes &b) {
                 TlClip clip;
                 clip.target = std::string(ct.string(0)), clip.command = std::string(ct.string(1));
                 clip.start = ct.scalar<uint32_t>(2), clip.end = ct.scalar<uint32_t>(3);
+                clip.lane = (int)l, clip.index = (int)c;
                 if (uint16_t fo = ct.field_off(2)) clip.at_start = ct.pos + fo;
                 if (uint16_t fo = ct.field_off(3)) clip.at_end = ct.pos + fo;
                 fb::Vec ps = ct.vec(9);
@@ -42,5 +44,43 @@ bool Timeline::parse(const Bytes &b) {
     }
     return true;
 }
+
+// what a copy gets of its own: a clip {0 target, 1 command (strings), 2 start, 3 end, 4 / 5 flags, 9 [param]};
+// a track {0 name, 2 [lane {2 [clip]}], 3 [{name, name}] (shared), 5 kind}
+static fb::GrowShape clip_shape() {
+    fb::GrowShape c;
+    c.strs = {0, 1}, c.share = {9};
+    return c;
+}
+
+static fb::GrowShape track_shape() {
+    fb::GrowShape clips = clip_shape();
+    clips.list = true;
+    fb::GrowShape lanes;
+    lanes.list = true, lanes.deep[2] = clips;
+    fb::GrowShape t;
+    t.strs = {0}, t.share = {3}, t.deep[2] = lanes;
+    return t;
+}
+
+static bool grown(Bytes &b, const std::vector<fb::Step> &path, int vf, uint32_t idx, const fb::GrowShape &sh, std::string &err) {
+    Bytes out;
+    std::vector<size_t> made;
+    if (!fb::grow_at(b, path, vf, {idx}, sh, out, made, err)) return false;
+    b = std::move(out);
+    return true;
+}
+
+bool timeline_copy_clip(Bytes &b, int track, int lane, int clip, std::string &err) {
+    return grown(b, {{0, track}, {2, lane}}, 2, (uint32_t)clip, clip_shape(), err);
+}
+
+bool timeline_remove_clip(Bytes &b, int track, int lane, int clip, std::string &err) {
+    return fb::remove_at(b, {{0, track}, {2, lane}}, 2, (uint32_t)clip, err);
+}
+
+bool timeline_copy_track(Bytes &b, int track, std::string &err) { return grown(b, {}, 0, (uint32_t)track, track_shape(), err); }
+
+bool timeline_remove_track(Bytes &b, int track, std::string &err) { return fb::remove_at(b, {}, 0, (uint32_t)track, err); }
 
 }  // namespace ls
