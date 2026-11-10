@@ -125,6 +125,13 @@ ZaEvents &za_events();  // (the open game's)
 // it would take: -1 none)
 bool za_holds(const std::vector<ZaGroup> &groups, const StoryState &s);
 int za_trigger_rule(const ZaTrigger &t, const StoryState &s);
+// a Z-A walk route: talking to npc (its scene object name, "npc_A03_z02_02_0006") runs a new event, name, walking it
+// through pts in turn (the game's FObj_Move_To_PosXYZ, each waited for; run: faster). The trigger: a copy of a plain
+// talk trigger (one rule, no conditions, one event run) pointed at the NPC and the new event; the event: a copy of
+// that trigger's event, its OnCreate (the objects it controls) and mainBody written. Both into the mod on save
+// (za_events() / za_lua() save). The body's Lua returned in body.
+bool za_walk_route(Game &g, const std::string &npc, const std::string &name, const std::vector<std::array<float, 3>> &pts,
+                   bool run, std::string &body, std::string &err);
 const char *za_kind_name(uint32_t kind);  // (nullptr: not worked out)
 const char *za_cmd_name(uint32_t id);
 

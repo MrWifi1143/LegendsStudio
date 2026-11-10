@@ -6,6 +6,7 @@
 #include "../formats/quests.h"
 #include "../formats/terrain.h"
 #include "../formats/za_events.h"
+#include "../formats/za_lua.h"
 
 #include "evplay.h"
 
@@ -823,6 +824,12 @@ void LevelView::add_menu_items(Game &g, const float at[3]) {
         ImGui::SetItemTooltip("A new zone here (3 m), and a trigger: walking in shows a new line. Edit both in the Events panel\n"
                               "(turn on the level view's Events to see it): run an event instead, change when...");
     }
+    if (!pla) {  // (Z-A: a selected NPC spawner's walk route)
+        bool npc = sel_ >= 0 && level_->objects[sel_].type == "npc";
+        std::string wl = npc ? "Walk route for " + level_->objects[sel_].name + "..." : "Walk route (select an NPC)";
+        if (ImGui::MenuItem(wl.c_str(), nullptr, false, npc)) start_route(sel_);
+        ImGui::SetItemTooltip("Click points in the level, then Done: talking to the NPC has it walk through them");
+    }
     if (ImGui::MenuItem("Pokemon spawner (a copy of the nearest)")) add_spawner(g, at);
     ImGui::SetItemTooltip("A copy of the nearest wild spawner, moved here: the same Pokemon (change them in its panel)");
     if (ImGui::MenuItem("Model...")) std::memcpy(menu_point_, at, 12), menu_point_ok_ = true, picker_open_ = true;
@@ -1175,7 +1182,8 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
     ImGui::Text("Walk route for %s: %zu point(s)", o.name.c_str(), route_pts_.size());
     ImGui::TextDisabled(nav_on_ && !nav_cpu_.empty() ? "Click the ground: points snap onto the navmesh." : "Click the ground (turn on Navmesh to snap onto it).");
     route_lines_.resize(route_pts_.size());
-    for (size_t i = 0; i < route_pts_.size() && route_follow_; i++) {  // (what it says setting off for each point)
+    const bool za = g.kind() == GameKind::ZA;  // (Z-A: the NPC walks the route as a cutscene; no You follow)
+    for (size_t i = 0; i < route_pts_.size() && route_follow_ && !za; i++) {  // (what it says setting off for each point)
         ImGui::PushID((int)i);
         char b[256];
         std::snprintf(b, sizeof b, "%s", route_lines_[i].c_str());
@@ -1183,7 +1191,7 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
         if (ImGui::InputTextWithHint("##l", ("point " + std::to_string(i + 1) + ": a line on the way (none)").c_str(), b, sizeof b)) route_lines_[i] = b;
         ImGui::PopID();
     }
-    if (route_follow_) {
+    if (route_follow_ && !za) {
         const char *warns[] = {"none", "the intro's (Laventon's)", "your own"};
         ImGui::SetNextItemWidth(170);
         ImGui::Combo("come-back lines", &route_warn_, warns, 3);
@@ -1194,9 +1202,8 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
         ImGui::Combo("lines' look", &route_style_, styles, 3);
     }
     ImGui::Checkbox("Run", &route_run_);
-    ImGui::SameLine();
-    ImGui::Checkbox("You follow", &route_follow_);
-    ImGui::SetItemTooltip("On: a real-time event, as in the intro's walk to Jubilife - you keep control and follow, the NPC waits\n"
+    if (!za) ImGui::SameLine(), ImGui::Checkbox("You follow", &route_follow_);
+    if (!za) ImGui::SetItemTooltip("On: a real-time event, as in the intro's walk to Jubilife - you keep control and follow, the NPC waits\n"
                           "for you and calls you back if you stray. Off: a cutscene (you wait while it walks)");
     ImGui::SameLine();
     ImGui::BeginDisabled(route_pts_.empty());
@@ -1212,6 +1219,23 @@ void LevelView::route_ui(Game &g, float at_x, float at_y, int w, int h) {
 
 void LevelView::finish_route(Game &g) {
     if (!level_ || route_npc_ < 0) return;
+    if (g.kind() == GameKind::ZA) {  // (a talk trigger for the NPC and a new event walking it: formats/za_events za_walk_route)
+        NpcInfo *ni = npc_data().by_object(level_->objects[route_npc_].name);
+        if (!ni) { status = add_status = "Not made: this spawner's NPC wasn't found"; return; }
+        ZaLua &z = za_lua();
+        ZaEvents &ze = za_events();
+        std::string err, name, body;
+        if (!z.load(g, err) || !ze.load(g, err)) { status = add_status = "Not made: " + err; return; }
+        for (int n = 1; name.empty() || z.event(name); n++) {
+            char b[32];
+            std::snprintf(b, sizeof b, "ev_walk_%04d", n);
+            name = b;
+        }
+        if (!za_walk_route(g, ni->id, name, route_pts_, route_run_, body, err)) { status = add_status = "Not made: " + err; return; }
+        status = add_status = "Talking to " + ni->id + " has them walk the route (" + name + ", saved with Save: its code in the Events panel)";
+        route_npc_ = -1, route_pts_.clear(), route_lines_.clear();
+        return;
+    }
     EventData &ed = event_data();
     std::string err, npc = level_->objects[route_npc_].name, name;
     ed.load(g, err);

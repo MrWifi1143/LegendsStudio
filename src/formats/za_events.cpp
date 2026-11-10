@@ -1,4 +1,5 @@
 #include "za_events.h"
+#include "za_lua.h"
 
 #include <algorithm>
 #include <cmath>
@@ -639,6 +640,43 @@ bool za_holds(const std::vector<ZaGroup> &groups, const StoryState &s) {
 int za_trigger_rule(const ZaTrigger &t, const StoryState &s) {
     for (size_t r = 0; r < t.rules.size(); r++) if (za_holds(t.rules[r].groups, s)) return (int)r;
     return -1;
+}
+
+bool za_walk_route(Game &g, const std::string &npc, const std::string &name, const std::vector<std::array<float, 3>> &pts,
+                   bool run, std::string &body, std::string &err) {
+    if (pts.empty()) { err = "no points"; return false; }
+    ZaEvents &ze = za_events();
+    ZaLua &z = za_lua();
+    if (!ze.load(g, err) || !z.load(g, err)) return false;
+    if (z.event(name)) { err = "an event named " + name + " already exists"; return false; }
+    // the template: a plain talk trigger - one target, one rule with no conditions, one command running an event
+    const ZaTrigger *like = nullptr;
+    for (const ZaTrigger &t : ze.triggers())
+        if (t.kind == 1 && t.targets.size() == 1 && !t.at_targets.empty() && t.rules.size() == 1 &&
+            std::all_of(t.rules[0].groups.begin(), t.rules[0].groups.end(), [](const ZaGroup &gr) {  // (force_condition: always)
+                return std::all_of(gr.begin(), gr.end(), [](const ZaCond &c) { return c.name == "force_condition"; });
+            }) && t.rules[0].cmds.size() == 1 && t.rules[0].cmds[0].id == 22 && t.rules[0].cmds[0].at_params.size() == 1 &&
+            z.event(t.rules[0].cmds[0].params[0]) && !z.method_code(t.rules[0].cmds[0].params[0], "OnCreate").empty() &&
+            !z.method_code(t.rules[0].cmds[0].params[0], "mainBody").empty()) { like = &t; break; }  // (an event with both methods: written below)
+    if (!like) { err = "no plain talk trigger to copy"; return false; }
+    std::string from = like->rules[0].cmds[0].params[0];
+    if (!z.new_event(from, name, err)) return false;
+    auto q = [](const std::string &s) { return "\"" + s + "\""; };
+    if (!z.set_method_code(name, "OnCreate", "self[2] = _hx_tab_array({length = 0, [0] = " + q(npc) + "}, 1)\n", err)) return false;
+    char b[256];
+    body = "Commands.FObj_Set_Turn_To_Obj_LookAt(\"Player\", " + q(npc) + ")\n";
+    for (const auto &p : pts) {  // (each move's handle waited for, as the game's own events do)
+        std::snprintf(b, sizeof b, "r1 = Commands.FObj_Move_To_PosXYZ(%s, %.2f, %.2f, %.2f, %s)\nCommands.S0958C602F426FF59(r1)\n", q(npc).c_str(), p[0], p[1], p[2],
+                      run ? "1.0" : "0.5");
+        body += b;
+    }
+    if (!z.set_method_code(name, "mainBody", body, err)) return false;
+    int k = ze.duplicate_trigger(*like, err);
+    if (k < 0) return false;
+    ZaTrigger &t = const_cast<ZaTrigger &>(ze.triggers()[(size_t)k]);
+    if (!ze.set_string(t.path, t.at_targets[0], t.targets[0], npc) ||
+        !ze.set_string(t.path, t.rules[0].cmds[0].at_params[0], t.rules[0].cmds[0].params[0], name)) { err = "the trigger copy can't be changed"; return false; }
+    return true;
 }
 
 }  // namespace ls

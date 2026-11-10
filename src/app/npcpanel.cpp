@@ -503,6 +503,10 @@ void npc_window(Game &g, LevelView &lv) {
             ImGui::EndCombo();
         }
         talk_rules(g, *ni, lang);
+        if (ImGui::SmallButton("Walk route...")) lv.start_route(lv.selected());
+        ImGui::SetItemTooltip("Click points in the level, then Done: talking to it has it walk through them\n"
+                              "(a new event, its code in the Events panel)");
+        if (!lv.add_status.empty()) ImGui::TextDisabled("%s", lv.add_status.c_str());
     } else {
         ImGui::TextDisabled("stands here: %s", o.note.c_str());
         // its look: another character (the characters this area's NPCs have, by who has them)

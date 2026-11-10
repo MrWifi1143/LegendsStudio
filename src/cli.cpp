@@ -2304,6 +2304,16 @@ int main(int argc, char **argv) {
                 if (n++ < 200) std::printf("[%s #%u] %s\n", t.file.c_str(), t.entry, d.c_str());
             }
             std::printf("%zu of %zu triggers, %zu events run, %zu phases, %zu quests\n", n, ze.triggers().size(), ze.events().size(), ze.phases().size(), ze.quests().size());
+        } else if (what == "walkroute" && argc - a > 8) {  // (--mod <dir> zaevents walkroute <npc> <event name> <run 0|1> x y z [x y z...]: talking to it walks it through them)
+            std::vector<std::array<float, 3>> pts;
+            for (int i = a + 6; i + 2 < argc; i += 3) pts.push_back({(float)std::atof(argv[i]), (float)std::atof(argv[i + 1]), (float)std::atof(argv[i + 2])});
+            std::string body;
+            if (!za_walk_route(g, f, argv[a + 4], pts, std::atoi(argv[a + 5]) != 0, body, err) || !ze.save(g, err) || !za_lua().save(g, err)) {
+                std::fprintf(stderr, "not made: %s\n", err.c_str());
+                return 1;
+            }
+            for (const ZaTrigger *t : ze.triggers_at(f)) std::printf("[%s #%u] %s\n", t->file.c_str(), t->entry, ze.describe(*t).c_str());
+            std::printf("%s:mainBody\n%s- saved\n", argv[a + 4], body.c_str());
         } else if (what == "movezone" && argc - a > 6) {  // (--mod <dir> zaevents movezone <zone> x y z: its first place moved)
             float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};
             bool ok = false;
