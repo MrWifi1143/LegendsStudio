@@ -49,6 +49,7 @@
 #include "formats/luadec.h"
 #include "formats/bseq.h"
 #include "formats/trtml.h"
+#include "formats/za_evrun.h"
 #include "formats/lua54c.h"
 #include "formats/luadec54.h"
 #include "vfs/nso.h"
@@ -261,6 +262,33 @@ int main(int argc, char **argv) {
             if (!g.read(f, b, err)) continue;
             const std::vector<uint8_t> want(text.begin(), text.end());  // (as bytes: a char past 0x7f is negative, never equal)
             if (std::search(b.begin(), b.end(), want.begin(), want.end()) != b.end()) std::printf("%s\n", g.display_name(f).c_str());
+        }
+    } else if (cmd == "zaevprobe") {  // zaevprobe: (research) Z-A's main.blua and event_ik.blua run in the editor's Lua 5.4 with stand-ins
+        Bytes mb, eb;
+        int mi = g.find(fnv1a64("script/lua/bin/release/main/main.blua")), ei = g.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
+        if (mi < 0 || ei < 0 || !g.read(g.files()[(size_t)mi], mb, err) || !g.read(g.files()[(size_t)ei], eb, err)) { std::fprintf(stderr, "no scripts\n"); return 1; }
+        std::fputs(za_ev_probe(mb, eb).c_str(), stdout);
+    } else if (cmd == "grepm" && argc - a > 2) {  // grepm <text | #hex bytes>...: one pass over every file for each of them (the file, which one, where)
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> want;
+        for (int k = a + 2; k < argc; k++) {
+            std::string text = argv[k];
+            if (text.size() > 1 && text[0] == '#') {
+                std::string bytes;
+                for (size_t i = 1; i + 1 < text.size(); i += 2) bytes += (char)std::strtoul(text.substr(i, 2).c_str(), nullptr, 16);
+                text = bytes;
+            }
+            want.push_back({argv[k], std::vector<uint8_t>(text.begin(), text.end())});
+        }
+        g.names().load_list(names_default());
+        g.refresh_names();
+        for (int i : g.read_order()) {
+            const FileRef &f = g.files()[i];
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            for (auto &[label, w] : want) {
+                auto it = std::search(b.begin(), b.end(), w.begin(), w.end());
+                if (it != b.end()) std::printf("%s  %s  at %zu of %zu\n", label.c_str(), g.display_name(f).c_str(), (size_t)(it - b.begin()), b.size());
+            }
         }
     } else if (cmd == "scene" && argc - a > 2) {  // scene <path|#hash|file> [entries]: a .trscn's entries and their data
         std::string want = argv[a + 2];

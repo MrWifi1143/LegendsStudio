@@ -57,6 +57,14 @@ namespace lua54 {
 #include "../../third_party/lua54/lvm.c"
 #include "../../third_party/lua54/lapi.c"
 #include "../../third_party/lua54/lauxlib.c"
+// (the standard libraries an event script needs to run in the editor - formats/za_evrun; no io / os / package)
+#include "../../third_party/lua54/lbaselib.c"
+#include "../../third_party/lua54/lcorolib.c"
+#include "../../third_party/lua54/ldblib.c"
+#include "../../third_party/lua54/lmathlib.c"
+#include "../../third_party/lua54/lstrlib.c"
+#include "../../third_party/lua54/ltablib.c"
+#include "../../third_party/lua54/lutf8lib.c"
 
 }  // namespace lua54
 
