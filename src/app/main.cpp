@@ -2097,6 +2097,16 @@ int main(int argc, char **argv) {
                 logf("  undo %s: %zu objects, %zu triggers", what.c_str(), g.lv.level()->objects.size(), event_data().triggers().size());
             }
     }
+    if (const char *tm = std::getenv("LS_TEST_ADDMODEL"); tm && g.lv.is_open()) {  // (tests: "<model> x y z" - Add a model here, saved)
+        char model[512] = "";
+        float at[3] = {0, 0, 0};
+        if (std::sscanf(tm, "%511s %f %f %f", model, &at[0], &at[1], &at[2]) == 4) {
+            size_t before = g.lv.level()->objects.size();
+            g.lv.add_model(*g.game, model, at);
+            logf("add model test: %zu -> %zu objects (%s)", before, g.lv.level()->objects.size(), g.lv.status.c_str());
+            save_all();
+        }
+    }
     if (std::getenv("LS_TEST_PASTE") && g.lv.is_open() && g.lv.selected() >= 0) {  // (tests: the selection copied, pasted 6 m along x twice)
         size_t before = g.lv.level()->objects.size();
         const float *w = g.lv.level()->objects[(size_t)g.lv.selected()].world;

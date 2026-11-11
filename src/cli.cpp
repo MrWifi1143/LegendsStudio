@@ -1783,6 +1783,7 @@ int main(int argc, char **argv) {
         back.parse(b, err);
         std::printf("command %zu now %u-%u %s - saved\n", ci, back.cmds[ci].start, back.cmds[ci].end, bseq_summary(b.data() + back.cmds[ci].at_data, back.cmds[ci].size).c_str());
     } else if (cmd == "timeline" && argc - a > 2) {  // timeline <.trtml>: a Z-A cutscene's tracks and clips (track/lane/clip numbers for tlset)
+        g.names().add(argv[a + 2]), g.refresh_names();  // (named: with --mod, the mod's copy is the one read)
         int fi = g.find(fnv1a64(argv[a + 2]));
         Bytes b;
         Timeline tl;
