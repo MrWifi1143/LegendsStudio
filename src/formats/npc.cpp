@@ -484,15 +484,51 @@ bool NpcPart::parse(const std::string &key, NpcPart &o) {
     return true;
 }
 
+// a motion set's idle loop, from the set itself: its .tracn names its .tracr (the "resource" list), which names every
+// .tranm it plays - so no file names need to be known (the game's motion files are mostly unnamed in data.trpfd)
+std::string NpcData::idle_of(Game &g, const std::string &tracn) {
+    auto c = tracn_idle_.find(tracn);
+    if (c != tracn_idle_.end()) return c->second;
+    std::string &out = tracn_idle_[tracn];
+    std::string dir = path_dir(tracn), tracr;
+    Bytes nb, rb;
+    std::vector<std::string> ss;
+    if (read_path(g, tracn, nb)) strings_in(nb, ss);
+    for (const std::string &x : ss)
+        if (x.size() > 6 && x.compare(x.size() - 6, 6, ".tracr") == 0) { tracr = dir + x; break; }
+    if (tracr.empty() && tracn.size() > 6) tracr = tracn.substr(0, tracn.size() - 6) + ".tracr";  // (as named alike)
+    ss.clear();
+    if (!read_path(g, tracr, rb)) return out;
+    strings_in(rb, ss);
+    std::string any;  // ("<id>_00001_defaultwait01_loop" first, then another default wait loop, then any wait loop)
+    for (const std::string &x : ss) {
+        if (x.size() < 11 || x.compare(x.size() - 11, 11, "_loop.tranm") != 0 || g.find(fnv1a64(dir + x)) < 0) continue;
+        if (x.find("_00001_defaultwait01_loop.") != std::string::npos) return out = dir + x;
+        if (x.find("defaultwait") != std::string::npos && (any.empty() || any.find("defaultwait") == std::string::npos)) any = dir + x;
+        else if (any.empty() && x.find("wait") != std::string::npos && x.find("battlewait") == std::string::npos) any = dir + x;
+    }
+    return out = any;
+}
+
 std::string NpcData::idle_in(Game &g, const std::string &dir) {  // a motion folder's idle loop
     if (idles_.empty())
         for (const FileRef &f : g.files())
             if (f.path.size() > 24 && f.path.compare(f.path.size() - 24, 24, "defaultwait01_loop.tranm") == 0) idles_[path_dir(f.path)].push_back(f.path);
     auto it = idles_.find(dir);
-    if (it == idles_.end() || it->second.empty()) return "";
-    std::string best = it->second[0];  // (the plain one: "<id>_00001_defaultwait01_loop")
-    for (const std::string &p : it->second) if (p.find("_00001_") != std::string::npos) best = p;
-    return best;
+    if (it != idles_.end() && !it->second.empty()) {
+        std::string best = it->second[0];  // (the plain one: "<id>_00001_defaultwait01_loop")
+        for (const std::string &p : it->second) if (p.find("_00001_") != std::string::npos) best = p;
+        return best;
+    }
+    // (names unknown: the folder's own motion set, "<dir>/trNNNN_NN_.../" -> "trNNNN_NN_base.tracn")
+    std::string d = dir;
+    while (!d.empty() && d.back() == '/') d.pop_back();
+    std::string folder = d.substr(d.rfind('/') + 1);
+    size_t u = folder.find('_');
+    if (u == std::string::npos) return "";
+    size_t u2 = folder.find('_', u + 1);
+    std::string id = folder.substr(0, u2 == std::string::npos ? folder.size() : u2);
+    return idle_of(g, d + "/" + id + "_base.tracn");
 }
 
 std::vector<NpcPart> NpcData::look(Game &g, const std::string &asset) {
@@ -549,7 +585,11 @@ std::vector<NpcPart> NpcData::look(Game &g, const std::string &asset) {
             ss.clear();
             strings_in(cd, ss);
             for (const std::string &x : ss)  // (the base body's motion folder: its idle)
-                if (x.size() > 11 && x.compare(x.size() - 11, 11, "_base.tracn") == 0 && idle.empty()) idle = idle_in(g, path_dir(path_normalize(cdir + x)));
+                if (x.size() > 11 && x.compare(x.size() - 11, 11, "_base.tracn") == 0 && idle.empty()) {
+                    std::string tracn = path_normalize(cdir + x);
+                    idle = idle_in(g, path_dir(tracn));
+                    if (idle.empty()) idle = idle_of(g, tracn);
+                }
             std::string vname = variant.substr(variant.rfind('_') + 1);  // ("tr0048_00_fa01_ra02" -> "ra02")
             fb::Table root = fb::Table::root(fb::Buf{cd.data(), cd.size()});
             // the variant's colour options: part -> (option set name -> value)

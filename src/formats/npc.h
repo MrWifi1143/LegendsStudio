@@ -120,7 +120,9 @@ private:
     std::vector<std::string> asset_ids_;
     std::map<std::string, std::vector<NpcPart>> parts_cache_;
     std::map<std::string, std::vector<std::string>> idles_;  // (motion folders -> their *_defaultwait01_loop.tranm)
+    std::map<std::string, std::string> tracn_idle_;          // (a motion set's .tracn -> its idle, "" none)
     std::string idle_in(Game &g, const std::string &dir);
+    std::string idle_of(Game &g, const std::string &tracn);
     std::map<uint64_t, std::vector<NpcPart>> arceus_chars_;
     std::map<uint64_t, uint64_t> arceus_names_;
     std::multimap<std::string, TalkLine> arceus_talk_;  // (by the NPC's name without its area / story prefix)
