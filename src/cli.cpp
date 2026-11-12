@@ -1,3 +1,4 @@
+#include <cstdarg>
 // legends-studio-cli: the editor's file system from the command line (checks, scripting).
 //   legends-studio-cli <romfs> info                 game, files, named files
 //   legends-studio-cli <romfs> ls [filter]          files (path or #hash, size, compression)
@@ -96,6 +97,44 @@ static std::string config_dir() {  // (the editor's folder, as app/settings.cpp 
 static std::string names_default_pla() { return config_dir() + "/names_pla.txt"; }
 
 static std::string names_default() { return config_dir() + "/names_za.txt"; }  // (the editor's remembered names, if any: Z-A)
+
+
+// (zaevrun) a host that prints what the event does, its waits answered after a few frames
+struct PrintHost : EvHost {
+    long frame = 0;
+    std::map<std::string, long> walk_until;
+    long cam_until = 0, fade_until = 0;
+    bool line = false;
+    std::map<std::string, int> notes;
+    bool quiet = false;
+    void p(const char *fmt, ...) __attribute__((format(printf, 2, 3))) {
+        if (quiet) return;
+        va_list ap;
+        va_start(ap, fmt);
+        std::printf("%5ld  ", frame);
+        std::vprintf(fmt, ap);
+        std::printf("\n");
+        va_end(ap);
+    }
+    void place(const std::string &o, const float q[3], float yaw, bool hy) override { p("place %s at %.2f %.2f %.2f%s%.1f", o.c_str(), q[0], q[1], q[2], hy ? " facing " : "", hy ? yaw : 0.f); }
+    void move(const std::string &o, const float q[3], bool run) override { p("%s %s to %.2f %.2f %.2f", o.c_str(), run ? "runs" : "walks", q[0], q[1], q[2]); walk_until[o] = frame + 45; }
+    bool moving(const std::string &o) override { return walk_until.count(o) && walk_until[o] > frame; }
+    void turn(const std::string &o, float yaw) override { p("turn %s to %.1f", o.c_str(), yaw); }
+    void look_at(const std::string &o, const std::string &t) override { p("%s turns to %s", o.c_str(), t.c_str()); }
+    void visible(const std::string &o, bool on) override { p("%s %s", on ? "show" : "hide", o.c_str()); }
+    void create(const std::string &o, bool, const std::string &m, const float *, float) override { p("create %s (%s)", o.c_str(), m.c_str()); }
+    void remove(const std::string &o) override { p("remove %s", o.c_str()); }
+    void camera(int frames, const float e[3], const float t[3]) override { p("camera over %d frames: eye %.2f %.2f %.2f -> %.2f %.2f %.2f", frames, e[0], e[1], e[2], t[0], t[1], t[2]); cam_until = frame + frames; }
+    bool camera_moving() override { return cam_until > frame; }
+    void camera_end() override { p("camera end"); }
+    void say(const std::string &w, const std::string &l) override { say_in(w, l, ""); }
+    void say_in(const std::string &w, const std::string &l, const std::string &f) override { p("say %s: %s (%s)", w.c_str(), l.c_str(), f.c_str()); line = true; }
+    bool waiting_for_key() override { bool w = line; line = false; return w; }
+    void close_message() override { p("message closed"); }
+    void fade(bool out, int frames) override { p("fade %s over %d frames", out ? "out" : "in", frames); fade_until = frame + frames; }
+    bool fading() override { return fade_until > frame; }
+    void note(const std::string &w) override { notes[w]++; }
+};
 
 int main(int argc, char **argv) {
     std::string oodle, recomp, mod;
@@ -279,6 +318,48 @@ int main(int argc, char **argv) {
             const std::vector<uint8_t> want(text.begin(), text.end());  // (as bytes: a char past 0x7f is negative, never equal)
             if (std::search(b.begin(), b.end(), want.begin(), want.end()) != b.end()) std::printf("%s\n", g.display_name(f).c_str());
         }
+    } else if (cmd == "zaassets") {  // zaassets [filter]: Z-A's NPC looks (npc_asset_data ids) and how many models each
+        if (!npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &as : npc_data().assets())
+            if (argc - a < 3 || as.find(argv[a + 2]) != std::string::npos) std::printf("%s %zu\n", as.c_str(), npc_data().look(g, as).size());
+    } else if (cmd == "zaevrun" && argc - a > 2) {  // zaevrun <event> [max frames]: the event played in the editor's Lua 5.4, what it does printed
+        ZaLua &z = za_lua();
+        if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bytes mb, eb;
+        int mi = g.find(fnv1a64("script/lua/bin/release/main/main.blua")), ei = g.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
+        if (mi < 0 || ei < 0 || !g.read(g.files()[(size_t)mi], mb, err) || !g.read(g.files()[(size_t)ei], eb, err)) { std::fprintf(stderr, "no scripts\n"); return 1; }
+        if (std::string(argv[a + 2]) == "all") {  // (every event, quietly: how many end, how many fail and why)
+            int ok = 0, failed = 0, long_ = 0;
+            std::map<std::string, int> why;
+            std::vector<std::string> longs;
+            for (const ZaLuaEvent &e : z.events()) {
+                PrintHost h;
+                h.quiet = true;
+                ZaEventRun run;
+                bool started = run.start(mb, eb, e.name, e.cls, &h, err, &z.names());
+                while (started && h.frame < 6000 && run.frame()) h.frame++;
+                std::string er = !started ? err : run.error();
+                if (!er.empty()) failed++, why[er.substr(0, 90)]++;
+                else if (h.frame >= 6000) long_++, longs.push_back(e.name);
+                else ok++;
+            }
+            std::printf("%d ended, %d still running after 6000 frames, %d failed\n", ok, long_, failed);
+            for (auto &[w, n] : why) std::printf("%5d  %s\n", n, w.c_str());
+            std::printf("still running:");
+            for (size_t i = 0; i < longs.size() && i < 40; i++) std::printf(" %s", longs[i].c_str());
+            std::printf("\n");
+            return 0;
+        }
+        const ZaLuaEvent *e = z.event(argv[a + 2]);
+        PrintHost h;
+        ZaEventRun run;
+        if (!run.start(mb, eb, argv[a + 2], e ? e->cls : "", &h, err, &z.names())) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        long maxf = argc - a > 3 ? std::atol(argv[a + 3]) : 20000;
+        while (h.frame < maxf && run.frame()) h.frame++;
+        std::printf("ended after %ld frames%s%s\n", run.frames(), run.error().empty() ? "" : ": ", run.error().c_str());
+        std::printf("not shown:");
+        for (auto &[n, c] : h.notes) std::printf(" %s x%d,", n.c_str(), c);
+        std::printf("\n");
     } else if (cmd == "zaevprobe") {  // zaevprobe: (research) Z-A's main.blua and event_ik.blua run in the editor's Lua 5.4 with stand-ins
         Bytes mb, eb;
         int mi = g.find(fnv1a64("script/lua/bin/release/main/main.blua")), ei = g.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
@@ -652,6 +733,8 @@ int main(int argc, char **argv) {
                         s.member_refs_named, s.member_refs, pct(s.member_refs_named, s.member_refs));
             std::printf("natives: %zu of %zu named (%.1f%%); uses %zu of %zu (%.1f%%)\n", s.natives_named, s.natives, pct(s.natives_named, s.natives),
                         s.native_refs_named, s.native_refs, pct(s.native_refs_named, s.native_refs));
+        } else if (w == "cmds") {  // (the framework functions the events call, by how often)
+            for (auto &[c, n] : z.commands()) std::printf("%6d %s\n", n, c.c_str());
         } else if (w == "list") {
             for (const ZaLuaEvent &e : z.events()) {
                 std::string full = z.full_name(e.cls);

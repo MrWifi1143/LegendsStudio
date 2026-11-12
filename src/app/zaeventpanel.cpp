@@ -521,8 +521,21 @@ bool new_event_from(Game &g, const std::string &ev, const std::string &name, boo
     return true;
 }
 
+LevelView *g_za_lv = nullptr;  // (the level view: Play in the level)
+
 void event_details(ZaEvents &ze, const std::string &ev) {
     ImGui::SeparatorText(ev.c_str());
+    if (g_za_lv) {
+        LevelView &lv = *g_za_lv;
+        if (ImGui::SmallButton(lv.playing() ? "Play it again" : "Play in the level")) {
+            std::string err;
+            if (!lv.is_open()) g_status = "Open the level the event happens in first (Open scene...): it plays there";
+            else if (!lv.play_event(*g_game, ev, err)) g_status = "Can't play " + ev + ": " + err;
+        }
+        ImGui::SetItemTooltip("Runs the event's script (the game's own Lua 5.4) in the open level: characters placed and made, walking and\n"
+                              "turning, the event camera, what's said, fades. Commands the editor can't show are counted in its bar. Nothing is saved.");
+        ImGui::SameLine();
+    }
     {
         static char nname[96];
         static bool ntrig = true;
@@ -731,6 +744,7 @@ void copy_zone(Game &g, LevelView &lv, const std::string &z, const std::string &
 }  // namespace
 
 void za_events_window(Game &g, LevelView &lv) {
+    g_za_lv = &lv;
     g_game = &g;
     ZaEvents &ze = za_events();
     std::string err;

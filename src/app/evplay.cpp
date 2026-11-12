@@ -7,7 +7,10 @@
 
 #include "../formats/events.h"
 #include "../formats/npc.h"
+#include "../formats/message.h"
 #include "../formats/pokemon.h"
+#include "../formats/za_evrun.h"
+#include "../formats/za_lua.h"
 #include "imgui.h"
 #include "levelview.h"
 
@@ -19,16 +22,34 @@ bool EvPlayer::start(const std::string &script, std::string &err) {
     stop();
     Level *L = lv_.level_.get();
     if (!L) { err = "open the event's area first"; return false; }
+    if (g_.kind() == GameKind::ZA) {  // (Z-A: every event in event_ik.blua, the framework in main.blua - the mod's copies when it has them)
+        Bytes mb, eb;
+        int mi = g_.find(fnv1a64("script/lua/bin/release/main/main.blua")), ei = g_.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
+        if (mi < 0 || ei < 0 || !g_.read(g_.files()[mi], mb, err) || !g_.read(g_.files()[ei], eb, err)) { err = "no event scripts (main.blua / event_ik.blua)"; return false; }
+        ZaLua &z = za_lua();
+        if (!z.loaded() && !z.load(g_, err)) return false;
+        const ZaLuaEvent *e = z.event(script);
+        auto zr = std::make_unique<ZaEventRun>();
+        objects_before_ = L->objects.size();
+        saved_cam_[0] = lv_.target_[0], saved_cam_[1] = lv_.target_[1], saved_cam_[2] = lv_.target_[2];
+        saved_cam_[3] = lv_.yaw_, saved_cam_[4] = lv_.pitch_, saved_cam_[5] = lv_.dist_;
+        if (!zr->start(mb, eb, script, e ? e->cls : "", this, err, &z.names())) return false;
+        run_ = std::move(zr);
+        script_ = script, active_ = true, paused_ = false, acc_ = 0, fade_ = 0, fade_left_ = 0, cam_on_ = false, cam_left_ = 0;
+        if (std::getenv("LS_EV_AUTO")) auto_ = true;
+        return true;
+    }
     std::string path = "bin/haxe/release/event/" + script + ".blua";
     int fi = g_.find(fnv1a64(path));
     Bytes code;
     if (fi < 0 || !g_.read(g_.files()[fi], code, err)) { err = "no script " + path; return false; }
     event_data().load(g_, err);
-    run_ = std::make_unique<EventRun>();
+    auto ar = std::make_unique<EventRun>();
     objects_before_ = L->objects.size();
     saved_cam_[0] = lv_.target_[0], saved_cam_[1] = lv_.target_[1], saved_cam_[2] = lv_.target_[2];
     saved_cam_[3] = lv_.yaw_, saved_cam_[4] = lv_.pitch_, saved_cam_[5] = lv_.dist_;
-    if (!run_->start(code, script, this, err)) { run_.reset(); return false; }
+    if (!ar->start(code, script, this, err)) return false;
+    run_ = std::move(ar);
     script_ = script, active_ = true, paused_ = false, acc_ = 0, fade_ = 0, fade_left_ = 0, cam_on_ = false, cam_left_ = 0;
     if (std::getenv("LS_EV_AUTO")) auto_ = true;  // (tests: the lines advance by themselves)
     return true;
@@ -67,22 +88,37 @@ EvPlayer::Actor *EvPlayer::actor(const std::string &name) {
     Actor a;
     for (size_t i = 0; i < L->objects.size(); i++)
         if (L->objects[i].owner == (int)i && L->objects[i].name == name) a.objs.push_back((int)i);
-    if (name == "PlayerObject" && a.objs.empty()) {  // (the player: a figure of its own)
-        LevelObject o;
-        o.name = name, o.type = "event";
-        mat_identity(o.local), mat_identity(o.world);
-        o.owner = (int)L->objects.size();
-        o.model_id = L->marker_model();
-        L->objects.push_back(o);
-        a.objs.push_back(o.owner);
-        lv_.sync_models();
-        lv_.hidden_.resize(L->objects.size(), 0);
+    if ((name == "PlayerObject" || name == "Player") && a.objs.empty()) a.objs.push_back(add_figure(name, {}));  // (the player: a figure of its own)
+    if (a.objs.empty() && g_.kind() == GameKind::ZA) {  // (Z-A: an event's character by its look's id - "npc_main_rival_m" - made for it)
+        std::vector<std::string> parts;
+        for (const NpcPart &pt : npc_data().look(g_, name)) parts.push_back(pt.key());
+        if (!parts.empty()) {
+            a.objs.push_back(add_figure(name, parts));
+            Actor &made = actors_.emplace(name, a).first->second;
+            made.pos[0] = lv_.target_[0], made.pos[1] = lv_.target_[1], made.pos[2] = lv_.target_[2];  // (until it's placed)
+            return &made;
+        }
     }
     if (a.objs.empty()) return nullptr;
     const LevelObject &o = L->objects[a.objs[0]];
     std::memcpy(a.pos, o.world + 12, 12);
     a.yaw = std::atan2(o.world[8], o.world[10]) * 57.29578f;
     return &actors_.emplace(name, a).first->second;
+}
+
+int EvPlayer::add_figure(const std::string &name, const std::vector<std::string> &parts) {
+    Level *L = lv_.level_.get();
+    LevelObject o;
+    o.name = name, o.type = "event";
+    mat_identity(o.local), mat_identity(o.world);
+    int k = (int)L->objects.size();
+    o.owner = k;
+    L->objects.push_back(o);
+    if (parts.empty()) L->objects[k].model_id = L->marker_model();
+    for (const std::string &pk : parts) L->add_part(k, pk);
+    lv_.sync_models();
+    lv_.hidden_.resize(L->objects.size(), 0);
+    return k;
 }
 
 void EvPlayer::apply(Actor &a) {
@@ -153,7 +189,9 @@ void EvPlayer::create(const std::string &obj, bool pokemon, const std::string &m
             NpcPart part;
             if (pokemon_data().part(g_, sp, form, part)) parts.push_back(part.key());
         }
-    } else
+    } else if (g_.kind() == GameKind::ZA)
+        for (const NpcPart &pt : npc_data().look(g_, model)) parts.push_back(pt.key());
+    else
         for (const NpcPart &pt : npc_data().arceus_look(fnv1a64(model))) parts.push_back(pt.key());
     if (parts.empty()) L->objects[k].model_id = L->marker_model();
     for (const std::string &pk : parts) L->add_part(k, pk);
@@ -182,6 +220,30 @@ void EvPlayer::camera(int frames, const float e[3], const float t[3]) {
 
 void EvPlayer::say(const std::string &who, const std::string &label) {
     std::string t = event_data().line_text(g_, label);
+    for (size_t v; (v = t.find("[VAR ")) != std::string::npos;) {  // (the text's control tags)
+        size_t ve = t.find(']', v);
+        t.erase(v, ve == std::string::npos ? std::string::npos : ve - v + 1);
+    }
+    who_ = who, line_ = t.empty() ? "(" + label + ")" : t, waiting_ = true, line_age_ = 0;
+}
+
+// Z-A: the line's text from the message file the command names (ik_message/dat/English/{script,sk,common}/<file>.dat; the
+// last one when it names none), the player's-gender pair "<label>_f" / "_m" when there's no plain one
+void EvPlayer::say_in(const std::string &who, const std::string &label, const std::string &file) {
+    if (g_.kind() != GameKind::ZA) { say(who, label); return; }
+    if (!file.empty()) msg_file_ = file;
+    std::string t;
+    for (const char *dir : {"script/", "sk/", "common/", ""}) {
+        std::string p = "ik_message/dat/English/" + std::string(dir) + msg_file_ + ".dat";
+        if (msg_file_.empty() || g_.find(fnv1a64(p)) < 0) continue;
+        if (MsgFile *mf = messages().get(g_, p))
+            for (const char *sfx : {"", "_m", "_f"}) {
+                for (const MsgLine &l : mf->lines)
+                    if (l.label == label + sfx) { t = l.text; break; }
+                if (!t.empty()) break;
+            }
+        if (!t.empty()) break;
+    }
     for (size_t v; (v = t.find("[VAR ")) != std::string::npos;) {  // (the text's control tags)
         size_t ve = t.find(']', v);
         t.erase(v, ve == std::string::npos ? std::string::npos : ve - v + 1);

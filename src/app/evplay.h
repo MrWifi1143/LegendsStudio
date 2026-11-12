@@ -42,6 +42,7 @@ public:
     bool camera_moving() override { return cam_left_ > 0; }
     void camera_end() override { cam_on_ = false; }
     void say(const std::string &who, const std::string &label) override;
+    void say_in(const std::string &who, const std::string &label, const std::string &file) override;
     bool waiting_for_key() override { return !line_.empty() && waiting_; }
     void close_message() override { line_.clear(), who_.clear(), waiting_ = false; }
     void fade(bool out, int frames) override;
@@ -51,7 +52,7 @@ public:
 private:
     LevelView &lv_;
     Game &g_;
-    std::unique_ptr<EventRun> run_;
+    std::unique_ptr<EvRunner> run_;  // (Arceus: EventRun; Z-A: ZaEventRun)
     std::string script_;
     bool active_ = false, paused_ = false, auto_ = false;
     float speed_ = 1, acc_ = 0;
@@ -75,6 +76,8 @@ private:
     int fade_frames_ = 0, fade_left_ = 0;
     std::map<std::string, int> notes_;
     Actor *actor(const std::string &name);
+    int add_figure(const std::string &name, const std::vector<std::string> &parts);  // (a new object: those models, else a marker)
+    std::string msg_file_;  // (Z-A: the message file the last line came from)
     void apply(Actor &a);
     void game_frame();
 };

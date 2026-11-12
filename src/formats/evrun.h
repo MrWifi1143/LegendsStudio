@@ -32,6 +32,8 @@ struct EvHost {
     virtual bool camera_moving() = 0;
     virtual void camera_end() = 0;
     virtual void say(const std::string &who, const std::string &label) = 0;  // (a line: its message label)
+    // (Z-A: the line's message file given too - "main_02_01")
+    virtual void say_in(const std::string &who, const std::string &label, const std::string &file) { (void)file, say(who, label); }
     virtual bool waiting_for_key() = 0;  // (the line shown, not yet clicked past)
     virtual void close_message() = 0;
     virtual void fade(bool out, int frames) = 0;
@@ -39,15 +41,24 @@ struct EvHost {
     virtual void note(const std::string &what) = 0;  // (any other command: shown, not acted on)
 };
 
-class EventRun {
+// a script being played, frame by frame (Arceus: EventRun; Z-A: ZaEventRun, formats/za_evrun.h)
+class EvRunner {
 public:
-    ~EventRun();
+    virtual ~EvRunner() = default;
+    virtual bool frame() = 0;  // one game frame: the script runs until its next yield; false once it has ended
+    virtual const std::string &error() const = 0;
+    virtual long frames() const = 0;
+};
+
+class EventRun : public EvRunner {
+public:
+    ~EventRun() override;
     // the script's bytecode, its event class's name ("ev_main_000040" -> Ev_main_000040 in package "main")
     bool start(const Bytes &bytecode, const std::string &name, EvHost *host, std::string &err);
-    bool frame();  // one game frame: the script runs until its next yield; false once it has ended (or failed: error())
+    bool frame() override;  // one game frame: the script runs until its next yield; false once it has ended (or failed: error())
     bool done() const { return done_; }
-    const std::string &error() const { return err_; }
-    long frames() const { return frames_; }
+    const std::string &error() const override { return err_; }
+    long frames() const override { return frames_; }
 
 private:
     ::lua_State *L_ = nullptr, *co_ = nullptr;
