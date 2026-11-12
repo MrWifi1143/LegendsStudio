@@ -17,11 +17,12 @@ struct PlayOpts {
     std::string area, save_dir;
     int story = -1;
     std::string flags_file;  // (Arceus, with a story: the flags the story has set by then, a file of name=value lines)
+    std::string exe;         // the recomp's program when it isn't in its folder (a Linux AppImage; the folder: its data)
 };
 // (LS_PLAY_DRY set: the command and its LARECOMP_* environment logged, nothing started, true - for tests)
 bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err);
 // a fresh copy of the recomp's save in dir (made again each Play): false when there's no save to copy
 bool play_save_copy(const std::string &root, const std::string &dir, std::string &err);
-bool recomp_running(const std::string &root);  // (Linux: a game of that recomp running - not its Oodle decoder)
+bool recomp_running(const std::string &root, const std::string &exe = "");  // (Linux: a game of that recomp running - not its Oodle decoder)
 
 }  // namespace ls

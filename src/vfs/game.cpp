@@ -20,9 +20,38 @@ const char *game_title(GameKind k) {
     }
 }
 
-bool Game::open(const std::string &romfs, std::string &err) {
+std::string resolve_romfs(const std::string &given) {
+    std::error_code ec;
+    std::string r = given;
+    while (r.size() > 1 && (r.back() == '/' || r.back() == '\\')) r.pop_back();
+    if (fs::is_regular_file(r, ec)) return r;  // (a romfs.bin picked itself)
+    if (fs::exists(r + "/arc/data.trpfd", ec) || fs::is_directory(r + "/bin", ec)) return r;
+    for (const char *sub : {"/romfs", "/extracted/romfs"})  // (the recomp's folder or its extracted/ picked)
+        if (fs::exists(r + sub + "/arc/data.trpfd", ec) || fs::is_directory(r + sub + "/bin", ec)) return r + sub;
+    for (const char *img : {"/romfs.bin", "/extracted/romfs.bin"})
+        if (fs::is_regular_file(r + img, ec)) return r + img;
+    return r;
+}
+
+bool Game::open(const std::string &romfs_given, std::string &err) {
+    std::string romfs = resolve_romfs(romfs_given);
     romfs_ = romfs;  // (a Game opens once: the app makes a new one per game)
     std::error_code ec;
+    if (fs::is_regular_file(romfs, ec)) {  // a RomFS image (the recomps' extracted/romfs.bin): read in place
+        if (!romfs_image_mount(romfs, err)) return false;
+        image_ = true;
+        if (file_size(romfs + "/arc/data.trpfd") != ~0ull) {
+            if (!trinity_.open(romfs, err)) return false;
+            kind_ = GameKind::ZA;
+            files_.reserve(trinity_.files().size());
+            for (const TrinityEntryInfo &e : trinity_.files()) files_.push_back(FileRef{e.hash, "", -1, 0, e.pack, false});
+            refresh_names();
+            return true;
+        }
+        if (romfs_image_has_dir(romfs, "bin")) return open_pla(err);
+        err = "not a Legends RomFS image (no arc/data.trpfd, no bin/): " + romfs;
+        return false;
+    }
     if (fs::exists(romfs + "/arc/data.trpfd", ec)) {
         if (!trinity_.open(romfs, err)) return false;
         kind_ = GameKind::ZA;
@@ -39,25 +68,30 @@ bool Game::open(const std::string &romfs, std::string &err) {
 bool Game::open_pla(std::string &err) {
     kind_ = GameKind::Arceus;
     std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(romfs_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (!it->is_regular_file(ec)) continue;
-        std::string rel = fs::relative(it->path(), romfs_, ec).generic_string();
+    auto add = [&](const std::string &rel) {
         names_.add(rel);
         files_.push_back(FileRef{fnv1a64(rel), rel, -1, 0, 0, false});
-        if (it->path().extension() == ".gfpak") {
+        if (rel.size() > 6 && rel.compare(rel.size() - 6, 6, ".gfpak") == 0) {
             auto c = std::make_unique<Container>();
             c->path = rel;
             std::string e2;
-            if (!c->pak.open(it->path().string(), e2)) continue;  // (listed as a file anyway)
+            if (!c->pak.open(romfs_ + "/" + rel, e2)) return;  // (listed as a file anyway)
             int ci = (int)containers_.size();
             for (uint32_t i = 0; i < c->pak.entries().size(); i++) files_.push_back(FileRef{c->pak.entries()[i].path_hash, "", ci, i, 0, false});
             containers_.push_back(std::move(c));
         }
-    }
+    };
+    if (image_)
+        for (const std::string &rel : romfs_image_files(romfs_)) add(rel);
+    else
+        for (auto it = fs::recursive_directory_iterator(romfs_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_regular_file(ec)) add(fs::relative(it->path(), romfs_, ec).generic_string());
     if (files_.empty()) { err = "no files under " + romfs_; return false; }
     refresh_names();
     return true;
 }
+
+std::string Game::exefs() const { return (fs::path(romfs_).parent_path() / "exefs").string(); }
 
 void Game::refresh_names() {
     if (hashes_.size() != files_.size()) {

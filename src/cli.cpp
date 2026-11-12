@@ -52,6 +52,7 @@
 #include "formats/za_evrun.h"
 #include "formats/lua54c.h"
 #include "formats/luadec54.h"
+#include "vfs/installs.h"
 #include "vfs/nso.h"
 #include "formats/za_lua.h"
 #include "formats/za_save.h"
@@ -104,6 +105,21 @@ int main(int argc, char **argv) {
         else if (a + 1 < argc && !std::strcmp(argv[a], "--recomp")) recomp = argv[a + 1], a += 2;
         else if (a + 1 < argc && !std::strcmp(argv[a], "--mod")) mod = argv[a + 1], a += 2;
         else break;
+    }
+    if (argc - a >= 1 && !std::strcmp(argv[a], "setup")) {  // setup [probe] [folder...]: the recomps found (the setup guide's scan)
+        bool probe = argc - a > 1 && !std::strcmp(argv[a + 1], "probe");
+        std::vector<std::string> extra(argv + a + 1 + probe, argv + argc);
+        for (const RecompInstall &r : find_recomp_installs(extra)) {
+            std::printf("%s  [%s] %s\n  program: %s\n  game files: %s\n", r.root.c_str(), r.game == 0 ? "Z-A" : r.game == 1 ? "Arceus" : "?",
+                        r.how.c_str(), r.exe.empty() ? "(none)" : r.exe.c_str(), r.romfs.empty() ? "(not set up)" : r.romfs.c_str());
+            if (probe && !r.romfs.empty()) {
+                std::string e;
+                bool ok = oodle_server_probe(r.root, r.exe, e);
+                std::printf("  Oodle decoder: %s\n", ok ? "OK" : e.c_str());
+            }
+        }
+        for (auto &[path, g] : find_recomp_appimages()) std::printf("AppImage: %s [%s]\n", path.c_str(), g == 0 ? "Z-A" : "Arceus");
+        return 0;
     }
     if (argc - a < 2) {
         std::fprintf(stderr, "usage: %s [--oodle lib] [--recomp dir] <romfs> info|ls|cat|names ...\n", argv[0]);
@@ -178,7 +194,7 @@ int main(int argc, char **argv) {
             read++, found += g.names().discover(b.data(), b.size(), has);
         }
         Bytes img;
-        if (nso_image(g.romfs() + "/../exefs/main", img, err)) found += g.names().discover(img.data(), img.size(), has);
+        if (nso_image(g.exefs() + "/main", img, err)) found += g.names().discover(img.data(), img.size(), has);
         else std::fprintf(stderr, "(the game's code: %s)\n", err.c_str());
         found += g.names().expand(has);
         g.refresh_names();

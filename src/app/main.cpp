@@ -58,6 +58,7 @@
 #include "formats/pokemon.h"
 #include "formats/quests.h"
 #include "settings.h"
+#include "setupguide.h"
 #include "ui.h"
 #include "undo.h"
 
@@ -181,7 +182,7 @@ void open_game(GameKind k) {
     std::string err;
     const std::string &rc = k == GameKind::ZA ? g.set.recomp_za : g.set.recomp_pla;
     if (!rc.empty()) {  // (Oodle: this game's recomp decodes with its code)
-        if (oodle_server_start(rc, err)) logf("%s recomp's Oodle decoder running (%s)", k == GameKind::ZA ? "Z-A" : "Arceus", rc.c_str());
+        if (oodle_server_start(rc, err, k == GameKind::ZA ? g.set.recomp_exe_za : g.set.recomp_exe_pla)) logf("%s recomp's Oodle decoder running (%s)", k == GameKind::ZA ? "Z-A" : "Arceus", rc.c_str());
         else logf("%s", err.c_str());
         err.clear();
     }
@@ -278,7 +279,7 @@ void discover_all() {
     {   // the game's code names tables (without their extension): exefs/main beside romfs/
         Bytes img;
         std::string err;
-        if (nso_image(gm->romfs() + "/../exefs/main", img, err))
+        if (nso_image(gm->exefs() + "/main", img, err))
             found += gm->names().discover(img.data(), img.size(), [&](uint64_t h) { return gm->has_hash(h); });
         else logf("(the game's code: %s)", err.c_str());
     }
@@ -673,6 +674,7 @@ void menu_bar(SDL_Window *win) {
         ImGui::Separator();
         if (ImGui::MenuItem("Save all into the mod", "Ctrl+S", false, g.game != nullptr)) save_all();
         if (ImGui::MenuItem("Home")) g.show_home = true;
+        if (ImGui::MenuItem("Setup guide...")) setup_guide_open(g.set);
         if (ImGui::MenuItem("Settings...")) g.show_settings = true;
         ImGui::EndMenu();
     }
@@ -710,6 +712,7 @@ void menu_bar(SDL_Window *win) {
     if (ImGui::BeginMenu("Help")) {
         if (ImGui::MenuItem("Controls", "F1")) g.show_controls = true;
         if (ImGui::MenuItem("Home")) g.show_home = true;
+        if (ImGui::MenuItem("Setup guide...")) setup_guide_open(g.set);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools", g.game != nullptr && !g.busy)) {
@@ -1540,6 +1543,7 @@ void play_game(const float *at, int story) {
     std::string err;
     PlayOpts o;
     o.mod = mod, o.at = at, o.story = story;
+    o.exe = za ? g.set.recomp_exe_za : g.set.recomp_exe_pla;
     // Arceus: the open area, gone to first (the game's own map change), so the save can be anywhere (a story is set at that change: always with the area)
     if (!za && (at || story >= 0) && g.lv.is_open() && g.lv.level()->scene_path.rfind("ha_area", 0) == 0) o.area = g.lv.level()->scene_path;
     if (!za && story >= 0) {  // (the flags the story's phases have set and cleared by then: as if played that far)
@@ -1798,6 +1802,8 @@ void home_window() {
         ui_check(!g.set.mods_za.empty() || !g.set.mods_pla.empty(), "A mods folder (each recomp's mods/ folder)");
         ui_check(g.game != nullptr, g.game ? (std::string("Open: ") + game_title(g.game->kind())).c_str() : "Open a game (the toolbar's buttons)");
         ui_check(g.game && !g.game->mod().empty(), "A mod to save into (toolbar > Mod > New mod...)");
+        if (ImGui::Button("Setup guide...")) setup_guide_open(g.set);
+        ImGui::SameLine();
         if (ImGui::Button("Settings...")) g.show_settings = true;
         ImGui::SameLine();
         if (ImGui::Button("New mod...") && g.game) g.show_new_mod = true;
@@ -1958,6 +1964,8 @@ int main(int argc, char **argv) {
 
     g.set.load();
     g.show_home = g.set.show_home;
+    // the first start (no settings yet, or nothing set up and the guide never finished): the setup guide
+    if (!g.set.loaded || (!g.set.setup_done && g.set.romfs_za.empty() && g.set.romfs_pla.empty()) || std::getenv("LS_TEST_SETUP")) setup_guide_open(g.set);
     if (!g.set.oodle_lib.empty()) {
         std::string err;
         if (oodle_load(g.set.oodle_lib, err)) logf("Oodle loaded from %s", g.set.oodle_lib.c_str());
@@ -2320,6 +2328,22 @@ int main(int argc, char **argv) {
         if (g.focus_frames > 0 && --g.focus_frames == 0) ImGui::SetWindowFocus(g.focus_window.c_str());
         log_panel();
         settings_window(win);
+        if (setup_guide_window(g.set, win)) {  // (Finish: the settings written)
+            scan_mods();
+            logf("Setup done. Settings: %s", Settings::dir().c_str());
+            if (!g.game && !g.busy) {
+                if (g.set.last_game == "pla" && !g.set.romfs_pla.empty()) open_game(GameKind::Arceus);
+                else if (!g.set.romfs_za.empty()) open_game(GameKind::ZA);
+                else if (!g.set.romfs_pla.empty()) open_game(GameKind::Arceus);
+                size_t named = 0;
+                if (g.game) for (const FileRef &f : g.game->files()) named += !f.path.empty();
+                if (g.game && g.game->kind() == GameKind::ZA && named < 1000 && !g.busy && !std::getenv("LS_TEST_SETUP_FINISH")) {
+                    g.busy = true;  // (Z-A's files are known by hash only: their names are read out of the files once)
+                    logf("Reading every file for the names they mention (Tools > Discover file names), once...");
+                    std::thread(discover_all).detach();
+                }
+            }
+        }
         new_mod_window();
         import_window();
         undo_stack().settle(!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right));

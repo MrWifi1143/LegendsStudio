@@ -19,6 +19,9 @@ namespace ls {
 
 enum class GameKind { None, Arceus, ZA };
 const char *game_title(GameKind k);
+// a romfs setting as the user gave it -> the RomFS to open: the folder itself, its romfs/ or extracted/romfs/, or the
+// recomps' romfs.bin image there
+std::string resolve_romfs(const std::string &given);
 
 struct FileRef {
     uint64_t hash = 0;     // FNV-1a 64 of the RomFS-relative path
@@ -34,7 +37,8 @@ class Game {
 public:
     bool open(const std::string &romfs, std::string &err);  // detects the game from the files
     GameKind kind() const { return kind_; }
-    const std::string &romfs() const { return romfs_; }
+    const std::string &romfs() const { return romfs_; }  // (a folder, or a RomFS image file read as one)
+    std::string exefs() const;                             // the exefs/ folder beside it (names from the game's code)
     Names &names() { return names_; }
     const std::vector<FileRef> &files() const { return files_; }
     bool has_hash(uint64_t h) const { return hashes_.count(h) != 0; }
@@ -67,6 +71,7 @@ public:
 private:
     bool open_pla(std::string &err);
     GameKind kind_ = GameKind::None;
+    bool image_ = false;  // (romfs_ is a RomFS image)
     std::string romfs_, mod_;
     TrinityFs trinity_;
     struct Container { std::string path; Gfpak pak; };

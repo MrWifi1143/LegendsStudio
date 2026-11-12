@@ -85,19 +85,15 @@ static bool io_write(SDL_IOStream *s, const void *p, size_t n) {  // (the pipe i
 
 static std::string g_proc_root;
 
-bool oodle_server_start(const std::string &root, std::string &err) {
-    std::lock_guard<std::mutex> g(g_proc_lock);
-    if (g_proc && g_proc_root == root) return true;
-    if (g_proc) {  // (another game's recomp: closing its stdin ends it)
-        SDL_DestroyProcess(g_proc);
-        g_proc = nullptr;
-    }
+// `<exe> extracted --oodle-server` in root: the process, its pipes; false + err when it can't decode
+static SDL_Process *spawn_decoder(const std::string &root, const std::string &exe_in, SDL_IOStream *&to, SDL_IOStream *&from, std::string &err) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    std::string exe;
-    for (const char *rel : {"/build/lasrecomp", "/lasrecomp", "/ZARecomp.exe", "/PLARecomp.exe", "/build/lasrecomp.exe", "/lasrecomp.exe"})
-        if (fs::exists(root + rel, ec)) { exe = root + rel; break; }
-    if (exe.empty()) { err = "no recomp (build/lasrecomp) in " + root; return false; }
+    std::string exe = exe_in;
+    if (exe.empty())
+        for (const char *rel : {"/build/lasrecomp", "/lasrecomp", "/ZARecomp.exe", "/PLARecomp.exe", "/build/lasrecomp.exe", "/lasrecomp.exe"})
+            if (fs::exists(root + rel, ec)) { exe = root + rel; break; }
+    if (exe.empty()) { err = "no recomp (build/lasrecomp) in " + root; return nullptr; }
     const char *args[] = {exe.c_str(), "extracted", "--oodle-server", nullptr};
     SDL_Environment *env = SDL_CreateEnvironment(true);
     SDL_SetEnvironmentVariable(env, "LARECOMP_DATA_ROOT", root.c_str(), true);
@@ -108,21 +104,42 @@ bool oodle_server_start(const std::string &root, std::string &err) {
     SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetNumberProperty(pr, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, getenv("LS_DECODER_LOG") ? SDL_PROCESS_STDIO_INHERITED : SDL_PROCESS_STDIO_NULL);
-    g_proc = SDL_CreateProcessWithProperties(pr);
+    SDL_Process *p = SDL_CreateProcessWithProperties(pr);
     SDL_DestroyProperties(pr);
     SDL_DestroyEnvironment(env);
-    if (!g_proc) { err = std::string("could not start the recomp: ") + SDL_GetError(); return false; }
-    g_to = SDL_GetProcessInput(g_proc);
-    g_from = SDL_GetProcessOutput(g_proc);
-    g_proc_root = root;
+    if (!p) { err = std::string("could not start the recomp: ") + SDL_GetError(); return nullptr; }
+    to = SDL_GetProcessInput(p);
+    from = SDL_GetProcessOutput(p);
     int64_t ready = 0;
-    if (!io_read(g_from, &ready, 8) || ready != 1) {
-        err = ready == 0 ? "this recomp's game build has no known Oodle decoder" : "the recomp's decoder did not start";
-        SDL_KillProcess(g_proc, true);
+    if (!io_read(from, &ready, 8) || ready != 1) {
+        err = ready == 0 ? "this recomp's game build has no known Oodle decoder (or its game files aren't set up yet)" : "the recomp's decoder did not start";
+        SDL_KillProcess(p, true);
+        SDL_DestroyProcess(p);
+        return nullptr;
+    }
+    return p;
+}
+
+bool oodle_server_start(const std::string &root, std::string &err, const std::string &exe) {
+    std::lock_guard<std::mutex> g(g_proc_lock);
+    if (g_proc && g_proc_root == root) return true;
+    if (g_proc) {  // (another game's recomp: closing its stdin ends it)
         SDL_DestroyProcess(g_proc);
         g_proc = nullptr;
-        return false;
     }
+    g_proc = spawn_decoder(root, exe, g_to, g_from, err);
+    if (!g_proc) return false;
+    g_proc_root = root;
+    return true;
+}
+
+bool oodle_server_probe(const std::string &root, const std::string &exe, std::string &err) {
+    SDL_IOStream *to = nullptr, *from = nullptr;
+    SDL_Process *p = spawn_decoder(root, exe, to, from, err);
+    if (!p) return false;
+    SDL_KillProcess(p, false);
+    SDL_WaitProcess(p, true, nullptr);
+    SDL_DestroyProcess(p);
     return true;
 }
 

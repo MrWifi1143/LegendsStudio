@@ -18,10 +18,10 @@ static std::string recomp_exe(const std::string &root) {
     return "";
 }
 
-bool recomp_running(const std::string &root) {
+bool recomp_running(const std::string &root, const std::string &exe_given) {
 #ifdef __linux__
     std::error_code ec;
-    std::string exe = recomp_exe(root);
+    std::string exe = exe_given.empty() ? recomp_exe(root) : exe_given;
     if (exe.empty()) return false;
     fs::path want = fs::canonical(exe, ec);
     for (const auto &e : fs::directory_iterator("/proc", ec)) {
@@ -35,7 +35,7 @@ bool recomp_running(const std::string &root) {
         if (args.find("--oodle-server") == std::string::npos) return true;  // (the editor's own decoder isn't a game)
     }
 #else
-    (void)root;
+    (void)root, (void)exe_given;
 #endif
     return false;
 }
@@ -54,13 +54,13 @@ bool play_save_copy(const std::string &root, const std::string &dir, std::string
 bool play_recomp(const std::string &root, const PlayOpts &o, std::string &err) {
     const std::string &mod = o.mod;
     const float *at = o.at;
-    std::string exe = recomp_exe(root);
+    std::string exe = o.exe.empty() ? recomp_exe(root) : o.exe;
     if (exe.empty()) { err = "no recomp (build/lasrecomp or the .exe) in " + root + ": set it in File > Settings"; return false; }
     bool dry = std::getenv("LS_PLAY_DRY") != nullptr;  // (tests: what would start, logged in one line; nothing does, whatever runs)
-    if (!dry && recomp_running(root)) { err = "the game is already running: close it first (Play starts it with the mod)"; return false; }
+    if (!dry && recomp_running(root, o.exe)) { err = "the game is already running: close it first (Play starts it with the mod)"; return false; }
     std::error_code ec;
     std::string script = root + "/play.sh";  // (Linux checkouts: the recomp's own start script, its window placement)
-    bool sh = fs::exists(script, ec);
+    bool sh = o.exe.empty() && fs::exists(script, ec);
 #ifdef _WIN32
     sh = false;
 #endif
