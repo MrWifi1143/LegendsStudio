@@ -175,3 +175,20 @@ So the game takes spawner object names from somewhere else as well - not this sc
 the spawner table. Next: find where the spawner system gets its object list (the code reading
 placement_npc_spawner_data's objectName and the scene's spawner objects), before a new NPC can be made.
 
+
+### 2026-11-11: where the spawner objects really are (not solved yet)
+
+- Lumiose's spawner objects are in **three** kinds of file: the ten chapter scenes
+  (`t1_gimmick/t1_placement_npc_spawner_chapter_NN_/..._0.trscn`, which the editor shows and edits), a merged scene
+  `t1_gimmick/t1_placement_npc_spawner_/t1_placement_npc_spawner_0.trscn` (3,224 spawner objects - every chapter's; it
+  wasn't in the editor's names), and an unnamed table **#752ab534177be8ca** (1,080,600 bytes):
+  `{0 [group {0 [{0 object name, 1 position {x, y, z}, 2 rotation {x, y, z}}]}]}`, 158 groups (one per spawner scene,
+  it seems), each spawner object's name and place. The townsperson's scene entry id (3d03d80b8d57f928) is only in the
+  chapter scenes and the merged one; its name only in those, the spawner table and #752ab534177be8ca.
+- Checked in game: a renamed copy added to the **merged** scene with its own spawner entry (CLI `zanpcnew`) doesn't
+  show either. Next: the same with the copy's name and position added to #752ab534177be8ca - which needs its path for
+  the mod (the recomps' LayeredFS replaces files by path; brute force over likely names found nothing). Ways to get it:
+  a Legends Lua hook on the game's FNV-1a of paths logging the string that hashes to 752ab534177be8ca, or the code
+  around the exe string "placement_npc_spawner_streaming".
+- (A test harness note: something on this machine sends SIGTERM to lasrecomp processes now and then; the editor's
+  Oodle decoder is restarted when that happens.)
