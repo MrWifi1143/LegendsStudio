@@ -378,15 +378,19 @@ int main(int argc, char **argv) {
         }
         g.names().load_list(names_default());
         g.refresh_names();
+        size_t nread = 0, nfail = 0;
+        std::string first_err;
         for (int i : g.read_order()) {
             const FileRef &f = g.files()[i];
             Bytes b;
-            if (!g.read(f, b, err)) continue;
+            if (!g.read(f, b, err)) { if (!nfail++) first_err = err + " at " + g.display_name(f) + " pack " + std::to_string(f.pack); continue; }
+            nread++;
             for (auto &[label, w] : want) {
                 auto it = std::search(b.begin(), b.end(), w.begin(), w.end());
                 if (it != b.end()) std::printf("%s  %s  at %zu of %zu\n", label.c_str(), g.display_name(f).c_str(), (size_t)(it - b.begin()), b.size());
             }
         }
+        std::fprintf(stderr, "%zu files read, %zu not (%s)\n", nread, nfail, first_err.c_str());
     } else if (cmd == "scene" && argc - a > 2) {  // scene <path|#hash|file> [entries]: a .trscn's entries and their data
         std::string want = argv[a + 2];
         size_t maxn = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 20;
@@ -1708,6 +1712,51 @@ int main(int argc, char **argv) {
             saved++;
         }
         std::printf("%d objects moved, %d files saved into %s\n", moved, saved, g.mod().c_str());
+    } else if (cmd == "zanpcnew" && argc - a > 7) {  // --mod <dir> zanpcnew <scene> <object> <new name, same length> dx dy dz [asset]: a new Z-A NPC
+        // (research: a copy of a spawner object under a name of its own in that scene, with a spawner entry of its own)
+        std::string src = argv[a + 3], nn = argv[a + 4];
+        if (nn.size() != src.size()) { std::fprintf(stderr, "the new name must be as long as the old (%zu)\n", src.size()); return 1; }
+        float d[3] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7])};
+        Level lv;
+        if (!lv.load(g, argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        int k = -1;
+        for (size_t i = 0; i < lv.objects.size() && k < 0; i++)
+            if (lv.objects[i].owner == (int)i && lv.objects[i].name == src) k = (int)i;
+        if (k < 0) { std::fprintf(stderr, "no %s in %s\n", src.c_str(), argv[a + 2]); return 1; }
+        int file = -1;
+        std::vector<uint32_t> entry;
+        if (!lv.duplicate(k, d, err, &file, &entry)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        LevelFile &f = lv.files[(size_t)file];
+        // the copy's name, in place (the copy is the second entry naming src)
+        size_t at = 0, hits = 0;
+        for (size_t p = 0; (p = std::string((const char *)f.data.data(), f.data.size()).find(src, p)) != std::string::npos; p += src.size())
+            if (++hits == 2) { at = p; break; }
+        if (hits < 2) { std::fprintf(stderr, "the copy's name wasn't found\n"); return 1; }
+        std::memcpy(f.data.data() + at, nn.data(), nn.size());
+        g.names().add(f.path), g.refresh_names();
+        int fi = g.find(fnv1a64(f.path));
+        if (fi < 0 || !g.write_mod(g.files()[fi], f.data, err)) { std::fprintf(stderr, "%s: %s\n", f.path.c_str(), err.c_str()); return 1; }
+        // its spawner entry: the original's copied, its id and object name the new name (its look: asset when given)
+        NpcData &nd = npc_data();
+        if (!nd.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        NpcInfo *ni = nd.by_object(src);
+        if (!ni) { std::fprintf(stderr, "%s has no spawner entry\n", src.c_str()); return 1; }
+        NpcTable &t = *nd.tables[(size_t)ni->table];
+        size_t slash = ni->path.rfind('/');
+        std::string vec = ni->path.substr(0, slash), np = vec + "/" + std::to_string(std::atoi(ni->path.c_str() + slash + 1) + 1);
+        if (!t.doc.duplicate(vec, (size_t)std::atoi(ni->path.c_str() + slash + 1))) { std::fprintf(stderr, "can't copy its entry\n"); return 1; }
+        t.doc.set_string(np + "/id", nn);
+        if (argc - a > 8) t.doc.set_string(np + "/assetId", argv[a + 8]);
+        int named = 0;
+        for (int c = 0; t.doc.at(np + "/appearingConditionList/" + std::to_string(c)); c++)
+            for (int o = 0; t.doc.at(np + "/appearingConditionList/" + std::to_string(c) + "/spawnerObjectInfoList/" + std::to_string(o)); o++) {
+                std::string op = np + "/appearingConditionList/" + std::to_string(c) + "/spawnerObjectInfoList/" + std::to_string(o) + "/objectName";
+                if (fb::DVal *v = t.doc.at(op); v && v->str == src) named += t.doc.set_string(op, nn);
+            }
+        t.dirty = true;
+        if (!nd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s copied as %s in %s (moved %.1f %.1f %.1f), its spawner entry %s (%d object names) into %s\n", src.c_str(), nn.c_str(),
+                    f.path.c_str(), d[0], d[1], d[2], np.c_str(), named, g.mod().c_str());
     } else if (cmd == "spawnadd" && argc - a > 6) {  // --mod <dir> spawnadd <Arceus area> <spawner #> x y z: a copy of that spawner there
         PokemonData &pd = pokemon_data();
         float p[3] = {(float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6])};

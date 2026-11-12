@@ -83,7 +83,7 @@ static bool io_write(SDL_IOStream *s, const void *p, size_t n) {  // (the pipe i
     return SDL_FlushIO(s);
 }
 
-static std::string g_proc_root;
+static std::string g_proc_root, g_proc_exe;
 
 // `<exe> extracted --oodle-server` in root: the process, its pipes; false + err when it can't decode
 static SDL_Process *spawn_decoder(const std::string &root, const std::string &exe_in, SDL_IOStream *&to, SDL_IOStream *&from, std::string &err) {
@@ -129,7 +129,7 @@ bool oodle_server_start(const std::string &root, std::string &err, const std::st
     }
     g_proc = spawn_decoder(root, exe, g_to, g_from, err);
     if (!g_proc) return false;
-    g_proc_root = root;
+    g_proc_root = root, g_proc_exe = exe;
     return true;
 }
 
@@ -143,16 +143,34 @@ bool oodle_server_probe(const std::string &root, const std::string &exe, std::st
     return true;
 }
 
-static bool server_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, std::string &err) {
-    std::lock_guard<std::mutex> g(g_proc_lock);
+// one request to the decoder (g_proc_lock held): false + err when it stopped (died: dead set)
+static bool server_once(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, std::string &err, bool &dead) {
     uint64_t hdr[2] = {in_n, out_n};
     int64_t r = 0;
-    if (!io_write(g_to, hdr, 16) || !io_write(g_to, in, in_n) || !io_read(g_from, &r, 8)) {
-        err = "the recomp's decoder stopped";
+    dead = false;
+    auto stopped = [&](const char *what) {
+        int code = 0;
+        err = std::string("the recomp's decoder stopped ") + what;
+        if (g_proc && SDL_WaitProcess(g_proc, false, &code)) err += " (exit code " + std::to_string(code) + ")", dead = true;
         return false;
-    }
+    };
+    if (!io_write(g_to, hdr, 16) || !io_write(g_to, in, in_n) || !io_read(g_from, &r, 8)) return stopped("answering");
     if (r != (int64_t)out_n) { err = "Oodle error " + std::to_string(r); if (r > 0) { Bytes skip(r); io_read(g_from, skip.data(), r); } return false; }
-    return io_read(g_from, out, out_n) || (err = "the recomp's decoder stopped", false);
+    if (io_read(g_from, out, out_n)) return true;
+    return stopped("sending");
+}
+
+static bool server_decompress(const uint8_t *in, size_t in_n, uint8_t *out, size_t out_n, std::string &err) {
+    std::lock_guard<std::mutex> g(g_proc_lock);
+    bool dead = false;
+    if (server_once(in, in_n, out, out_n, err, dead)) return true;
+    if (!dead || g_proc_root.empty()) return false;
+    // (the decoder process ended - something killed it: started again, the request sent once more)
+    SDL_DestroyProcess(g_proc);
+    std::string e2;
+    g_proc = spawn_decoder(g_proc_root, g_proc_exe, g_to, g_from, e2);
+    if (!g_proc) { err += "; not restarted: " + e2; return false; }
+    return server_once(in, in_n, out, out_n, err, dead);
 }
 
 bool oodle_available() { return g_oodle != nullptr || g_proc != nullptr; }
