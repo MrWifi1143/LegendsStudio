@@ -360,6 +360,19 @@ int main(int argc, char **argv) {
         std::printf("not shown:");
         for (auto &[n, c] : h.notes) std::printf(" %s x%d,", n.c_str(), c);
         std::printf("\n");
+    } else if (cmd == "exestrings") {  // exestrings [filter]: the printable strings in the game's code (exefs/main) containing filter
+        Bytes img;
+        if (!nso_image(g.exefs() + "/main", img, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string f = argc - a > 2 ? argv[a + 2] : "";
+        for (size_t i = 0; i < img.size();) {
+            size_t j = i;
+            while (j < img.size() && img[j] >= 0x20 && img[j] < 0x7f) j++;
+            if (j - i >= 5) {
+                std::string str((const char *)img.data() + i, j - i);
+                if (str.find(f) != std::string::npos) std::printf("%08zx %s\n", i, str.c_str());
+            }
+            i = j + 1;
+        }
     } else if (cmd == "zaevprobe") {  // zaevprobe: (research) Z-A's main.blua and event_ik.blua run in the editor's Lua 5.4 with stand-ins
         Bytes mb, eb;
         int mi = g.find(fnv1a64("script/lua/bin/release/main/main.blua")), ei = g.find(fnv1a64("script/lua/bin/release/event_ik/event_ik.blua"));
