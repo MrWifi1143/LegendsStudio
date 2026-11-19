@@ -2804,6 +2804,8 @@ int main(int argc, char **argv) {
             return 1;
         }
         for (const TalkLine &t : n->talk) std::printf("  [%s] %s (%s)\n", t.when.c_str(), t.label.c_str(), t.file.c_str());
+    } else if (cmd == "likepart" && argc - a > 2) {  // likepart <part model>: Arceus - the outfit whose motion set an import would copy for it
+        std::printf("%s\n", like_part_model(g, argv[a + 2]).c_str());
     } else if (cmd == "partset" && argc - a > 3) {  // --mod <dir> partset <part model> <like part model>: Arceus - a motion set of its own for a part (rig.h make_part_set)
         std::vector<std::string> notes;
         bool ok = make_part_set(g, argv[a + 2], argv[a + 3], notes, err);
@@ -2907,7 +2909,10 @@ int main(int argc, char **argv) {
         std::printf("%zu motion(s) saved into %s\n", targets.size(), g.mod().c_str());
     } else if (cmd == "motionstates" && argc - a > 2) {  // motionstates <model.trmdl> [filter]: its motion set's states, their clips and the parameter routes to them
         const char *filt = argc - a > 3 ? argv[a + 3] : nullptr;
-        RigFiles rf = rig_files(g, argv[a + 2]);
+        std::string first = argv[a + 2];  // (a model, or a set's .tracr itself)
+        RigFiles rf;
+        if (first.size() > 6 && !first.compare(first.size() - 6, 6, ".tracr")) rf.motions = first;
+        else rf = rig_files(g, first);
         std::string tracs = rf.motions.size() > 6 ? rf.motions.substr(0, rf.motions.size() - 6) + ".tracs" : "";
         g.names().add(tracs);
         g.refresh_names();
@@ -2960,7 +2965,14 @@ int main(int argc, char **argv) {
         g.refresh_names();
         if (rf.motions.size() < 12 || g.find(fnv1a64(rf.motions)) < 0) { std::fprintf(stderr, "no motion set for %s\n", model.c_str()); return 1; }
         std::string anm = path_dir(rf.motions), stem = rf.motions.substr(anm.size());
-        stem.resize(stem.size() - 11);  // ("_base.tracr")
+        // (the set's motions are "<prefix>_<name>.tranm": Pokemon "pm0158_00_00" (<stem>_base.tracr), characters'
+        // the set file's first two parts - cc0006_00_base, tr0070_00_job)
+        if (stem.size() > 11 && !stem.compare(stem.size() - 11, 11, "_base.tracr") && stem.rfind("pm", 0) == 0) stem.resize(stem.size() - 11);
+        else {
+            size_t u = stem.find('_');
+            u = u == std::string::npos ? u : stem.find('_', u + 1);
+            stem.resize(u == std::string::npos ? stem.size() - 6 : u);
+        }
         g.names().add(rf.skeleton);
         if (!rf.part.empty()) g.names().add(rf.part);
         g.refresh_names();
@@ -3205,6 +3217,10 @@ int main(int argc, char **argv) {
         std::sort(offs.begin(), offs.end());
         unsigned long long from = argc - a > 3 ? std::strtoull(argv[a + 3], nullptr, 10) : 0;
         const char *filt = argc - a > 4 ? argv[a + 4] : nullptr;
+        if (std::string(argv[a + 2]) == "all") {  // (every pack's name)
+            for (const std::string &pn : tf.packs()) if (!filt || pn.find(filt) != std::string::npos) std::printf("%s\n", pn.c_str());
+            return 0;
+        }
         std::FILE *f = std::fopen(argv[a + 2], "r");
         if (!f) { std::fprintf(stderr, "can't read %s\n", argv[a + 2]); return 1; }
         std::map<uint32_t, unsigned long long> first;

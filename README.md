@@ -365,7 +365,11 @@ Finding a Z-A outfit's body reads every character look once (about 30 s); the re
 the state machine (`<set>_base.tracs`) states under that path play it instead (*play-any*: whatever they played).
 `as <resource name part>` makes those resources play the new file under their own names (for characters that play
 resources by name rather than through the states), and `motions=<set>_base.tracr` picks another set than the one found.
-`motionstates <model.trmdl> [filter]` lists the states, their motions, and the parameter routes into them, for example
+Z-A townspeople run two sets: their body type's base set (`ik_chara/motion_cc_base/<body>/ccNNNN_<type>/ccNNNN_00_base`,
+e.g. cc0010_msl_m) and often a job set (`.../trNNNN_00_<job>/trNNNN_00_job`: their job's idle and moves); facility
+people have a set of their own (the Pokemon Center lady: `df/tr0034_00_pclady_f/tr0034_00_base`). `readpacks all 0
+motion_cc_base` lists them all. Pass the set with `motions=<set>.tracr` (motionadd) or give `motionstates` the .tracr.
+`motionstates <model.trmdl | set.tracr> [filter]` lists the states, their motions, and the parameter routes into them, for example
 `#0_def01_once_action02#` when `once_action_trigger` fires with `once_action_int == 2`. A script that sets those
 parameters (Legends Lua `n:anim("once_action_int", 2)` then `n:trigger("once_action_trigger")`) plays the state, so
 that is the way to play a new motion from Lua: put it on a once-action state (not tried in game yet).

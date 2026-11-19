@@ -1219,14 +1219,19 @@ std::string like_part_model(Game &g, const std::string &part_model) {
     std::string err;
     if (ci < 0 || !g.read(g.files()[(size_t)ci], cb, err)) return "";
     fb::Vec v = fb::Table::root(fb::Buf{cb.data(), cb.size()}).vec(0);
-    for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
-        fb::Table t = v.table(i);
-        std::vector<std::string> models = vec_strings(t.table(4), 1), mslots = vec_strings(t.table(4), 0), sslots = vec_strings(t.table(3), 0);
-        for (size_t m = 0; m < models.size() && m < mslots.size(); m++)
-            if (models[m] != part_model && models[m].rfind(kind, 0) == 0 && !mslots[m].empty() &&
-                std::find(sslots.begin(), sslots.end(), mslots[m]) != sslots.end() && !rig_files(g, models[m]).part_motions.empty())
-                return models[m];
-    }
+    // (first an outfit of the same body type - the file name's first part, dm_ / df_ / bu_ ... - then any of the kind)
+    std::string base = part_model.substr(part_model.rfind('/') + 1), type = base.substr(0, base.find('_') + 1);
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+            fb::Table t = v.table(i);
+            std::vector<std::string> models = vec_strings(t.table(4), 1), mslots = vec_strings(t.table(4), 0), sslots = vec_strings(t.table(3), 0);
+            for (size_t m = 0; m < models.size() && m < mslots.size(); m++) {
+                std::string mb = models[m].substr(models[m].rfind('/') + 1);
+                if (models[m] != part_model && models[m].rfind(kind, 0) == 0 && !mslots[m].empty() && (pass || mb.rfind(type, 0) == 0) &&
+                    std::find(sslots.begin(), sslots.end(), mslots[m]) != sslots.end() && !rig_files(g, models[m]).part_motions.empty())
+                    return models[m];
+            }
+        }
     return "";
 }
 
