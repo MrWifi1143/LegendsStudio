@@ -2929,6 +2929,8 @@ int main(int argc, char **argv) {
         // "0_wait_move/#0_defaultwait01#" is a Pokemon's idle on the ground)
         std::string model = argv[a + 2], name = argv[a + 3], file = argv[a + 4], which = argv[a + 5], like;
         std::vector<std::string> plays;  // (play <state part> - more than one: each; "play-any": whatever those states play)
+        std::vector<std::string> as_res;  // (as <resource name part>: those resources play the new file under their names)
+        std::string mot_set;              // (motions=<set>_base.tracr: another motion set than the one found)
         bool play_any = false;
         AnimImportOptions ao;
         float scale = 1;
@@ -2937,6 +2939,8 @@ int main(int argc, char **argv) {
             if (o == "like" && i + 1 < argc) like = argv[++i];
             else if (o == "play" && i + 1 < argc) plays.push_back(argv[++i]);
             else if (o == "play-any" && i + 1 < argc) plays.push_back(argv[++i]), play_any = true;
+            else if (o == "as" && i + 1 < argc) as_res.push_back(argv[++i]);
+            else if (o.rfind("motions=", 0) == 0) mot_set = o.substr(8);
             else if (o == "merge") ao.merge = true, ao.own_length = true;
             else if (o == "scale" && i + 1 < argc) scale = (float)std::atof(argv[++i]);
             else { std::fprintf(stderr, "motionadd: what is \"%s\"?\n", o.c_str()); return 2; }
@@ -2951,7 +2955,9 @@ int main(int argc, char **argv) {
         name_model_files(g, model);
         // (the motion set: a Pokemon's own, a character part's the characters wearing it use - "<set>_base.tracr";
         // its motions are "<set>_<name>.tranm" beside it)
-        RigFiles rf = rig_files(g, model);
+        RigFiles rf = rig_files(g, model, "", mot_set);
+        g.names().add(rf.motions);
+        g.refresh_names();
         if (rf.motions.size() < 12 || g.find(fnv1a64(rf.motions)) < 0) { std::fprintf(stderr, "no motion set for %s\n", model.c_str()); return 1; }
         std::string anm = path_dir(rf.motions), stem = rf.motions.substr(anm.size());
         stem.resize(stem.size() - 11);  // ("_base.tracr")
@@ -3004,6 +3010,10 @@ int main(int argc, char **argv) {
         Bytes rb;
         if (ri < 0 || !g.read(g.files()[ri], rb, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), ri < 0 ? "none" : err.c_str()); return 1; }
         if (!tracr_add_motion(rb, like, name, new_file, out, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), err.c_str()); return 1; }
+        for (const std::string &r : as_res) {
+            int n = tracr_set_file(out, r, new_file);
+            std::printf("%s: %d resource(s) named like \"%s\" play %s\n", tracr.c_str(), n, r.c_str(), new_file.c_str());
+        }
         if (!g.write_mod(g.files()[ri], out, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), err.c_str()); return 1; }
         std::printf("%s: motion %s added (a copy of %s's entry)\n", tracr.c_str(), name.c_str(), like.c_str());
         if (!plays.empty()) {  // the state machine
@@ -3188,6 +3198,36 @@ int main(int argc, char **argv) {
         for (size_t i = 1; i < rf.sets.size(); i++) std::printf("         %s\n", rf.sets[i].c_str());
         if (ok) std::printf("%zu bones, %zu palette slots\n", sk.bones.size(), sk.inverse_bind.size());
         else std::printf("no skeleton: %s\n", e2.c_str());
+    } else if (cmd == "readpacks" && argc - a > 2) {  // readpacks <LARECOMP_LOG_READS file> [from frame] [filter]: Z-A - the packs the game read (research)
+        const TrinityFs &tf = g.trinity();
+        std::vector<std::pair<uint64_t, uint32_t>> offs;
+        for (uint32_t i = 0; i < tf.packs().size(); i++) offs.push_back({tf.pack_offset(i), i});
+        std::sort(offs.begin(), offs.end());
+        unsigned long long from = argc - a > 3 ? std::strtoull(argv[a + 3], nullptr, 10) : 0;
+        const char *filt = argc - a > 4 ? argv[a + 4] : nullptr;
+        std::FILE *f = std::fopen(argv[a + 2], "r");
+        if (!f) { std::fprintf(stderr, "can't read %s\n", argv[a + 2]); return 1; }
+        std::map<uint32_t, unsigned long long> first;
+        unsigned long long off, size, frame, ms;
+        while (std::fscanf(f, "%llx %llx %llu %llu", &off, &size, &frame, &ms) == 4) {
+            if (frame < from) continue;
+            auto it = std::upper_bound(offs.begin(), offs.end(), std::make_pair((uint64_t)off, UINT32_MAX));
+            if (it == offs.begin()) continue;
+            --it;
+            if (off < it->first + tf.pack_size(it->second) && !first.count(it->second)) first[it->second] = frame;
+        }
+        std::fclose(f);
+        g.names().load_list(names_default());
+        g.refresh_names();
+        std::vector<std::pair<unsigned long long, uint32_t>> order;
+        for (auto &[p, fr] : first) order.push_back({fr, p});
+        std::sort(order.begin(), order.end());
+        for (auto &[fr, p] : order) {
+            if (filt && tf.packs()[p].find(filt) == std::string::npos) continue;
+            size_t n = 0;
+            for (const TrinityEntryInfo &e : tf.files()) n += e.pack == p;
+            std::printf("frame %6llu  %s (%zu files)\n", fr, tf.packs()[p].c_str(), n);
+        }
     } else if (cmd == "palettes") {  // palettes [filter]: every skeleton's skinning palette offset (field 4) and joint count (research)
         const char *filt = argc - a > 2 ? argv[a + 2] : nullptr;
         std::map<int, std::set<int>> field_ids;

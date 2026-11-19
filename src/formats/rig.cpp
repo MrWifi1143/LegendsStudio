@@ -935,6 +935,17 @@ std::vector<TracsRoute> tracs_routes(const Bytes &b) {
     return out;
 }
 
+int tracr_set_file(Bytes &b, const std::string &name_part, const std::string &file) {
+    std::vector<size_t> slots;
+    fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).table(0).vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+        fb::Table e = v.table(i), f0 = e.table(3).table(0);
+        if (std::string(e.string(0)).find(name_part) != std::string::npos && f0.ok && f0.field_off(0)) slots.push_back(f0.pos + f0.field_off(0));
+    }
+    for (size_t s : slots) fb::set_string(b, s, file);
+    return (int)slots.size();
+}
+
 int tracs_set_clip(Bytes &b, const std::string &state_part, const std::string &clip_from, const std::string &clip_to) {
     std::vector<size_t> slots;  // (found first: setting a longer name appends to b)
     tracs_states(b, [&](const fb::Table &st, const fb::Table &clip) {

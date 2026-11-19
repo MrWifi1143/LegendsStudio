@@ -142,6 +142,9 @@ bool tracr_add_motion(const Bytes &in, const std::string &like, const std::strin
 // the motion states whose path has state_part and that play clip_from ("": any) made to play clip_to: how many (b
 // changed in place, or a longer name appended at its end)
 int tracs_set_clip(Bytes &b, const std::string &state_part, const std::string &clip_from, const std::string &clip_to);
+// the .tracr resources whose name has name_part made to play file (a .tranm beside the set) under their own names -
+// for characters that play resources by name (scripts, facilities) rather than through the state machine: how many
+int tracr_set_file(Bytes &b, const std::string &name_part, const std::string &file);
 // (the states playing a clip: path -> clip, for listings)
 std::vector<std::pair<std::string, std::string>> tracs_motion_states(const Bytes &b);
 // the state machine's parameter routes: each transition that has conditions - from, to, "param == value" (op 4; other

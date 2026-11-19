@@ -51,6 +51,7 @@ public:
     void set_mod(const std::string &mod_romfs);  // "" none (Arceus: the mod's own new loose files listed too)
     int add_file(const std::string &path);       // (a new file of the mod's, listed: its files() index)
     const std::string &mod() const { return mod_; }
+    const TrinityFs &trinity() const { return trinity_; }  // (Z-A)
     bool read(const FileRef &f, Bytes &out, std::string &err);
     bool read_original(const FileRef &f, Bytes &out, std::string &err);  // (the game's own copy, whatever the mod has)
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);

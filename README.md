@@ -343,18 +343,28 @@ weights and the animation editor use the body's bones, and *Add new bones* works
   spine moves with it).
 - A part with no skeleton of its own puts new bones into the shared body, below the palette slots the other parts take.
   Z-A bodies have room (74 joints, the next part from 104 on). Arceus bodies don't (the faces start right after the body
-  at 72), so Studio says so: pick an outfit with a skeleton of its own there.
+  at 72), so in Arceus Studio gives the outfit a skeleton of its own instead (palette 137 on, the model names it) and a
+  motion set of its own, copied from an outfit of the same kind and listed for every character wearing it (the game
+  hangs at the title if an outfit's skeleton has no set listed). `partset <part> <like part>` does that step alone.
+- An outfit's own motion set (Arceus `cc/motion/<kind>/<name>/`: its bones only, one looping motion) moves its new
+  bones by themselves: *Import animation* into the target "part" (CLI `animimport <model> <file> <anim> part merge
+  ownlength fps 60 loop`), e.g. a cape swaying while the character stands still.
 - A fully custom character is a new mesh on the body's bones, with bones of its own added as above. The game's motions
   move it (`tools/rig/npcbody.py` makes a test robot).
 
 New body bones get tracks in every motion of the characters' motion sets (all the sets of characters wearing that
 part), so *Import animation* can move them, for example a tail wagging over the character's own idle.
 
+Finding a Z-A outfit's body reads every character look once (about 30 s); the result is kept in the editor's folder
+(`za_looks.txt`) until the game or the mod's look files change.
+
 ### New motion names
 `legends-studio-cli --mod <mod>/romfs <romfs> motionadd <model.trmdl> <name> <file.glb> <animation> [like <motion>]
 [play <state>]... [play-any <state>]... [merge]` adds a motion the game doesn't have: a new `.tranm` beside the model's
 (or the character's) motions, an entry in `<set>_base.tracr` (a copy of *like*'s, default the idle), and with *play*
 the state machine (`<set>_base.tracs`) states under that path play it instead (*play-any*: whatever they played).
+`as <resource name part>` makes those resources play the new file under their own names (for characters that play
+resources by name rather than through the states), and `motions=<set>_base.tracr` picks another set than the one found.
 `motionstates <model.trmdl> [filter]` lists the states, their motions, and the parameter routes into them, for example
 `#0_def01_once_action02#` when `once_action_trigger` fires with `once_action_int == 2`. A script that sets those
 parameters (Legends Lua `n:anim("once_action_int", 2)` then `n:trigger("once_action_trigger")`) plays the state, so
