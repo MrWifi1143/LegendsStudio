@@ -329,7 +329,7 @@ int main(int argc, char **argv) {
         std::string asset = argv[a + 2];
         if (NpcInfo *n = npc_data().by_id(asset)) std::printf("%s: look %s\n", asset.c_str(), n->asset.c_str()), asset = n->asset;
         for (const NpcPart &p : npc_data().look(g, asset)) {
-            std::printf("%s\n", p.model.c_str());
+            std::printf("%s  (idle %s, body %s)\n", p.model.c_str(), p.idle.c_str(), p.body.c_str());
             for (auto &[k, v] : p.ints) std::printf("   %s = %d\n", k.c_str(), v);
             for (auto &[k, v] : p.vecs) std::printf("   %s = %.4f %.4f %.4f %.4f\n", k.c_str(), v[0], v[1], v[2], v[3]);
             for (const std::string &h : p.hide) std::printf("   hidden %s\n", h.c_str());
