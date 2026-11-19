@@ -1592,7 +1592,17 @@ void LevelView::upload_some(Game &g, int budget) {
         } else if (!mp.empty() && mp[0] == '@') m = level_->inline_models[std::stoi(mp.substr(1))];
         else if (!load_model(g, mp, m, err)) { level_->warnings.push_back(err); continue; }
         std::map<std::string, Material> mats;
-        if (mp[0] != '@') load_materials(g, mp, mats, err);
+        if (is_npc && !npc.materials.empty()) {  // (Z-A: its variation's own material files)
+            for (const std::string &f : npc.materials) {
+                Bytes mb;
+                std::vector<Material> ms;
+                std::string e2;
+                int mi = g.find(fnv1a64(f));
+                if (mi >= 0 && g.read(g.files()[mi], mb, e2) && parse_materials(mb, f, ms, e2))
+                    for (Material &x : ms) mats.emplace(x.name, std::move(x));
+            }
+        }
+        if (mats.empty() && mp[0] != '@') load_materials(g, mp, mats, err);
         else if (!m.material_file.empty()) {  // (the terrain's own material file)
             int mi = g.find(fnv1a64(m.material_file));
             Bytes mb;
@@ -1635,6 +1645,7 @@ void LevelView::upload_some(Game &g, int budget) {
         gm.pos = std::move(m.pos);
         gm.idx = std::move(m.idx);
         for (const MeshPart &p : m.parts) {  // each part's material (shadow casters, occluders and the like flagged)
+            if (is_npc && npc.hide.count(p.shape)) continue;  // (a mesh its look leaves out: glasses off, another bag)
             auto it = mats.find(p.material);
             const Material *matp = it == mats.end() ? nullptr : &it->second;
             Material own;
@@ -1743,7 +1754,7 @@ void LevelView::render(int w, int h) {
         for (int c = 0; c < 3; c++) mr.c[c] = (gm.lo[c] + gm.hi[c]) * 0.5f, mr.r2 += (gm.hi[c] - gm.lo[c]) * (gm.hi[c] - gm.lo[c]) * 0.25f;
         if (gm.glows < 0) {
             gm.glows = 0;
-            for (const GpuPart &p : gm.parts) gm.glows |= p.mat.additive;
+            for (const GpuPart &p : gm.parts) gm.glows |= p.mat.additive || p.mat.blend;
         }
         mr.glows = gm.glows;
     }
@@ -1815,7 +1826,7 @@ void LevelView::render(int w, int h) {
         }
         for (const GpuPart &p : gm.parts) {
             if (p.mat.helper && !helpers_) continue;
-            if (p.mat.additive) { glow = true; continue; }  // (after the scene)
+            if (p.mat.additive || p.mat.blend) { glow = true; continue; }  // (after the scene)
             if (p.mat.helper) {
                 const float c[3] = {0.35f, 0.5f, 0.9f};
                 shader_.set_flat(c);
@@ -1834,7 +1845,7 @@ void LevelView::render(int w, int h) {
         static const float sel_tint[4] = {1.0f, 0.55f, 0.15f, 0.45f};
         for (const GpuPart &p : gm.parts) {
             if (p.mat.helper && !helpers_) continue;
-            if (p.mat.additive) { glow = true; continue; }
+            if (p.mat.additive || p.mat.blend) { glow = true; continue; }
             if (p.mat.helper) {
                 const float c[3] = {0.35f, 0.5f, 0.9f};
                 shader_.set_flat(c);
@@ -1842,7 +1853,7 @@ void LevelView::render(int w, int h) {
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
         }
     }
-    if (glow) {  // the additive parts (fire, glows): over what's drawn, depth tested, not written
+    if (glow) {  // the additive parts (fire, glows) and see-through ones: over what's drawn, depth tested, not written
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
         glDepthMask(GL_FALSE);
@@ -1855,7 +1866,9 @@ void LevelView::render(int w, int h) {
             shader_.use(mvp, o.world);
             ls_glBindVertexArray(gm.vao);
             for (const GpuPart &p : gm.parts) {
-                if (!p.mat.additive) continue;
+                if (!p.mat.additive && !p.mat.blend) continue;
+                if (p.mat.blend) glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);  // (see-through: glasses' lenses)
+                else glBlendFunc(GL_ONE, GL_ONE);
                 shader_.set_material(p.mat, textured_, nullptr);
                 glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
             }

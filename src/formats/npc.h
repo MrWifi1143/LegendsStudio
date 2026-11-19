@@ -19,6 +19,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -71,12 +72,14 @@ struct NpcPart {
                                                        // each 0xRRGGBB, -1 unset)
     std::map<std::string, int> ints;                     // (Z-A: "<material>/<parameter>" -> its value)
     std::map<std::string, std::array<float, 4>> vecs;    // (Z-A: "<material>/<parameter>" -> its value)
+    std::set<std::string> hide;                          // (Z-A: mesh shapes its variation / options leave out)
+    std::vector<std::string> materials;                  // (Z-A: its variation's own .trmtr files, in place of the model's)
     std::string key() const;  // (the level's model name for it: "npc:" model "|" idle "|" body "|" colours)
     static bool parse(const std::string &key, NpcPart &out);
 };
 
 // (Z-A) a part's .trmmt (its bytes) with the character's options -> p.ints / p.vecs (npc.cpp)
-void apply_trmmt(const Bytes &trmmt, const std::string &variation, const std::map<std::string, int> &options, NpcPart &p);
+void apply_trmmt(const Bytes &trmmt, const std::string &variation, const std::map<std::string, int> &options, NpcPart &p, const std::string &dir);
 // (Z-A) those values on a copy of a part's material
 void apply_look(const NpcPart &p, Material &m);
 

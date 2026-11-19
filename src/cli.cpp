@@ -332,7 +332,28 @@ int main(int argc, char **argv) {
             std::printf("%s\n", p.model.c_str());
             for (auto &[k, v] : p.ints) std::printf("   %s = %d\n", k.c_str(), v);
             for (auto &[k, v] : p.vecs) std::printf("   %s = %.4f %.4f %.4f %.4f\n", k.c_str(), v[0], v[1], v[2], v[3]);
+            for (const std::string &h : p.hide) std::printf("   hidden %s\n", h.c_str());
+            for (const std::string &f : p.materials) std::printf("   materials %s\n", f.c_str());
         }
+        if (asset == "all") {  // (zalook all: how many looks hide meshes / use a variation's own materials)
+            int n = 0, nh = 0, nm = 0;
+            std::map<std::string, int> hidden;
+            for (const std::string &as : npc_data().assets()) {
+                bool h = false, m = false;
+                for (const NpcPart &p : npc_data().look(g, as)) {
+                    for (const std::string &x : p.hide) if (x.find("_lod") == std::string::npos) h = true, hidden[x]++;
+                    m |= !p.materials.empty();
+                }
+                n++, nh += h, nm += m;
+                if ((h && nh <= 5) || (m && nm <= 5)) std::printf("   e.g. %s%s%s\n", as.c_str(), h ? " hides" : "", m ? " own materials" : "");
+            }
+            std::printf("%d looks: %d hide meshes, %d use a variation's own materials\n", n, nh, nm);
+            for (auto &[k, v] : hidden) if (v > 20) std::printf("   %s %d\n", k.c_str(), v);
+        }
+    } else if (cmd == "pkmodel" && argc - a > 2) {  // pkmodel <species> [form]: a Pokemon's model (the game's catalog)
+        NpcPart p;
+        if (!pokemon_data().part(g, std::atoi(argv[a + 2]), argc - a > 3 ? std::atoi(argv[a + 3]) : 0, p)) { std::fprintf(stderr, "no model\n"); return 1; }
+        std::printf("%s\n", p.model.c_str());
     } else if (cmd == "zaevrun" && argc - a > 2) {  // zaevrun <event> [max frames]: the event played in the editor's Lua 5.4, what it does printed
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

@@ -55,6 +55,7 @@ struct DrawMaterial {
     // characters (IkCharacter): toon shading (a shadowed tone instead of falling light), and their colour layers
     // from a palette texture (ColorTableMap): columns BaseColorIndex1..4 of ColorTableDivideNumber, lit row / shadow row
     bool toon = false;
+    bool blend = false;     // (see-through, blended by its albedo's alpha: Z-A's IkCharacterTransparent - glasses)
     bool additive = false;  // (glowing effects - fire, sparks: an unlit shader's fire / flame / effect materials, added
                             // over the scene in a pass of their own)
     std::array<float, 4> shadow = {0.6f, 0.5f, 0.5f, 0};
@@ -66,7 +67,8 @@ struct DrawMaterial {
     // OcclusionStrength)))
     std::array<float, 4> lms = {1, 1, 1, 1};
     std::array<std::array<float, 4>, 4> shadow_layers{};
-    float saturation = 1, darkness = 0, occlusion = 1;
+    float saturation = 1, darkness = 0, occlusion = 1, half_lambert = 0, shading_bias = 1, shadowing_bias = 1;
+    bool lym_scaled = false;
     std::string color_table;
     int ct_div = 32;
     std::array<int, 4> ct_index = {1, 1, 1, 1};
@@ -108,7 +110,7 @@ private:
         u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
     int u_vp = -1, u_inst = -1;
     int u_eye = -1, u_fog = -1, u_toon = -1, u_shadow = -1, u_has_ct = -1, u_ctidx = -1, u_ctdiv = -1, u_has_ao = -1;
-    int u_lms = -1, u_slayer = -1, u_satdark = -1;
+    int u_lms = -1, u_slayer = -1, u_satdark = -1, u_blend = -1, u_toonp = -1;
     unsigned sky_vao_ = 0, sky_vbo_ = 0;
 };
 
