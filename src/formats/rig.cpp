@@ -9,9 +9,11 @@
 #include <set>
 
 #include "../fb/flatbuf.h"
+#include "../fb/grow.h"
 #include "level.h"
 #include "meshio.h"
 #include "model.h"
+#include "npc.h"
 
 namespace ls {
 
@@ -19,7 +21,9 @@ namespace ls {
 //   .trskl {1 [node {0 name, 1 transform {0 scale, 1 rotation, 2 translation}, 2 scale pivot, 3 rotation pivot,
 //           4 parent, 5 joint, 6 effect node (string; a Z-A part's body bone), 7 / 8 (u32)}], 2 [joint {0 u8, 1 u8,
 //           2 inverse bind {0 x axis, 1 y axis, 2 z axis, 3 translation}}], 3 [constraint {0 name, 1, 2 bones,
-//           3 kind ("TwistBend"), 5 vec3, 6 quaternion}] (Arceus characters), 4 palette offset (a part's)}
+//           3 kind ("TwistBend"; Z-A "CurveBlend"), 5 vec3, 6 quaternion (Arceus), Z-A: 7 [f32] curve, 8 / 9 / 10
+//           channels ("rotate", "translate"), 11 / 13 / 17-20 small ints, 14-16 vec3}] (characters' bodies),
+//           4 palette offset (a part's)}
 //   .trmsh {1 [shape (meshio.h) ... 11 [] / 14 [] (always empty)], 2 buffer file}
 
 const fb::RawShape &trskl_shape() {
@@ -27,7 +31,7 @@ const fb::RawShape &trskl_shape() {
         fb::RawShape node, joint, cons;
         node.str(0).tab(1).str(6);
         joint.tab(2);
-        cons.str(0).str(1).str(2).str(3);
+        cons.str(0).str(1).str(2).str(3).elems(7, 4).str(8).str(9).str(10);  // (Z-A characters' bodies: 7 a curve, f32s)
         fb::RawShape r;
         r.tabs(1, node).tabs(2, joint).tabs(3, cons);
         return r;
@@ -208,13 +212,17 @@ bool write_skeleton(const Skeleton &sk, Bytes &out, std::string &err, bool new_b
         fb::NodeP n = fb::node();
         int32_t parent = file_index(b.parent);
         n->string(0, b.name).table(1, vec3_table(b.s, b.r, b.t)).scalar(2, zero, 12, 4).scalar(3, zero, 12, 4);
-        if (b.parent >= 0) n->scalar(4, &parent, 4, 4);
+        if (b.parent >= 0 || !b.parent_name.empty()) n->scalar(4, &parent, 4, 4);  // (a part's: -1, its parent named)
         if (b.joint >= 0) n->scalar(5, &b.joint, 4, 4);
         n->string(6, b.parent_name);
-        // (the node kind fields some skeletons have, 7 / 8: as the parent's)
-        if (b.parent >= 0 && b.parent < (int)n0 && (size_t)b.parent < nodes->tables.size())
+        // (the node kind fields some skeletons have, 7 / 8: as the parent's - a part's node under a body bone: as
+        // the part's first node)
+        int like = b.parent, top = (int)i;
+        while (like >= (int)n0) top = like, like = sk.bones[(size_t)like].parent;  // (a new bone under new bones: as the chain's)
+        if (like < 0 && !sk.bones[(size_t)top].parent_name.empty() && n0) like = 0;
+        if (like >= 0 && (size_t)like < nodes->tables.size())
             for (int id : {7, 8})
-                if (fb::Field *pf = fb::raw_field(*nodes->tables[(size_t)b.parent], id); pf && pf->kind == fb::Field::Scalar) n->fields.push_back(*pf);
+                if (fb::Field *pf = fb::raw_field(*nodes->tables[(size_t)like], id); pf && pf->kind == fb::Field::Scalar) n->fields.push_back(*pf);
         added.push_back(n);
     }
     nodes->tables.insert(nodes->tables.begin() + (long)at, added.begin(), added.end());
@@ -577,11 +585,10 @@ static std::string anm_dir(Game &g, const std::string &trmdl) {
     return anm;
 }
 
-bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
+bool tracl_with_nodes(Game &g, const std::string &tracr, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
                       std::string &err) {
-    std::string dir = path_dir(trmdl), stem = trmdl.substr(dir.size());
-    stem.resize(stem.size() > 6 ? stem.size() - 6 : 0);
-    std::string path = anm_dir(g, trmdl) + stem + "_base.tracl";
+    if (tracr.size() < 6) return false;
+    std::string path = tracr.substr(0, tracr.size() - 6) + ".tracl";
     int fi = g.find(fnv1a64(path));
     Bytes b;
     if (fi < 0) return false;
@@ -620,15 +627,13 @@ bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_f
     return true;
 }
 
-bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skeleton_file,
+bool motions_with_new_bones(Game &g, const RigFiles &rf, const Bytes &skeleton_file,
                             std::vector<std::pair<std::string, Bytes>> &files, std::string &err,
                             const std::map<std::string, std::string> &follow) {
     Skeleton sk;
     if (!sk.parse(skeleton_file, err)) return false;
-    ModelFile mf;
-    if (!read_model_file(g, trmdl, mf, err)) return false;
     std::vector<std::string> game_bones;
-    int si = g.find(fnv1a64(mf.skeleton));
+    int si = g.find(fnv1a64(rf.skeleton));
     Bytes ob;
     Skeleton osk;
     if (si < 0 || !g.read_original(g.files()[(size_t)si], ob, err) || !osk.parse(ob, err)) return false;
@@ -638,7 +643,10 @@ bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skel
     for (size_t b = 0; b < sk.bones.size(); b++)
         any |= is_new[b] = sk.bones[b].joint >= 0 && std::find(game_bones.begin(), game_bones.end(), sk.bones[b].name) == game_bones.end();
     if (!any) return true;
-    for (const std::string &mp : model_motions(g, trmdl)) {
+    std::vector<std::string> all;
+    for (const std::string &set : rf.sets.empty() ? std::vector<std::string>{rf.motions} : rf.sets)
+        for (const std::string &m : motion_set_motions(g, set)) all.push_back(m);
+    for (const std::string &mp : all) {
         int fi = g.find(fnv1a64(mp));
         Bytes ab;
         Animation base, out;
@@ -716,25 +724,25 @@ bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skel
     return true;
 }
 
-std::vector<std::string> motion_targets(Game &g, const std::string &trmdl, const std::string &target) {
+std::vector<std::string> motion_targets(Game &g, const RigFiles &rf, const std::string &target) {
     std::vector<std::string> out;
     if (target.size() > 6 && !target.compare(target.size() - 6, 6, ".tranm")) out.push_back(target);
     else
-        for (const std::string &m : model_motions(g, trmdl))
-            if (target == "all" || m.find(target) != std::string::npos) out.push_back(m);
+        for (const std::string &set : rf.sets.empty() ? std::vector<std::string>{rf.motions} : rf.sets)
+            for (const std::string &m : motion_set_motions(g, set))
+                if (target == "all" || m.find(target) != std::string::npos) out.push_back(m);
     return out;
 }
 
-bool import_animation(Game &g, const std::string &trmdl, const GltfRig &rig, const AnimImportOptions &opt,
+bool import_animation(Game &g, const RigFiles &rf, const GltfRig &rig, const AnimImportOptions &opt,
                       const std::vector<std::string> &targets, std::vector<std::pair<std::string, Bytes>> &files,
                       std::vector<std::string> &notes, std::string &err) {
-    name_model_files(g, trmdl);  // (the mod's skeleton: with its new bones)
-    ModelFile mf;
-    if (!read_model_file(g, trmdl, mf, err)) return false;
+    g.names().add(rf.skeleton);  // (named: the mod's skeleton is read - with its new bones)
+    g.refresh_names();
     Skeleton sk;
     Bytes sb;
-    int si = mf.skeleton.empty() ? -1 : g.find(fnv1a64(mf.skeleton));
-    if (si < 0 || !g.read(g.files()[(size_t)si], sb, err) || !sk.parse(sb, err)) { err = "skeleton " + mf.skeleton + ": " + err; return false; }
+    int si = rf.skeleton.empty() ? -1 : g.find(fnv1a64(rf.skeleton));
+    if (si < 0 || !g.read(g.files()[(size_t)si], sb, err) || !sk.parse(sb, err)) { err = "skeleton " + rf.skeleton + ": " + err; return false; }
     AnimImportOptions o2 = opt;  // (the game's own bones: the others are new and get a track in every motion)
     Bytes ob;
     Skeleton osk;
@@ -757,6 +765,99 @@ bool import_animation(Game &g, const std::string &trmdl, const GltfRig &rig, con
     return true;
 }
 
+bool tracr_add_motion(const Bytes &in, const std::string &like, const std::string &name, const std::string &tranm, Bytes &out,
+                      std::string &err) {
+    fb::Table r = fb::Table::root(fb::Buf{in.data(), in.size()}).table(0);
+    fb::Vec res = r.vec(0);
+    int k = -1;
+    for (uint32_t i = 0; i < res.count && res.fits(4); i++) {
+        std::string n(res.table(i).string(0));
+        if (n == name) { err = "the model already has a motion " + name; return false; }
+        if (n == like) k = (int)i;
+    }
+    if (k < 0) { err = "no motion " + like + " to copy"; return false; }
+    fb::GrowShape file, files, entry;  // (the copy's name and file names its own; the rest of it is shared)
+    file.strs.insert(0);
+    for (int f = 0; f < 4; f++) files.deep[f] = file;
+    entry.strs.insert(0);
+    entry.deep[3] = files;
+    std::vector<size_t> copies;
+    if (!fb::grow_at(in, {{0, -1}}, 0, {(uint32_t)k}, entry, out, copies, err)) return false;
+    fb::Table c = fb::Table::at(fb::Buf{out.data(), out.size()}, copies[0]);
+    fb::Table f0 = c.table(3).table(0);
+    if (!c.ok || !f0.ok) { err = "the copied motion has no .tranm"; return false; }
+    size_t name_slot = c.pos + c.field_off(0), file_slot = f0.pos + f0.field_off(0);
+    fb::set_string(out, name_slot, name);
+    fb::set_string(out, file_slot, tranm);
+    return true;
+}
+
+static void tracs_walk(const fb::Table &st, const std::function<void(const fb::Table &st, const fb::Table &clip)> &fn) {
+    if (!st.ok) return;
+    fb::Table m = st.table(3);
+    if (m.ok) {
+        fb::Table clip = m.table(0);
+        if (clip.ok && clip.has(0)) fn(st, clip);
+    }
+    fb::Vec kids = st.vec(5);
+    for (uint32_t i = 0; i < kids.count && kids.fits(4); i++) tracs_walk(kids.table(i), fn);
+}
+
+static void tracs_states(const Bytes &b, const std::function<void(const fb::Table &st, const fb::Table &clip)> &fn) {
+    fb::Table cfg = fb::Table::root(fb::Buf{b.data(), b.size()}).table(0);
+    fb::Vec layers = cfg.vec(0);
+    for (uint32_t i = 0; i < layers.count && layers.fits(4); i++) tracs_walk(layers.table(i).table(1), fn);
+}
+
+std::vector<std::pair<std::string, std::string>> tracs_motion_states(const Bytes &b) {
+    std::vector<std::pair<std::string, std::string>> out;
+    tracs_states(b, [&](const fb::Table &st, const fb::Table &clip) { out.emplace_back(std::string(st.string(0)), std::string(clip.string(0))); });
+    return out;
+}
+
+static void routes_walk(const fb::Table &st, std::vector<TracsRoute> &out) {
+    if (!st.ok) return;
+    fb::Vec tr = st.vec(4);
+    for (uint32_t i = 0; i < tr.count && tr.fits(4); i++) {
+        fb::Table t = tr.table(i);
+        fb::Vec cs = t.vec(6);
+        if (!cs || !cs.count) continue;
+        TracsRoute r;
+        r.from = std::string(st.string(0)), r.to = std::string(t.string(0));
+        for (uint32_t k = 0; k < cs.count && cs.fits(4); k++) {
+            fb::Table c = cs.table(k);
+            uint32_t op = c.scalar<uint32_t>(1);
+            uint8_t type = c.scalar<uint8_t>(2);  // (1 int, 2 float, 3 bool, 4 trigger)
+            fb::Table vt = c.table(3);
+            std::string v = type == 2 ? std::to_string(vt.scalar<float>(0)) : type == 3 ? (vt.scalar<uint8_t>(0) ? "true" : "false")
+                          : std::to_string(vt.scalar<int32_t>(0));
+            std::string name(c.string(0));
+            r.when.push_back(type == 4 ? name + " (trigger)" : name + (op == 4 ? " == " : " op" + std::to_string(op) + " ") + v);
+        }
+        out.push_back(std::move(r));
+    }
+    fb::Vec kids = st.vec(5);
+    for (uint32_t i = 0; i < kids.count && kids.fits(4); i++) routes_walk(kids.table(i), out);
+}
+
+std::vector<TracsRoute> tracs_routes(const Bytes &b) {
+    std::vector<TracsRoute> out;
+    fb::Table cfg = fb::Table::root(fb::Buf{b.data(), b.size()}).table(0);
+    fb::Vec layers = cfg.vec(0);
+    for (uint32_t i = 0; i < layers.count && layers.fits(4); i++) routes_walk(layers.table(i).table(1), out);
+    return out;
+}
+
+int tracs_set_clip(Bytes &b, const std::string &state_part, const std::string &clip_from, const std::string &clip_to) {
+    std::vector<size_t> slots;  // (found first: setting a longer name appends to b)
+    tracs_states(b, [&](const fb::Table &st, const fb::Table &clip) {
+        if (std::string(st.string(0)).find(state_part) != std::string::npos && (clip_from.empty() || clip.string(0) == clip_from))
+            slots.push_back(clip.pos + clip.field_off(0));
+    });
+    for (size_t s : slots) fb::set_string(b, s, clip_to);
+    return (int)slots.size();
+}
+
 void scale_rig(GltfRig &rig, float k) {
     for (GltfRigNode &n : rig.nodes) {
         for (int c = 0; c < 3; c++) n.t[c] *= k;
@@ -767,12 +868,117 @@ void scale_rig(GltfRig &rig, float k) {
             if (c.path == 0) for (float &v : c.values) v *= k;
 }
 
-std::vector<std::string> model_motions(Game &g, const std::string &trmdl) {
-    std::vector<std::string> out;
+RigFiles rig_files(Game &g, const std::string &trmdl, const std::string &skeleton, const std::string &motions) {
+    RigFiles rf;
+    rf.skeleton = skeleton, rf.motions = motions;
+    ModelFile mf;
+    std::string err;
+    read_model_file(g, trmdl, mf, err);
+    if (!mf.skeleton.empty()) {  // (a part's own skeleton: the body is found below)
+        int si = g.find(fnv1a64(mf.skeleton));
+        Bytes sb;
+        if (si >= 0 && g.read(g.files()[(size_t)si], sb, err)) {
+            fb::Table t = fb::Table::root(fb::Buf{sb.data(), sb.size()});
+            if (t.ok && t.scalar<int32_t>(4) > 0) rf.part = mf.skeleton, mf.skeleton.clear();
+        }
+    }
+    if (rf.skeleton.empty()) rf.skeleton = mf.skeleton;
     std::string dir = path_dir(trmdl), stem = trmdl.substr(dir.size());
     stem.resize(stem.size() > 6 ? stem.size() - 6 : 0);
-    std::string anm = anm_dir(g, trmdl);
-    int fi = g.find(fnv1a64(anm + stem + "_base.tracr"));
+    std::string own = anm_dir(g, trmdl) + stem + "_base.tracr";
+    if (rf.motions.empty() && g.find(fnv1a64(own)) >= 0) rf.motions = own;
+    bool part_set = !rf.part.empty() && (rf.motions.empty() || rf.motions == own);  // (a part's own set: its cloth's)
+    // (a character's part - Arceus bin/chara/data/cc/, Z-A ik_chara/model_cc*: the characters wearing it; Z-A reads
+    // every look once for that, ~30 s)
+    bool chara = trmdl.find("chara/data/cc/") != std::string::npos || trmdl.find("ik_chara/model_cc") != std::string::npos ||
+                 !rf.part.empty();
+    if (chara && (rf.skeleton.empty() || rf.motions.empty() || part_set)) {
+        if (!npc_data().loaded()) npc_data().load(g, err);
+        // their motion set: <dir>/<dir name>_base.tracr (Arceus), else the idle's first two name parts (Z-A
+        // motion_cc_base/em/cc0009_fat_m/cc0009_00_base.tracr)
+        auto set_of = [&](const std::string &idle) {
+            std::string md = path_dir(idle), name = md.substr(0, md.size() - 1);
+            std::string a = md + name.substr(name.rfind('/') + 1) + "_base.tracr";
+            if (g.find(fnv1a64(a)) >= 0) return a;
+            std::string stem = idle.substr(md.size());
+            size_t u = stem.find('_');
+            u = u == std::string::npos ? u : stem.find('_', u + 1);
+            return md + stem.substr(0, u) + "_base.tracr";
+        };
+        std::vector<NpcPart> za;
+        std::vector<const NpcPart *> parts;
+        if (g.kind() == GameKind::Arceus) parts = npc_data().arceus_parts(trmdl);
+        else {
+            za = npc_data().za_parts(g, trmdl);
+            for (const NpcPart &p : za) parts.push_back(&p);
+        }
+        if (part_set && !parts.empty()) rf.motions.clear();
+        for (const NpcPart *p : parts) {
+            if (rf.skeleton.empty()) rf.skeleton = p->body;
+            if (p->idle.empty() || p->body != rf.skeleton) continue;
+            std::string set = set_of(p->idle);
+            if (g.find(fnv1a64(set)) < 0) continue;
+            if (rf.motions.empty()) rf.motions = set;
+            if (std::find(rf.sets.begin(), rf.sets.end(), set) == rf.sets.end()) rf.sets.push_back(set);
+        }
+    }
+    if (rf.motions.empty()) rf.motions = own;
+    if (std::find(rf.sets.begin(), rf.sets.end(), rf.motions) == rf.sets.end()) rf.sets.insert(rf.sets.begin(), rf.motions);
+    else if (rf.sets[0] != rf.motions) {
+        rf.sets.erase(std::find(rf.sets.begin(), rf.sets.end(), rf.motions));
+        rf.sets.insert(rf.sets.begin(), rf.motions);
+    }
+    return rf;
+}
+
+bool rig_skeleton(Game &g, const RigFiles &rf, Skeleton &out, Skeleton *part, std::string &err) {
+    auto load = [&](const std::string &path, Skeleton &sk) {
+        int si = path.empty() ? -1 : g.find(fnv1a64(path));
+        Bytes b;
+        if (si < 0 || !g.read(g.files()[(size_t)si], b, err) || !sk.parse(b, err)) { err = "skeleton " + path + ": " + err; return false; }
+        return true;
+    };
+    out = Skeleton();
+    if (!load(rf.skeleton, out)) return false;
+    if (rf.part.empty()) return true;
+    Skeleton p;
+    if (!load(rf.part, p)) return false;
+    out.attach(p);
+    for (size_t j = (size_t)p.palette_offset; j < out.joint_bone.size(); j++)
+        if (int b = out.joint_bone[j]; b >= 0) out.bones[(size_t)b].joint = (int)j;
+    if (part) *part = std::move(p);
+    return true;
+}
+
+int palette_floor(Game &g, const std::string &body, std::string *who) {
+    static std::map<std::string, std::pair<int, std::string>> cache;
+    auto c = cache.find(body);
+    if (c == cache.end()) {
+        std::string err;
+        if (!npc_data().loaded()) npc_data().load(g, err);
+        std::pair<int, std::string> lo = {INT32_MAX, ""};
+        for (const std::string &m : npc_data().models_on_body(g, body)) {
+            ModelFile mf;
+            if (!read_model_file(g, m, mf, err) || mf.skeleton.empty()) continue;
+            int si = g.find(fnv1a64(mf.skeleton));
+            Bytes b;
+            if (si < 0 || !g.read_original(g.files()[(size_t)si], b, err)) continue;
+            fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()});
+            int off = t.ok ? t.scalar<int32_t>(4) : 0;
+            if (off > 0 && off < lo.first) lo = {off, m};
+        }
+        c = cache.emplace(body, lo).first;
+    }
+    if (who) *who = c->second.second;
+    return c->second.first;
+}
+
+std::vector<std::string> model_motions(Game &g, const std::string &trmdl) { return motion_set_motions(g, rig_files(g, trmdl).motions); }
+
+std::vector<std::string> motion_set_motions(Game &g, const std::string &tracr) {
+    std::vector<std::string> out;
+    std::string anm = path_dir(tracr);
+    int fi = g.find(fnv1a64(tracr));
     Bytes rb;
     std::string err;
     if (fi < 0 || !g.read(g.files()[(size_t)fi], rb, err)) return out;

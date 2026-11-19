@@ -626,11 +626,12 @@ void run_anim_import() {
     ao.anim = g.anim_pick, ao.merge = g.anim_merge, ao.own_length = g.anim_own_length, ao.fps = g.anim_fps;
     GltfRig rig = g.anim_rig;
     if (g.import_scale != 1) scale_rig(rig, g.import_scale);
-    std::vector<std::string> targets = motion_targets(*g.game, g.anim_model, g.anim_targets[(size_t)g.anim_target]);
+    RigFiles rf = rig_files(*g.game, g.anim_model);
+    std::vector<std::string> targets = motion_targets(*g.game, rf, g.anim_targets[(size_t)g.anim_target]);
     if (targets.empty()) { logf("Import animation: no motion matches"); return; }
     std::vector<std::pair<std::string, Bytes>> files;
     std::vector<std::string> notes;
-    if (!import_animation(*g.game, g.anim_model, rig, ao, targets, files, notes, err)) { logf("Import animation: %s", err.c_str()); return; }
+    if (!import_animation(*g.game, rf, rig, ao, targets, files, notes, err)) { logf("Import animation: %s", err.c_str()); return; }
     std::vector<std::string> paths;
     for (auto &[p, d] : files) paths.push_back(p), g.game->names().add(p);
     g.game->refresh_names();
@@ -666,7 +667,7 @@ void anim_import_window() {
         auto target_name = [](int i) {
             const std::string &t = g.anim_targets[(size_t)i];
             if (t == "all") return std::string("every motion of the model");
-            if (t.find('/') == std::string::npos) return "every \"" + t + "\" (" + std::to_string(motion_targets(*g.game, g.anim_model, t).size()) + ")";
+            if (t.find('/') == std::string::npos) return "every \"" + t + "\" (" + std::to_string(motion_targets(*g.game, rig_files(*g.game, g.anim_model), t).size()) + ")";
             return t.substr(t.rfind('/') + 1);
         };
         if (!g.anim_targets.empty() && ImGui::BeginCombo("Replaces", target_name(g.anim_target).c_str())) {

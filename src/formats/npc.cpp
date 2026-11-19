@@ -1,6 +1,7 @@
 #include "npc.h"
 
 #include <algorithm>
+#include <set>
 #include <cctype>
 #include <cstring>
 
@@ -459,6 +460,47 @@ uint64_t NpcData::arceus_name(uint64_t chara) const {
 std::vector<NpcPart> NpcData::arceus_look(uint64_t chara) const {
     auto it = arceus_chars_.find(chara);
     return it == arceus_chars_.end() ? std::vector<NpcPart>() : it->second;
+}
+
+const NpcPart *NpcData::arceus_part(const std::string &model) const {
+    for (auto &[ch, parts] : arceus_chars_)
+        for (const NpcPart &p : parts)
+            if (p.model == model && !p.body.empty()) return &p;
+    return nullptr;
+}
+
+std::vector<const NpcPart *> NpcData::arceus_parts(const std::string &model) const {
+    std::vector<const NpcPart *> out;
+    for (auto &[ch, parts] : arceus_chars_)
+        for (const NpcPart &p : parts)
+            if (p.model == model && !p.body.empty()) out.push_back(&p);
+    return out;
+}
+
+std::vector<NpcPart> NpcData::za_parts(Game &g, const std::string &model) {
+    if (!za_by_model_done_) {
+        za_by_model_done_ = true;
+        for (const std::string &a : asset_ids_)
+            for (const NpcPart &p : look(g, a))
+                if (!p.body.empty()) za_by_model_.emplace(p.model, p);
+    }
+    std::vector<NpcPart> out;
+    for (auto [it, end] = za_by_model_.equal_range(model); it != end; ++it) out.push_back(it->second);
+    return out;
+}
+
+std::vector<std::string> NpcData::models_on_body(Game &g, const std::string &body) {
+    std::set<std::string> out;
+    if (g.kind() == GameKind::Arceus) {
+        for (auto &[ch, parts] : arceus_chars_)
+            for (const NpcPart &p : parts)
+                if (p.body == body) out.insert(p.model);
+    } else {
+        za_parts(g, "");  // (the table built)
+        for (auto &[m, p] : za_by_model_)
+            if (p.body == body) out.insert(m);
+    }
+    return std::vector<std::string>(out.begin(), out.end());
 }
 
 std::string NpcPart::key() const {

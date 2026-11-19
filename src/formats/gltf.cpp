@@ -101,12 +101,21 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     if (!read_mesh(g, mf.meshes[0], mesh, err)) return false;
     Skeleton sk;
     bool skinned_model = false;
-    if (!mf.skeleton.empty()) {
-        int si = g.find(fnv1a64(mf.skeleton));
-        Bytes sb;
+    {  // (a character's part: the body's skeleton - with the part's own attached, when it has one)
+        RigFiles rf = rig_files(g, trmdl);
         std::string e2;
-        if (si >= 0 && g.read(g.files()[si], sb, e2) && sk.parse(sb, e2) && !sk.bones.empty()) skinned_model = true;
+        if (!rf.skeleton.empty() && rig_skeleton(g, rf, sk, nullptr, e2) && !sk.bones.empty()) skinned_model = true;
     }
+    // the palette slots that have a bone (a part's attached skeleton leaves gaps - other parts' slots): the skin's
+    // joints, in order; blend indices renumbered to them
+    std::vector<int> slot_joint;
+    std::vector<size_t> skin_slots;
+    if (skinned_model)
+        for (size_t k = 0; k < sk.inverse_bind.size(); k++) {
+            bool has = k < sk.joint_bone.size() && sk.joint_bone[k] >= 0;
+            slot_joint.push_back(has ? (int)skin_slots.size() : 0);
+            if (has) skin_slots.push_back(k);
+        }
     BinWriter w;
     std::map<std::string, int> mats;
     std::vector<std::string> mat_order;
@@ -135,10 +144,10 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
         nnodes = (int)sk.bones.size();
     }
     int ibm = -1;
-    size_t nj = skinned_model ? sk.inverse_bind.size() : 0;
+    size_t nj = skinned_model ? skin_slots.size() : 0;
     if (nj) {
         std::vector<float> m(nj * 16);
-        for (size_t j = 0; j < nj; j++) std::memcpy(&m[j * 16], sk.inverse_bind[j].data(), 64);
+        for (size_t j = 0; j < nj; j++) std::memcpy(&m[j * 16], sk.inverse_bind[skin_slots[j]].data(), 64);
         ibm = w.acc(w.view(m.data(), m.size() * 4, 0), 5126, nj, "MAT4");
     }
     int nmeshes = 0;
@@ -180,7 +189,8 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
                 for (int c = 0; c < 4; c++) {
                     uint32_t j = (uint32_t)(*ji)[v * 4 + c];
                     float x = (*jw)[v * 4 + c];
-                    if (j >= nj) j = 0, x = 0;
+                    if (j >= slot_joint.size() || (j && !slot_joint[j] && (j >= sk.joint_bone.size() || sk.joint_bone[j] < 0))) j = 0, x = 0;
+                    else j = (uint32_t)slot_joint[j];
                     j4[v * 4 + c] = (uint16_t)j, w4[v * 4 + c] = x, sum += x;
                 }
                 if (sum <= 0) w4[v * 4] = 1, sum = 1;
@@ -320,10 +330,7 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     if (used_transform) j += ",\"extensionsUsed\":[\"KHR_texture_transform\"]";
     if (nj) {
         j += ",\"skins\":[{\"inverseBindMatrices\":" + std::to_string(ibm) + ",\"joints\":[";
-        for (size_t k = 0; k < nj; k++) {
-            int b = k < sk.joint_bone.size() ? sk.joint_bone[k] : -1;
-            j += (k ? "," : "") + std::to_string(b >= 0 ? b : 0);
-        }
+        for (size_t k = 0; k < nj; k++) j += (k ? "," : "") + std::to_string(sk.joint_bone[skin_slots[k]]);
         j += "]}]";
     }
     j += ",\"buffers\":[{\"byteLength\":" + std::to_string(w.bin.size()) + (glb ? "" : ",\"uri\":" + json_escape(bin_name)) + "}]";

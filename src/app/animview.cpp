@@ -1,4 +1,5 @@
 #include "animview.h"
+#include "../formats/rig.h"
 
 #include <algorithm>
 #include <cmath>
@@ -62,7 +63,17 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
     if (!load_model(g, path, m, err)) return false;
     Bytes sb;
     Skeleton sk;  // (a model without one is shown as it is: a prop)
-    if (!m.skeleton.empty() && (!read_path(g, m.skeleton, sb, err) || !sk.parse(sb, err))) return false;
+    // a character's part (its own skeleton a palette slice, or none): the body's skeleton with it attached - its
+    // blend indices count those; shown and animated with the characters' motions, the skeleton itself read-only
+    RigFiles rf;
+    bool chara_part = false;
+    if (path.find("chara/data/cc/") != std::string::npos || path.find("ik_chara/model_cc") != std::string::npos) {
+        rf = rig_files(g, path);
+        chara_part = !rf.skeleton.empty() && (!rf.part.empty() || m.skeleton.empty());
+    }
+    if (chara_part) {
+        if (!rig_skeleton(g, rf, sk, nullptr, err)) return false;
+    } else if (!m.skeleton.empty() && (!read_path(g, m.skeleton, sb, err) || !sk.parse(sb, err))) return false;
     model_ = std::move(m);
     skel_ = std::move(sk);
     materials_.clear();
@@ -75,7 +86,7 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
         part_mats_.push_back(draw_material(it == materials_.end() ? nullptr : &it->second, p.material));
     }
     uv_dirty_ = true;
-    skel_path_ = model_.skeleton;
+    skel_path_ = chara_part ? "" : model_.skeleton;  // ("": not saved - a part's combined skeleton)
     model_path_ = path;
     skel_dirty_ = false;
     kids_.assign(skel_.bones.size(), {});
@@ -83,6 +94,14 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
         if (skel_.bones[i].parent >= 0) kids_[skel_.bones[i].parent].push_back((int)i);
     anims_.clear();
     if (!skel_.bones.empty()) find_anims(g, path);
+    if (chara_part)  // (the characters' motions)
+        for (const std::string &set : rf.sets)
+            for (const std::string &mp : motion_set_motions(g, set))
+                if (int fi = g.find(fnv1a64(mp)); fi >= 0) {
+                    Anim a;
+                    a.file = fi, a.label = mp.substr(mp.rfind('/') + 1);
+                    anims_.push_back(std::move(a));
+                }
     anim_ = -1, frame_ = 0, sel_ = -1;
     float lo = INFINITY, hi = -INFINITY, sz = 0;
     for (size_t i = 0; i + 2 < model_.pos.size(); i += 3) lo = std::min(lo, model_.pos[i + 1]), hi = std::max(hi, model_.pos[i + 1]);
@@ -585,6 +604,7 @@ bool AnimView::save(Game &g, std::string &err) {
         saved++;
         return true;
     };
+    if (skel_dirty_ && skel_path_.empty()) { err = "a character part's skeleton is the body's with the part's: not saved here"; return false; }
     if (skel_dirty_) {
         int fi = g.find(fnv1a64(skel_path_));
         if (fi < 0) { err = "no file " + skel_path_; return false; }

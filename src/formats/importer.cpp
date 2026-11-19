@@ -152,13 +152,16 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
     out = ImportResult();
     ModelFile mf;
     if (!read_model_file(g, trmdl, mf, err)) return false;
-    Skeleton sk;
+    RigFiles rf = rig_files(g, trmdl, opt.skeleton, opt.motions);
+    // a character's part: its blend indices count the body's skeleton - with the part's own attached (new bones go
+    // into that, at its palette slots); a part with no skeleton of its own shares the body with every character
+    bool shared_body = mf.skeleton.empty() && !rf.skeleton.empty();
+    mf.skeleton = rf.skeleton;
+    Skeleton sk, part;
     bool has_sk = false;
     if (!mf.skeleton.empty()) {
-        int si = g.find(fnv1a64(mf.skeleton));
-        Bytes sb;
         std::string e2;
-        has_sk = si >= 0 && g.read(g.files()[si], sb, e2) && sk.parse(sb, e2) && !sk.inverse_bind.empty();
+        has_sk = rig_skeleton(g, rf, sk, rf.part.empty() ? nullptr : &part, e2) && !sk.inverse_bind.empty();
     }
     // the file's joints -> the skeleton's bones (new bones made here)
     std::map<std::string, int> joint_bone;
@@ -173,7 +176,9 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             if (rig.nodes[i].joint) order.push_back((int)i);
         }
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return depth[(size_t)a] < depth[(size_t)b]; });
-        bool flat_new = opt.flat_new < 0 ? g.kind() == GameKind::Arceus : opt.flat_new > 0;
+        // (Arceus Pokemon: new bones flat under "origin", see below; a part's new bones hang from the bones they
+        // name - at rest, following them: no motion has tracks for a part's bones)
+        bool flat_new = opt.flat_new < 0 ? g.kind() == GameKind::Arceus && rf.part.empty() : opt.flat_new > 0;
         int attach = opt.attach.empty() ? default_attach_bone(sk) : sk.find(opt.attach);
         if (attach < 0) { err = "no bone " + opt.attach + " to put the new bones under"; return false; }
         std::vector<int> made;
@@ -201,6 +206,20 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             joint_bone[name] = add_bone(sk, bname, parent, w, true);
             made.push_back(joint_bone[name]);
         }
+        if (!made.empty() && shared_body && !opt.shared_body) {
+            // (a part with no skeleton of its own: the new bones go into the body every character shares - its new
+            // joints must stay below the palette slots the other parts worn on it take)
+            std::string who;
+            int floor = palette_floor(g, mf.skeleton, &who);
+            if ((int)sk.inverse_bind.size() > floor) {
+                err = trmdl + " has no skeleton of its own: its new bones would go into the body every character shares (" + mf.skeleton +
+                      "), and their joints (to " + std::to_string(sk.inverse_bind.size() - 1) + ") into the palette slots from " +
+                      std::to_string(floor) + " that " + who + " takes. Import onto a part with a skeleton of its own (palettes lists them), or keep the bones";
+                return false;
+            }
+            out.notes.push_back("the new bones are the body's (" + mf.skeleton.substr(mf.skeleton.rfind('/') + 1) + ", shared by every character on it; joints below " +
+                                (floor == INT32_MAX ? std::string("any part's") : std::to_string(floor)) + ")");
+        }
         if ((int)sk.inverse_bind.size() > kMaxJoints) {
             err = "the skeleton would have " + std::to_string(sk.inverse_bind.size()) + " joints (at most " + std::to_string(kMaxJoints) + ")";
             return false;
@@ -219,9 +238,10 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
     // joints' bind positions (for weights the file didn't bring)
     std::vector<std::array<float, 3>> joint_at;
     if (has_sk)
-        for (const std::vector<float> &ib : sk.inverse_bind) {
+        for (size_t j = 0; j < sk.inverse_bind.size(); j++) {
             float w[16];
-            if (!mat_invert(ib.data(), w)) w[12] = w[13] = w[14] = 0;
+            if (!mat_invert(sk.inverse_bind[j].data(), w)) w[12] = w[13] = w[14] = 0;
+            if (j < sk.joint_bone.size() && sk.joint_bone[j] < 0) w[12] = w[13] = w[14] = 1e9f;  // (another part's slot)
             joint_at.push_back({w[12], w[13], w[14]});
         }
     auto nearest_joint = [&](const float *p) {
@@ -385,18 +405,45 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             }
         }
     }
-    if (sk.bones.size() > bones_before) {
+    if (sk.bones.size() > bones_before && !rf.part.empty()) {
+        // a part's new bones: into its own skeleton - parents of its own by index, the body's by name (field 6), joints
+        // counted from its palette offset
+        Skeleton p2 = part;
+        for (size_t c = bones_before; c < sk.bones.size(); c++) {
+            Bone b = sk.bones[c];
+            int pc = b.parent;
+            int pp = pc >= 0 ? p2.find(sk.bones[(size_t)pc].name) : -1;
+            if (pp >= 0) b.parent = pp, b.parent_name.clear();
+            else b.parent = -1, b.parent_name = pc >= 0 ? sk.bones[(size_t)pc].name : "";
+            int gj = b.joint;
+            b.joint = gj - part.palette_offset;
+            b.at[0] = b.at[1] = b.at[2] = -1;
+            if (gj < 0 || b.joint != (int)p2.inverse_bind.size()) { err = "bone " + b.name + ": its joint isn't the part's next"; return false; }
+            p2.inverse_bind.push_back(sk.inverse_bind[(size_t)gj]);
+            p2.joint_bone.push_back((int)p2.bones.size());
+            p2.bones.push_back(b);
+        }
+        Bytes pkb;
+        if (!write_skeleton(p2, pkb, err)) { err = rf.part + ": " + err; return false; }
+        out.files.emplace_back(rf.part, std::move(pkb));
+        out.notes.push_back("the new bones are the part's (" + rf.part.substr(rf.part.rfind('/') + 1) + ", palette " +
+                            std::to_string(part.palette_offset) + "+): they follow the bones they hang from");
+    } else if (sk.bones.size() > bones_before) {
         Bytes skb;
         if (!write_skeleton(sk, skb, err)) { err = mf.skeleton + ": " + err; return false; }
         std::pair<std::string, Bytes> tl;  // (the motions' node list: the new bones in it, or they won't move)
         std::string e2;
-        if (tracl_with_nodes(g, trmdl, skb, tl, e2)) out.files.push_back(std::move(tl));
-        else if (!e2.empty()) out.notes.push_back("motion layers: " + e2 + " (the new bones won't follow motions)");
+        for (const std::string &set : rf.sets) {
+            tl = {}, e2.clear();
+            if (tracl_with_nodes(g, set, skb, tl, e2)) out.files.push_back(std::move(tl));
+            else if (!e2.empty()) out.notes.push_back("motion layers: " + e2 + " (the new bones won't follow motions)");
+        }
+        if (rf.sets.size() > 1) out.notes.push_back(std::to_string(rf.sets.size()) + " motion sets (every character wearing it)");
         std::vector<std::pair<std::string, Bytes>> mo;  // (every motion: the new bones held at rest, until an animation is imported)
         std::map<std::string, std::string> fol;  // (by the new bones' names in the skeleton)
         for (auto &[fn, pn] : follow)
             if (auto it = joint_bone.find(fn); it != joint_bone.end()) fol[sk.bones[(size_t)it->second].name] = pn;
-        if (motions_with_new_bones(g, trmdl, skb, mo, e2, fol)) {
+        if (motions_with_new_bones(g, rf, skb, mo, e2, fol)) {
             if (!mo.empty()) out.notes.push_back(std::to_string(mo.size()) + " motions given rest tracks for the new bones (import an animation to move them)");
             for (auto &m : mo) out.files.push_back(std::move(m));
         } else if (!e2.empty()) out.notes.push_back("motions: " + e2);

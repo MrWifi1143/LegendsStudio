@@ -27,6 +27,8 @@ struct ImportOptions {
     // by name - a name the game already has gets "_cm")
     int bones = 0;
     std::string attach;     // (new bones without a parent of their own: under this bone; "" = "origin", else the root)
+    std::string skeleton, motions;  // (formats/rig.h RigFiles: "" = found - an Arceus character part's body / motion set)
+    bool shared_body = false;       // (new bones for a part with no skeleton of its own: into the shared body anyway)
     int flat_new = -1;      // new bones only right under the game's own bones (1), chained as in the file (0), -1: as the
                             // game needs it - flat in Arceus (it poses new-under-new bones wrongly), chained in Z-A
     bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks

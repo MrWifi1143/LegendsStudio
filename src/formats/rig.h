@@ -67,12 +67,31 @@ struct AnimImportOptions {
 bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportOptions &opt, const Animation *base,
                        Animation &out, std::vector<std::string> &notes, std::string &err);
 
+// Where a model's bones and motions are: its skeleton (the .trmdl's own; an Arceus character's part has none - the body
+// skeleton of a character wearing it) and its motion set (<set>_base.tracr beside the model or in ../anm/ - Pokemon -
+// else the character's motion folder, <dir>/<dir name>_base.tracr). Either can be given.
+struct RigFiles {
+    std::string skeleton, motions;
+    std::string part;  // a part's own skeleton (Arceus dresses with a "cloth" bone, Z-A's clothes: palette offset > 0 -
+                       // its joints from there in the body's palette): new bones go into it; skeleton is the body's
+    std::vector<std::string> sets;  // every motion set to keep in step (motions first; a part several characters
+                                    // wear: each one's - they share the body skeleton)
+};
+RigFiles rig_files(Game &g, const std::string &trmdl, const std::string &skeleton = "", const std::string &motions = "");
+std::vector<std::string> motion_set_motions(Game &g, const std::string &tracr);  // (its .tranm files' game paths)
+// the skeleton a model's blend indices count: the body's, with a part's own skeleton attached (its bones under the
+// body bones they name, its joints at their palette slots - bones[].joint the slot); *part: the part's own, parsed
+bool rig_skeleton(Game &g, const RigFiles &rf, Skeleton &out, Skeleton *part, std::string &err);
+// the lowest palette slot another part worn on this body takes (its skeleton's offset; Arceus faces 72 - right after
+// the body's 72 joints - Z-A faces ~164, clothes 204), *who its model; INT32_MAX: none - new body joints go below it
+int palette_floor(Game &g, const std::string &body, std::string *who = nullptr);
+
 // The model's motion layer config (<anm dir>/<model>_base.tracl, both games: {0 {0 [layer {1 name, 2 bone / material
 // masks...}], 1, 2 [node names]}}) lists the skeleton's node names: motions only pose the nodes it names - a new bone
 // missing from it stays at rest under its parent whatever its tracks say. Its list made the skeleton's (file order):
 // the new list is appended to the file and the field pointed at it, everything else kept byte for byte.
 // Returns false (out untouched) when the model has no .tracl.
-bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
+bool tracl_with_nodes(Game &g, const std::string &tracr, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
                       std::string &err);
 
 // Every motion of the model given a track (its rest) for each bone the game's own skeleton doesn't have, the motion
@@ -80,18 +99,39 @@ bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_f
 // leaves a new bone without a track.)
 // follow: a new bone -> the bone it moves with when that isn't its parent in the skeleton (Arceus's new bones hang from
 // "origin"): that bone's motion is baked into its track, frame by frame
-bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skeleton_file,
+bool motions_with_new_bones(Game &g, const RigFiles &rf, const Bytes &skeleton_file,
                             std::vector<std::pair<std::string, Bytes>> &files, std::string &err,
                             const std::map<std::string, std::string> &follow = {});
 
 // the motions a target names: a .tranm path, "all" (every motion of the model), or a part of their names
 // ("defaultwait01_loop": the model's idles)
-std::vector<std::string> motion_targets(Game &g, const std::string &trmdl, const std::string &target);
+std::vector<std::string> motion_targets(Game &g, const RigFiles &rf, const std::string &target);
 // A glTF animation made into each of those motions, against the model's skeleton (the mod's copy - with its new
 // bones): the motion files to write (game path -> contents), notes
-bool import_animation(Game &g, const std::string &trmdl, const GltfRig &rig, const AnimImportOptions &opt,
+bool import_animation(Game &g, const RigFiles &rf, const GltfRig &rig, const AnimImportOptions &opt,
                       const std::vector<std::string> &targets, std::vector<std::pair<std::string, Bytes>> &files,
                       std::vector<std::string> &notes, std::string &err);
+
+// NEW MOTIONS. A model's motions are named in its resource list (<model>_base.tracr {0 {0 [resource {0 name,
+// 3 {0 {0 .tranm}, 1 {0 .tracm}, 2 {0 .traef}}}], 1 [blend groups]}}) and played by its state machine (_base.tracs
+// {0 {0 [layer {0 "Base" / "eye01", 1 state}]}}; state {0 path, 1 kind (1 entry, 2 exit, 3 any), 3 motion {0 {0 resource
+// name}, 1 speed ...}, 4 [transition {0 target path, 6 [condition {0 parameter, 1 op (4 ==), 2 type, 3 {0 value}}]}],
+// 5 [states]}; parameters (once_action_int, ..._trigger) in _base.tracp).
+// The resource list grown by a copy of resource like, named name, its .tranm file tranm (its other files like's)
+bool tracr_add_motion(const Bytes &in, const std::string &like, const std::string &name, const std::string &tranm, Bytes &out,
+                      std::string &err);
+// the motion states whose path has state_part and that play clip_from ("": any) made to play clip_to: how many (b
+// changed in place, or a longer name appended at its end)
+int tracs_set_clip(Bytes &b, const std::string &state_part, const std::string &clip_from, const std::string &clip_to);
+// (the states playing a clip: path -> clip, for listings)
+std::vector<std::pair<std::string, std::string>> tracs_motion_states(const Bytes &b);
+// the state machine's parameter routes: each transition that has conditions - from, to, "param == value" (op 4; other
+// ops as "op N"; the value table's field 0, an int) - what a script sets to reach a state (Legends Lua n:anim / n:trigger)
+struct TracsRoute {
+    std::string from, to;
+    std::vector<std::string> when;
+};
+std::vector<TracsRoute> tracs_routes(const Bytes &b);
 
 // a model's files named (its .trmdl, meshes, buffers, skeleton, material file): reads take the mod's copies of them
 void name_model_files(Game &g, const std::string &trmdl);
