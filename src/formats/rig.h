@@ -72,6 +72,8 @@ bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportO
 // else the character's motion folder, <dir>/<dir name>_base.tracr). Either can be given.
 struct RigFiles {
     std::string skeleton, motions;
+    std::string part_motions;  // (a part's own motion set: its own bones' motions - one looping state; Arceus
+                               // cc/motion/<kind>/<name>/<name>_base.tracr, Z-A beside the model)
     std::string part;  // a part's own skeleton (Arceus dresses with a "cloth" bone, Z-A's clothes: palette offset > 0 -
                        // its joints from there in the body's palette): new bones go into it; skeleton is the body's
     std::vector<std::string> sets;  // every motion set to keep in step (motions first; a part several characters
@@ -82,6 +84,23 @@ std::vector<std::string> motion_set_motions(Game &g, const std::string &tracr); 
 // the skeleton a model's blend indices count: the body's, with a part's own skeleton attached (its bones under the
 // body bones they name, its joints at their palette slots - bones[].joint the slot); *part: the part's own, parsed
 bool rig_skeleton(Game &g, const RigFiles &rf, Skeleton &out, Skeleton *part, std::string &err);
+// A skeleton of its own for a part that had none (a new .trskl): part.bones its nodes (parent -1 + parent_name = a
+// body bone; else one of its own by index), part.inverse_bind its joints - from part.palette_offset in the body's palette
+bool make_part_skeleton(const Skeleton &part, Bytes &out, std::string &err);
+// the .trmdl with its skeleton named (field 2 {0 file name}; a part that had none)
+bool trmdl_with_skeleton(const Bytes &trmdl, const std::string &file_name, Bytes &out, std::string &err);
+// (where a part's own skeleton starts in the body's palette when Studio makes one: Arceus outfits' slot, 137)
+constexpr int kArceusPartPalette = 137;
+
+// Arceus: a motion set of its own for a part that had none (after its skeleton was made: its own bones posed by it,
+// e.g. a cape swaying) - like_model's part set copied (.tracr/.tracs/.tracp; .tracl with the part's nodes; .tracn
+// without spring bones; its motions with rest tracks for the part's nodes) under cc/motion/<kind>/<name>/, and the
+// set added (slot + .tracn) to every character in the character table that wears the part. Writes into the mod.
+bool make_part_set(Game &g, const std::string &part_model, const std::string &like_model, std::vector<std::string> &notes,
+                   std::string &err);
+// (a part of the same kind - cc/model/<kind>/ - that characters list a motion set for: make_part_set's default like)
+std::string like_part_model(Game &g, const std::string &part_model);
+
 // the lowest palette slot another part worn on this body takes (its skeleton's offset; Arceus faces 72 - right after
 // the body's 72 joints - Z-A faces ~164, clothes 204), *who its model; INT32_MAX: none - new body joints go below it
 int palette_floor(Game &g, const std::string &body, std::string *who = nullptr);

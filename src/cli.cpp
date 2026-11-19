@@ -2315,12 +2315,16 @@ int main(int argc, char **argv) {
         if (!import_model(g, argv[a + 2], sc, opt, r, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (const std::string &n : r.notes) std::printf("%s\n", n.c_str());
         for (auto &[path, data] : r.files) {
-            int fi = g.find(fnv1a64(path));
             g.names().add(path);
             g.refresh_names();
-            if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), fi < 0 ? "no such file" : err.c_str()); return 1; }
-            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+            bool is_new = g.find(fnv1a64(path)) < 0;
+            if (!g.put_mod_file(argv[a + 2], path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes%s)\n", path.c_str(), data.size(), is_new ? ", new" : "");
         }
+        std::vector<std::string> fn;
+        bool fok = finish_import(g, argv[a + 2], r, fn, err);
+        for (const std::string &n : fn) std::printf("  %s\n", n.c_str());
+        if (!fok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
@@ -2800,6 +2804,18 @@ int main(int argc, char **argv) {
             return 1;
         }
         for (const TalkLine &t : n->talk) std::printf("  [%s] %s (%s)\n", t.when.c_str(), t.label.c_str(), t.file.c_str());
+    } else if (cmd == "partset" && argc - a > 3) {  // --mod <dir> partset <part model> <like part model>: Arceus - a motion set of its own for a part (rig.h make_part_set)
+        std::vector<std::string> notes;
+        bool ok = make_part_set(g, argv[a + 2], argv[a + 3], notes, err);
+        for (const std::string &n : notes) std::printf("  %s\n", n.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "putfile" && argc - a > 3) {  // --mod <dir> putfile <game path> <local file> [sibling]: that file into the mod
+        Bytes d;
+        if (!read_file(argv[a + 3], d)) { std::fprintf(stderr, "can't read %s\n", argv[a + 3]); return 1; }
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        if (!g.put_mod_file(argc - a > 4 ? argv[a + 4] : argv[a + 2], argv[a + 2], d, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s (%zu bytes) into the mod\n", argv[a + 2], d.size());
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];
@@ -2846,9 +2862,11 @@ int main(int argc, char **argv) {
             else if (o == "all") ao.only_animated = false;
             else if (o == "fps" && i + 1 < argc) ao.fps = (float)std::atof(argv[++i]);
             else if (o == "scale" && i + 1 < argc) scale = (float)std::atof(argv[++i]);
+            else if (o == "loop") ao.loops = 1;
+            else if (o == "once") ao.loops = 0;
             else if (o.rfind("skeleton=", 0) == 0) skel_over = o.substr(9);
             else if (o.rfind("motions=", 0) == 0) mot_over = o.substr(8);
-            else { std::fprintf(stderr, "animimport: what is \"%s\"? (merge, ownlength, all, fps N, scale S, skeleton=, motions=)\n", o.c_str()); return 2; }
+            else { std::fprintf(stderr, "animimport: what is \"%s\"? (merge, ownlength, all, fps N, loop, once, scale S, skeleton=, motions=)\n", o.c_str()); return 2; }
         }
         GltfRig rig;
         if (!load_gltf_rig(file, rig, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
@@ -3166,6 +3184,7 @@ int main(int argc, char **argv) {
         std::printf("skeleton %s\npart     %s", rf.skeleton.c_str(), rf.part.c_str());
         if (!rf.part.empty()) std::printf(" (palette %d, %zu joints)", part.palette_offset, part.inverse_bind.size());
         std::printf("\nmotions  %s\n", rf.motions.c_str());
+        if (!rf.part_motions.empty()) std::printf("part set %s\n", rf.part_motions.c_str());
         for (size_t i = 1; i < rf.sets.size(); i++) std::printf("         %s\n", rf.sets[i].c_str());
         if (ok) std::printf("%zu bones, %zu palette slots\n", sk.bones.size(), sk.inverse_bind.size());
         else std::printf("no skeleton: %s\n", e2.c_str());

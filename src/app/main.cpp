@@ -577,13 +577,18 @@ void run_import() {
     g.game->refresh_names();
     ModFiles before = mod_files(paths);
     for (auto &[path, data] : r.files) {
-        int fi = g.game->find(fnv1a64(path));
         g.game->names().add(path);
         g.game->refresh_names();
-        if (fi < 0 || !g.game->write_mod(g.game->files()[fi], data, err)) { logf("Import: not saved (%s): %s", path.c_str(), err.c_str()); return; }
+        if (!g.game->put_mod_file(g.model_target, path, data, err)) { logf("Import: not saved (%s): %s", path.c_str(), err.c_str()); return; }
     }
     for (const std::string &n : r.notes) logf("Import: %s", n.c_str());
     logf("Import: %zu files saved into the mod", r.files.size());
+    {
+        std::vector<std::string> fn;
+        bool fok = finish_import(*g.game, g.model_target, r, fn, err);
+        for (const std::string &n : fn) logf("Import: %s", n.c_str());
+        if (!fok) logf("Import: %s", err.c_str());
+    }
     push_mod_files_step("import over " + g.model_target.substr(g.model_target.rfind('/') + 1), before, paths, g.model_target);
     g.shown_dirty = true;
     g.show_import = false;

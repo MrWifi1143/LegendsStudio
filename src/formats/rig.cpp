@@ -250,6 +250,54 @@ bool write_skeleton(const Skeleton &sk, Bytes &out, std::string &err, bool new_b
     return true;
 }
 
+bool make_part_skeleton(const Skeleton &part, Bytes &out, std::string &err) {
+    if (part.bones.empty() || part.inverse_bind.empty()) { err = "no bones for the part's skeleton"; return false; }
+    static const float zero[3] = {0, 0, 0};
+    std::vector<fb::NodeP> nodes, joints;
+    for (size_t i = 0; i < part.bones.size(); i++) {
+        const Bone &b = part.bones[i];
+        int32_t parent = b.parent, joint = b.joint;
+        fb::NodeP n = fb::node();
+        n->string(0, b.name).table(1, vec3_table(b.s, b.r, b.t)).scalar(2, zero, 12, 4).scalar(3, zero, 12, 4);
+        n->scalar(4, &parent, 4, 4);
+        if (joint >= 0) n->scalar(5, &joint, 4, 4);
+        n->string(6, b.parent_name).u32(7, 2);  // (kind 2: as the game's part nodes - a "cloth", a face's)
+        nodes.push_back(n);
+    }
+    for (const std::vector<float> &M : part.inverse_bind) {
+        fb::NodeP m = fb::node();
+        for (int c = 0; c < 4; c++) {
+            float col[3] = {M[(size_t)c * 4], M[(size_t)c * 4 + 1], M[(size_t)c * 4 + 2]};
+            m->scalar(c, col, 12, 4);
+        }
+        fb::NodeP jn = fb::node();
+        jn->u8(0, 1).u8(1, 1).table(2, m);
+        joints.push_back(jn);
+    }
+    fb::NodeP r = fb::node();
+    r->tables(1, nodes).tables(2, joints).tables(3, {}).u32(4, (uint32_t)part.palette_offset);
+    out = fb::build(*r);
+    return true;
+}
+
+bool trmdl_with_skeleton(const Bytes &trmdl, const std::string &file_name, Bytes &out, std::string &err) {
+    // .trmdl {1 [mesh {0 file}], 2 skeleton {0 file}, 3 [material files], 4 [lod {0 [{0 u32 mesh}], 1 kind}],
+    //         5 bounds {0 min, 1 max}, 6 sphere}
+    fb::Table root = fb::Table::root(fb::Buf{trmdl.data(), trmdl.size()});
+    if (!root.ok) { err = "not a model file"; return false; }
+    fb::RawShape mesh, skel, lod, entry, bounds, r;
+    mesh.str(0), skel.str(0), lod.tabs(0, entry).str(1);
+    r.tabs(1, mesh).tab(2, skel).strs(3).tabs(4, lod).tab(5, bounds);
+    fb::NodeP n = fb::raw_read(root, r);
+    fb::NodeP sk = fb::node();
+    sk->string(0, file_name);
+    fb::Field f;
+    f.kind = fb::Field::Table, f.id = 2, f.table = sk;
+    fb::raw_set(*n, f);
+    out = fb::build(*n);
+    return true;
+}
+
 // ---- motions ----
 
 // a channel's keys: as the file had them (type 1-4), else (made here) keyed at every frame with byte frame numbers
@@ -727,10 +775,16 @@ bool motions_with_new_bones(Game &g, const RigFiles &rf, const Bytes &skeleton_f
 std::vector<std::string> motion_targets(Game &g, const RigFiles &rf, const std::string &target) {
     std::vector<std::string> out;
     if (target.size() > 6 && !target.compare(target.size() - 6, 6, ".tranm")) out.push_back(target);
-    else
+    else if (target == "part") {  // (a part's own motions only: its own bones', e.g. a cape's)
+        if (!rf.part_motions.empty()) out = motion_set_motions(g, rf.part_motions);
+    } else {
         for (const std::string &set : rf.sets.empty() ? std::vector<std::string>{rf.motions} : rf.sets)
             for (const std::string &m : motion_set_motions(g, set))
                 if (target == "all" || m.find(target) != std::string::npos) out.push_back(m);
+        if (!rf.part_motions.empty())
+            for (const std::string &m : motion_set_motions(g, rf.part_motions))
+                if (target == "all" || m.find(target) != std::string::npos) out.push_back(m);
+    }
     return out;
 }
 
@@ -749,6 +803,27 @@ bool import_animation(Game &g, const RigFiles &rf, const GltfRig &rig, const Ani
     std::string e3;
     if (o2.game_bones.empty() && g.read_original(g.files()[(size_t)si], ob, e3) && osk.parse(ob, e3))
         for (const Bone &bo : osk.bones) o2.game_bones.push_back(bo.name);
+    // a part's own motions (its own set): the body with the part attached, so the part's bones are retargeted under
+    // the body bones they hang from; only the part's nodes kept (its set's node list is the part's)
+    Skeleton comb, part;
+    AnimImportOptions op = opt;
+    std::vector<std::string> part_nodes;
+    if (!rf.part_motions.empty()) {
+        g.names().add(rf.part);
+        g.refresh_names();
+        std::string e4;
+        if (!rig_skeleton(g, rf, comb, &part, e4)) { err = "part skeleton: " + e4; return false; }
+        for (const Bone &bo : part.bones) part_nodes.push_back(bo.name);
+        Skeleton opart;
+        Bytes pb;
+        int pi = g.find(fnv1a64(rf.part));
+        if (op.game_bones.empty()) {
+            op.game_bones = o2.game_bones;
+            if (pi >= 0 && g.read_original(g.files()[(size_t)pi], pb, e4) && opart.parse(pb, e4))
+                for (const Bone &bo : opart.bones) op.game_bones.push_back(bo.name);
+        }
+    }
+    std::string part_dir = rf.part_motions.empty() ? "" : path_dir(rf.part_motions);
     for (const std::string &tp : targets) {
         int fi = g.find(fnv1a64(tp));
         Animation base;
@@ -756,9 +831,21 @@ bool import_animation(Game &g, const RigFiles &rf, const GltfRig &rig, const Ani
         std::string e2;
         // (the game's own motion: merging again starts from it, not from an earlier import's)
         bool has_base = fi >= 0 && g.read_original(g.files()[(size_t)fi], ab, e2) && base.parse(ab, e2);
+        if (!has_base && fi >= 0 && g.files()[(size_t)fi].extra)  // (a motion only the mod has: its own copy)
+            has_base = g.read(g.files()[(size_t)fi], ab, e2) && base.parse(ab, e2);
+        if (!has_base && std::getenv("LS_DEBUG_BASE"))
+            notes.push_back(tp + ": no base (" + std::to_string(fi) + (fi >= 0 && g.files()[(size_t)fi].extra ? " extra" : "") + "): " + e2);
+        bool in_part = !part_dir.empty() && path_dir(tp) == part_dir;
         Animation an;
         std::vector<std::string> n2;
-        if (!gltf_to_animation(rig, sk, o2, has_base ? &base : nullptr, an, n2, err)) { err = tp + ": " + err; return false; }
+        if (!gltf_to_animation(rig, in_part ? comb : sk, in_part ? op : o2, has_base ? &base : nullptr, an, n2, err)) { err = tp + ": " + err; return false; }
+        if (in_part) {
+            std::vector<BoneTrack> kept;
+            for (BoneTrack &t : an.tracks)
+                if (std::find(part_nodes.begin(), part_nodes.end(), t.bone) != part_nodes.end()) kept.push_back(std::move(t));
+            an.tracks = std::move(kept);
+            n2.push_back("the part's own motion: " + std::to_string(an.tracks.size()) + " of its bones");
+        }
         files.emplace_back(tp, write_animation(an));
         for (const std::string &n : n2) notes.push_back(tp.substr(tp.rfind('/') + 1) + ": " + n);
     }
@@ -923,6 +1010,12 @@ RigFiles rig_files(Game &g, const std::string &trmdl, const std::string &skeleto
         }
     }
     if (rf.motions.empty()) rf.motions = own;
+    if (!rf.part.empty()) {  // (the part's own set: beside it (Z-A), or its folder under motion/ instead of model/ (Arceus))
+        std::string mot = dir;
+        if (size_t m = mot.find("/model/"); m != std::string::npos) mot.replace(m, 7, "/motion/");
+        for (const std::string &c : {dir + stem + "_base.tracr", mot + stem + "_base.tracr"})
+            if (c != rf.motions && g.find(fnv1a64(c)) >= 0) { rf.part_motions = c; break; }
+    }
     if (std::find(rf.sets.begin(), rf.sets.end(), rf.motions) == rf.sets.end()) rf.sets.insert(rf.sets.begin(), rf.motions);
     else if (rf.sets[0] != rf.motions) {
         rf.sets.erase(std::find(rf.sets.begin(), rf.sets.end(), rf.motions));
@@ -971,6 +1064,159 @@ int palette_floor(Game &g, const std::string &body, std::string *who) {
     }
     if (who) *who = c->second.second;
     return c->second.first;
+}
+
+static void put_u32(Bytes &b, size_t at, uint32_t v) { std::memcpy(&b[at], &v, 4); }
+
+// a vector of strings appended at the end of b, the uoffset at slot pointed at it (the old one left unused)
+static void repoint_strings(Bytes &b, size_t slot, const std::vector<std::string> &ss) {
+    while (b.size() % 4) b.push_back(0);
+    size_t vec = b.size();
+    b.resize(vec + 4 + 4 * ss.size(), 0);
+    put_u32(b, vec, (uint32_t)ss.size());
+    for (size_t i = 0; i < ss.size(); i++) {
+        while (b.size() % 4) b.push_back(0);
+        size_t at = b.size(), el = vec + 4 + 4 * i;
+        b.resize(at + 4 + ss[i].size() + 1, 0);
+        put_u32(b, at, (uint32_t)ss[i].size());
+        std::memcpy(&b[at + 4], ss[i].data(), ss[i].size());
+        put_u32(b, el, (uint32_t)(at - el));
+    }
+    while (b.size() % 4) b.push_back(0);
+    put_u32(b, slot, (uint32_t)(vec - slot));
+}
+
+static std::vector<std::string> vec_strings(const fb::Table &t, int f) {
+    std::vector<std::string> out;
+    fb::Vec v = t.vec((uint16_t)f);
+    for (uint32_t i = 0; v && i < v.count && v.fits(4); i++) out.emplace_back(v.string(i));
+    return out;
+}
+
+bool make_part_set(Game &g, const std::string &part_model, const std::string &like_model, std::vector<std::string> &notes,
+                   std::string &err) {
+    if (g.kind() != GameKind::Arceus) { err = "Arceus only (Z-A parts' sets aren't listed per character)"; return false; }
+    RigFiles rf = rig_files(g, part_model), lf = rig_files(g, like_model);
+    if (rf.part.empty()) { err = part_model + " has no skeleton of its own (import new bones first)"; return false; }
+    if (!rf.part_motions.empty()) { err = part_model + " already has its own motion set: " + rf.part_motions; return false; }
+    if (lf.part_motions.empty()) { err = like_model + " has no motion set of its own to copy"; return false; }
+    g.names().add(rf.part);
+    g.refresh_names();
+    Skeleton comb, part;
+    if (!rig_skeleton(g, rf, comb, &part, err)) return false;
+    std::string mdir = path_dir(part_model), stem = part_model.substr(mdir.size());
+    stem.resize(stem.size() - 6);
+    std::string ndir = mdir;
+    if (size_t m = ndir.find("/model/"); m != std::string::npos) ndir.replace(m, 7, "/motion/");
+    std::string ldir = path_dir(lf.part_motions), lbase = lf.part_motions.substr(0, lf.part_motions.size() - 6);  // (".../X_base")
+    std::string nbase = ndir + stem + "_base";
+    auto orig = [&](const std::string &p, Bytes &b) {
+        int i = g.find(fnv1a64(p));
+        return i >= 0 && g.read_original(g.files()[(size_t)i], b, err);
+    };
+    auto put = [&](const std::string &p, const Bytes &b) {
+        if (!g.put_mod_file(part_model, p, b, err)) return false;
+        notes.push_back(p + " (" + std::to_string(b.size()) + " bytes)");
+        return true;
+    };
+    for (const char *ext : {".tracr", ".tracs", ".tracp"}) {
+        Bytes b;
+        if (!orig(lbase + ext, b)) { err = lbase + ext + ": " + err; return false; }
+        if (!put(nbase + ext, b)) return false;
+    }
+    {  // .tracl: the part's nodes
+        Bytes b;
+        if (!orig(lbase + ".tracl", b)) { err = lbase + ".tracl: " + err; return false; }
+        fb::Table cfg = fb::Table::root(fb::Buf{b.data(), b.size()}).table(0);
+        uint16_t o = cfg.ok ? cfg.field_off(2) : 0;
+        if (!o) { err = lbase + ".tracl: no node list"; return false; }
+        std::vector<std::string> names;
+        for (const Bone &bo : part.bones) names.push_back(bo.name);
+        repoint_strings(b, cfg.pos + o, names);
+        if (!put(nbase + ".tracl", b)) return false;
+    }
+    {  // .tracn: {0 [component {0 kind, 1 file}]} - the same kinds but spring bones, the files renamed
+        Bytes b;
+        if (!orig(lbase + ".tracn", b)) { err = lbase + ".tracn: " + err; return false; }
+        fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
+        std::vector<fb::NodeP> comps;
+        std::string lstem = lbase.substr(ldir.size()), nstem = stem + "_base";
+        for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+            fb::Table c = v.table(i);
+            std::string kind(c.string(0)), file(c.string(1));
+            if (kind == "spring_bone") continue;
+            if (file.rfind(lstem, 0) == 0) file = nstem + file.substr(lstem.size());
+            fb::NodeP n = fb::node();
+            n->string(0, kind).string(1, file);
+            comps.push_back(n);
+        }
+        fb::NodeP r = fb::node();
+        r->tables(0, comps);
+        if (!put(nbase + ".tracn", fb::build(*r))) return false;
+    }
+    for (const std::string &mp : motion_set_motions(g, lf.part_motions)) {  // its motions: the part's nodes at rest
+        Bytes ab;
+        Animation base, out;
+        if (!orig(mp, ab) || !base.parse(ab, err)) { err = mp + ": " + err; return false; }
+        out.frames = base.frames, out.fps = base.fps, out.loops = base.loops;
+        for (const Bone &bo : part.bones) {
+            BoneTrack t;
+            t.bone = bo.name, t.has_s = t.has_r = t.has_t = true;
+            t.s.v.assign(bo.s, bo.s + 3), t.t.v.assign(bo.t, bo.t + 3);
+            float q[4];
+            quat_from_euler_xyz(bo.r, q);
+            t.r.q.assign(q, q + 4);
+            out.tracks.push_back(std::move(t));
+        }
+        if (!put(ndir + mp.substr(ldir.size()), write_animation(out))) return false;
+    }
+    // the character table: every character wearing the part lists the set in the part's slot
+    int ci = g.find(0xa9dd65d3b72d71e3ull);
+    Bytes cb;
+    if (ci < 0 || !g.read(g.files()[(size_t)ci], cb, err)) { err = "the character table: " + err; return false; }
+    std::vector<size_t> slots0, slots1;
+    std::vector<std::vector<std::string>> new0, new1;
+    {
+        fb::Table r = fb::Table::root(fb::Buf{cb.data(), cb.size()});
+        fb::Vec v = r.vec(0);
+        for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+            fb::Table t = v.table(i), mt = t.table(4), st = t.table(3);
+            std::vector<std::string> models = vec_strings(mt, 1), mslots = vec_strings(mt, 0);
+            auto it = std::find(models.begin(), models.end(), part_model);
+            if (it == models.end() || !st.ok || !st.field_off(0) || !st.field_off(1)) continue;
+            std::string slot = (size_t)(it - models.begin()) < mslots.size() ? mslots[(size_t)(it - models.begin())] : "";
+            std::vector<std::string> s0 = vec_strings(st, 0), s1 = vec_strings(st, 1);
+            if (slot.empty() || std::find(s0.begin(), s0.end(), slot) != s0.end()) continue;
+            s0.push_back(slot), s1.push_back(nbase + ".tracn");
+            slots0.push_back(st.pos + st.field_off(0)), slots1.push_back(st.pos + st.field_off(1));
+            new0.push_back(s0), new1.push_back(s1);
+        }
+    }
+    for (size_t k = 0; k < slots0.size(); k++) repoint_strings(cb, slots0[k], new0[k]), repoint_strings(cb, slots1[k], new1[k]);
+    if (slots0.empty()) notes.push_back("no character in the table wears it");
+    else if (!g.write_mod(g.files()[(size_t)ci], cb, err)) return false;
+    else notes.push_back(std::to_string(slots0.size()) + " characters list the new set");
+    return true;
+}
+
+std::string like_part_model(Game &g, const std::string &part_model) {
+    size_t k = part_model.find("/model/");
+    if (k == std::string::npos) return "";
+    std::string kind = part_model.substr(0, part_model.find('/', k + 7) + 1);  // (".../cc/model/dress/")
+    int ci = g.find(0xa9dd65d3b72d71e3ull);
+    Bytes cb;
+    std::string err;
+    if (ci < 0 || !g.read(g.files()[(size_t)ci], cb, err)) return "";
+    fb::Vec v = fb::Table::root(fb::Buf{cb.data(), cb.size()}).vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+        fb::Table t = v.table(i);
+        std::vector<std::string> models = vec_strings(t.table(4), 1), mslots = vec_strings(t.table(4), 0), sslots = vec_strings(t.table(3), 0);
+        for (size_t m = 0; m < models.size() && m < mslots.size(); m++)
+            if (models[m] != part_model && models[m].rfind(kind, 0) == 0 && !mslots[m].empty() &&
+                std::find(sslots.begin(), sslots.end(), mslots[m]) != sslots.end() && !rig_files(g, models[m]).part_motions.empty())
+                return models[m];
+    }
+    return "";
 }
 
 std::vector<std::string> model_motions(Game &g, const std::string &trmdl) { return motion_set_motions(g, rig_files(g, trmdl).motions); }

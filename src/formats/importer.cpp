@@ -158,7 +158,7 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
     bool shared_body = mf.skeleton.empty() && !rf.skeleton.empty();
     mf.skeleton = rf.skeleton;
     Skeleton sk, part;
-    bool has_sk = false;
+    bool has_sk = false, new_part_skeleton = false;
     if (!mf.skeleton.empty()) {
         std::string e2;
         has_sk = rig_skeleton(g, rf, sk, rf.part.empty() ? nullptr : &part, e2) && !sk.inverse_bind.empty();
@@ -178,7 +178,8 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return depth[(size_t)a] < depth[(size_t)b]; });
         // (Arceus Pokemon: new bones flat under "origin", see below; a part's new bones hang from the bones they
         // name - at rest, following them: no motion has tracks for a part's bones)
-        bool flat_new = opt.flat_new < 0 ? g.kind() == GameKind::Arceus && rf.part.empty() : opt.flat_new > 0;
+        bool may_new_part = g.kind() == GameKind::Arceus && shared_body && !opt.shared_body && !opt.no_new_part;  // (below)
+        bool flat_new = opt.flat_new < 0 ? g.kind() == GameKind::Arceus && rf.part.empty() && !may_new_part : opt.flat_new > 0;
         int attach = opt.attach.empty() ? default_attach_bone(sk) : sk.find(opt.attach);
         if (attach < 0) { err = "no bone " + opt.attach + " to put the new bones under"; return false; }
         std::vector<int> made;
@@ -211,14 +212,36 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             // joints must stay below the palette slots the other parts worn on it take)
             std::string who;
             int floor = palette_floor(g, mf.skeleton, &who);
-            if ((int)sk.inverse_bind.size() > floor) {
+            if ((int)sk.inverse_bind.size() > floor && g.kind() == GameKind::Arceus && !opt.no_new_part &&
+                (int)(sk.inverse_bind.size() - made.size()) <= kArceusPartPalette) {
+                // (Arceus: a skeleton of its own for the part instead - the new bones' joints at the outfits' palette
+                // slot, past the face's; the model names it)
+                size_t j0 = sk.inverse_bind.size() - made.size();
+                std::vector<std::vector<float>> ib(sk.inverse_bind.begin(), sk.inverse_bind.begin() + (long)j0);
+                std::vector<int> jb(sk.joint_bone.begin(), sk.joint_bone.begin() + (long)j0);
+                ib.resize((size_t)kArceusPartPalette, std::vector<float>(16, 0.0f)), jb.resize((size_t)kArceusPartPalette, -1);
+                for (size_t k = 0; k < made.size(); k++) {
+                    Bone &b = sk.bones[(size_t)made[k]];
+                    ib.push_back(sk.inverse_bind[(size_t)b.joint]), jb.push_back(made[k]);
+                    b.joint = kArceusPartPalette + (int)k;
+                }
+                sk.inverse_bind = std::move(ib), sk.joint_bone = std::move(jb);
+                std::string dir = path_dir(trmdl), stem = trmdl.substr(dir.size());
+                stem.resize(stem.size() - 6);
+                rf.part = dir + stem + ".trskl";
+                part = Skeleton();
+                part.palette_offset = kArceusPartPalette;
+                new_part_skeleton = true;
+                out.notes.push_back(trmdl.substr(trmdl.rfind('/') + 1) + " had no skeleton of its own: it gets one (" + stem + ".trskl, palette " +
+                                    std::to_string(kArceusPartPalette) + "+), the shared body stays as it is");
+            } else if ((int)sk.inverse_bind.size() > floor) {
                 err = trmdl + " has no skeleton of its own: its new bones would go into the body every character shares (" + mf.skeleton +
                       "), and their joints (to " + std::to_string(sk.inverse_bind.size() - 1) + ") into the palette slots from " +
                       std::to_string(floor) + " that " + who + " takes. Import onto a part with a skeleton of its own (palettes lists them), or keep the bones";
                 return false;
             }
-            out.notes.push_back("the new bones are the body's (" + mf.skeleton.substr(mf.skeleton.rfind('/') + 1) + ", shared by every character on it; joints below " +
-                                (floor == INT32_MAX ? std::string("any part's") : std::to_string(floor)) + ")");
+            else out.notes.push_back("the new bones are the body's (" + mf.skeleton.substr(mf.skeleton.rfind('/') + 1) + ", shared by every character on it; joints below " +
+                                     (floor == INT32_MAX ? std::string("any part's") : std::to_string(floor)) + ")");
         }
         if ((int)sk.inverse_bind.size() > kMaxJoints) {
             err = "the skeleton would have " + std::to_string(sk.inverse_bind.size()) + " joints (at most " + std::to_string(kMaxJoints) + ")";
@@ -424,7 +447,35 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             p2.bones.push_back(b);
         }
         Bytes pkb;
-        if (!write_skeleton(p2, pkb, err)) { err = rf.part + ": " + err; return false; }
+        if (new_part_skeleton) {
+            out.needs_part_set = true;
+            if (!make_part_skeleton(p2, pkb, err)) { err = rf.part + ": " + err; return false; }
+            bool named = false;
+            for (auto &[path, data] : out.files)  // (the model names its new skeleton)
+                if (path == trmdl) {
+                    Bytes md2;
+                    if (!trmdl_with_skeleton(data, rf.part.substr(rf.part.rfind('/') + 1), md2, err)) return false;
+                    data = std::move(md2), named = true;
+                }
+            if (!named) {
+                Bytes md2;
+                if (!trmdl_with_skeleton(mf.data, rf.part.substr(rf.part.rfind('/') + 1), md2, err)) return false;
+                out.files.emplace_back(trmdl, std::move(md2));
+            }
+        } else if (!write_skeleton(p2, pkb, err)) { err = rf.part + ": " + err; return false; }
+        if (!rf.part_motions.empty()) {  // (the part's own motion set: its node list and motions take the new bones)
+            std::pair<std::string, Bytes> tl;
+            std::string e2;
+            if (tracl_with_nodes(g, rf.part_motions, pkb, tl, e2)) out.files.push_back(std::move(tl));
+            else if (!e2.empty()) out.notes.push_back("part motion layers: " + e2);
+            RigFiles prf;
+            prf.skeleton = rf.part, prf.motions = rf.part_motions, prf.sets = {rf.part_motions};
+            std::vector<std::pair<std::string, Bytes>> mo;
+            if (motions_with_new_bones(g, prf, pkb, mo, e2, {})) {
+                if (!mo.empty()) out.notes.push_back(std::to_string(mo.size()) + " of the part's own motions given rest tracks (import an animation into \"part\" to move them)");
+                for (auto &m : mo) out.files.push_back(std::move(m));
+            } else if (!e2.empty()) out.notes.push_back("part motions: " + e2);
+        }
         out.files.emplace_back(rf.part, std::move(pkb));
         out.notes.push_back("the new bones are the part's (" + rf.part.substr(rf.part.rfind('/') + 1) + ", palette " +
                             std::to_string(part.palette_offset) + "+): they follow the bones they hang from");
@@ -454,6 +505,15 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
     out.notes.insert(out.notes.begin(), std::to_string(in.prims.size()) + " meshes, " + std::to_string(total_tris) + " triangles into " +
                                             std::to_string(mf.meshes.size()) + " LOD(s) of " + trmdl);
     return true;
+}
+
+bool finish_import(Game &g, const std::string &trmdl, const ImportResult &r, std::vector<std::string> &notes, std::string &err) {
+    if (!r.needs_part_set) return true;
+    if (!rig_files(g, trmdl).part_motions.empty()) return true;  // (an earlier import made it)
+    std::string like = like_part_model(g, trmdl);
+    if (like.empty()) { err = "no part of its kind has a motion set to copy for it (the game would hang at the title)"; return false; }
+    notes.push_back("its own motion set, like " + like.substr(like.rfind('/') + 1) + "'s:");
+    return make_part_set(g, trmdl, like, notes, err);
 }
 
 }  // namespace ls

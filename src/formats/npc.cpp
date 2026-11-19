@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <set>
+#include <filesystem>
+#include <fstream>
 #include <cctype>
 #include <cstring>
 
@@ -477,12 +479,67 @@ std::vector<const NpcPart *> NpcData::arceus_parts(const std::string &model) con
     return out;
 }
 
+// Z-A's part -> body table comes from reading every look (~30 s): kept in the editor's folder (za_looks.txt) under a
+// key of the game's RomFS (its path, data.trpfd's size and time) and the mod (its path and the newest time of the
+// files a look is made from: scenes, character data, tables)
+static std::string looks_cache_path() {
+#ifdef _WIN32
+    const char *b = std::getenv("APPDATA");
+    return std::string(b ? b : ".") + "/LegendsStudio/za_looks.txt";
+#else
+    const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+    return (x && *x ? std::string(x) : std::string(h ? h : ".") + "/.config") + "/LegendsStudio/za_looks.txt";
+#endif
+}
+
+static std::string looks_cache_key(Game &g) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto stamp = [&](const fs::path &p) {
+        auto t = fs::last_write_time(p, ec);
+        if (ec) return std::string("-");
+        return std::to_string(fs::file_size(p, ec)) + "@" + std::to_string((long long)t.time_since_epoch().count());
+    };
+    std::string k = "v1|" + g.romfs() + "|" + stamp(fs::path(g.romfs()) / "arc" / "data.trpfd") + "|" + g.mod() + "|";
+    long long newest = 0;
+    if (!g.mod().empty() && fs::is_directory(g.mod(), ec))
+        for (auto it = fs::recursive_directory_iterator(g.mod(), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::string ext = it->path().extension().string();
+            if (ext != ".trscn" && ext != ".bin" && ext.rfind(".ccdata", 0) != 0 && ext != ".trmdl") continue;
+            auto t = fs::last_write_time(it->path(), ec);
+            if (!ec) newest = std::max(newest, (long long)t.time_since_epoch().count());
+        }
+    return k + std::to_string(newest);
+}
+
 std::vector<NpcPart> NpcData::za_parts(Game &g, const std::string &model) {
     if (!za_by_model_done_) {
         za_by_model_done_ = true;
-        for (const std::string &a : asset_ids_)
-            for (const NpcPart &p : look(g, a))
-                if (!p.body.empty()) za_by_model_.emplace(p.model, p);
+        std::string key = looks_cache_key(g), path = looks_cache_path();
+        std::ifstream in(path);
+        std::string line;
+        if (in && std::getline(in, line) && line == key) {
+            while (std::getline(in, line)) {
+                size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1);
+                if (b == std::string::npos) continue;
+                NpcPart p;
+                p.model = line.substr(0, a), p.body = line.substr(a + 1, b - a - 1), p.idle = line.substr(b + 1);
+                za_by_model_.emplace(p.model, p);
+            }
+        } else {
+            for (const std::string &a : asset_ids_)
+                for (const NpcPart &p : look(g, a))
+                    if (!p.body.empty()) za_by_model_.emplace(p.model, p);
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+            std::ofstream o(path + ".tmp");
+            o << key << "\n";
+            std::set<std::string> seen;  // (one line per model / body / idle)
+            for (auto &[m, p] : za_by_model_)
+                if (seen.insert(m + "\t" + p.body + "\t" + p.idle).second) o << m << "\t" << p.body << "\t" << p.idle << "\n";
+            o.close();
+            if (o) std::filesystem::rename(path + ".tmp", path, ec);
+        }
     }
     std::vector<NpcPart> out;
     for (auto [it, end] = za_by_model_.equal_range(model); it != end; ++it) out.push_back(it->second);
