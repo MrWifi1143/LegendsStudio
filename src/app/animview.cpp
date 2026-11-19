@@ -116,6 +116,7 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
     for (int c = 0; c < 3; c++) sz = std::max(sz, model_.hi[c] - model_.lo[c]);
     target_[0] = (model_.lo[0] + model_.hi[0]) / 2, target_[1] = (lo + hi) / 2, target_[2] = (model_.lo[2] + model_.hi[2]) / 2;
     dist_ = std::max(sz * 1.8f, 0.2f);
+    if (const char *y = std::getenv("LS_ANIM_YAW")) yaw_ = (float)std::atof(y);  // (tests: the view from another side, radians)
     if (!anims_.empty()) {  // (start on a "wait" / idle loop when there is one)
         int pick = 0;
         for (size_t i = 0; i < anims_.size(); i++) if (anims_[i].label.find("wait") != std::string::npos) { pick = (int)i; break; }
