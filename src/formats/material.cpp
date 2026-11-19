@@ -23,11 +23,13 @@ bool parse_materials(const Bytes &data, const std::string &path, std::vector<Mat
             fb::Vec opts = s.vec(1);
             for (uint32_t q = 0; q < opts.count && opts.fits(4); q++) mt.options[std::string(opts.table(q).string(0))] = opts.table(q).string(1);
         }
-        fb::Vec tex = m.vec(2);
+        fb::Vec tex = m.vec(2), smp = m.vec(3);
         for (uint32_t k = 0; k < tex.count && tex.fits(4); k++) {
             fb::Table t = tex.table(k);
             std::string f(t.string(1));
             if (!f.empty()) mt.textures[std::string(t.string(0))] = path_normalize(dir + f);
+            uint32_t si = t.scalar<uint32_t>(2);
+            if (si < smp.count && smp.fits(4)) mt.wrap[std::string(t.string(0))] = {smp.table(si).scalar<int32_t>(9), smp.table(si).scalar<int32_t>(10)};
         }
         fb::Vec fl = m.vec(4);
         for (uint32_t k = 0; k < fl.count && fl.fits(4); k++) mt.floats[std::string(fl.table(k).string(0))] = fl.table(k).scalar<float>(1);

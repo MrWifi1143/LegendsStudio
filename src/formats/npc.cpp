@@ -623,6 +623,24 @@ void apply_trmmt(const Bytes &mb, const std::string &variation, const std::map<s
     }
 }
 
+// a motion's .tracm beside its .tranm (Z-A: meshes shown / hidden, material values animated): the meshes it shows
+// hidden in its first frame - a Pokemon's other ears, closed eyes and the like.
+//   .tracm {1 [track {0 mesh shape, 5 visibility {2 {0 kind, 1 {0 shown}}}}]}
+void tracm_hidden(Game &g, const std::string &tranm, std::set<std::string> &hide) {
+    if (tranm.size() < 6 || tranm.compare(tranm.size() - 6, 6, ".tranm") != 0) return;
+    Bytes b;
+    if (!read_path(g, tranm.substr(0, tranm.size() - 6) + ".tracm", b)) return;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec tracks = r.vec(1);
+    for (uint32_t i = 0; i < tracks.count && tracks.fits(4); i++) {
+        fb::Table t = tracks.table(i);
+        if (!t.has(5)) continue;
+        fb::Table v = t.table(5).table(2);
+        if (!v.ok || !v.has(1)) continue;
+        if (!v.table(1).scalar<uint8_t>(0)) hide.insert(std::string(t.string(0)));
+    }
+}
+
 void apply_look(const NpcPart &p, Material &m) {
     std::string pre = m.name + "/";
     for (auto it = p.ints.lower_bound(pre); it != p.ints.end() && it->first.compare(0, pre.size(), pre) == 0; ++it)

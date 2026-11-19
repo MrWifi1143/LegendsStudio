@@ -73,6 +73,10 @@ private:
     Game *game_ = nullptr;
     std::map<std::string, Material> materials_;
     std::vector<DrawMaterial> part_mats_;  // (by model_.parts)
+    std::vector<bool> part_hidden_;  // (meshes its idle's .tracm hides)
+    std::vector<std::string> rare_mtr_;  // (Z-A Pokemon: its .trmmt's "rare" variation's material files - the shiny colours)
+    bool shiny_ = false;
+    void set_shiny(Game &g, bool on);
     std::map<std::string, Bytes> mat_files_;  // .trmtr files being edited (colours), by path
     std::map<std::string, bool> mat_dirty_;
     bool textured_ = true, uv_dirty_ = true;

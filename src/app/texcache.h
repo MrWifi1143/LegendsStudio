@@ -69,6 +69,8 @@ struct DrawMaterial {
     std::array<std::array<float, 4>, 4> shadow_layers{};
     float saturation = 1, darkness = 0, occlusion = 1, half_lambert = 0, shading_bias = 1, shadowing_bias = 1;
     bool lym_scaled = false;
+    std::array<float, 4> holo = {0, 0, 0, 0};  // (EnableHolocastEffect: a hologram in HolocastColor; w 1 on)
+    std::array<float, 4> mirror = {0, 0, 0, 0};  // (albedo u, v, layer mask u, v: their samplers mirror-repeat)
     std::string color_table;
     int ct_div = 32;
     std::array<int, 4> ct_index = {1, 1, 1, 1};
@@ -110,7 +112,7 @@ private:
         u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
     int u_vp = -1, u_inst = -1;
     int u_eye = -1, u_fog = -1, u_toon = -1, u_shadow = -1, u_has_ct = -1, u_ctidx = -1, u_ctdiv = -1, u_has_ao = -1;
-    int u_lms = -1, u_slayer = -1, u_satdark = -1, u_blend = -1, u_toonp = -1;
+    int u_lms = -1, u_slayer = -1, u_satdark = -1, u_blend = -1, u_toonp = -1, u_mirror = -1, u_holo = -1;
     unsigned sky_vao_ = 0, sky_vbo_ = 0;
 };
 

@@ -1,7 +1,8 @@
 // Trinity materials (.trmtr, both games), as far as the editor's viewport draws them: each material's shader, its
 // texture files, and its colour / UV parameters.
 //   .trmtr: {1 [material {0 name, 1 [shader {0 name, 1 [option {0 name, 1 value}]}], 2 [texture {0 slot name,
-//   1 file (relative to the .trmtr), 2 index}], 4 [float {0 name, 1 value}], 7 [vec4 {0 name, 1 x y z w}],
+//   1 file (relative to the .trmtr), 2 sampler index}], 3 [sampler {9 wrap u, 10 wrap v, 12 border colour}],
+//   4 [float {0 name, 1 value}], 7 [vec4 {0 name, 1 x y z w}],
 //   9 [int {0 name, 1 value}],
 //   15 render type}]}; the .trmdl lists its .trmtr files in field 3.
 // Pokemon (shader IkCharacter in Z-A, Standard in Arceus) colour a mostly white albedo with BaseColorLayer1..4
@@ -19,6 +20,8 @@ namespace ls {
 struct Material {
     std::string name, shader, render;
     std::map<std::string, std::string> textures;  // slot ("BaseColorMap", "LayerMaskMap", ...) -> game path
+    std::map<std::string, std::array<int, 2>> wrap;  // slot -> its sampler's NVN wrap modes u, v (0 clamp, 1 repeat,
+                                                     // 6 mirrored repeat, 7 clamp to edge)
     std::map<std::string, std::string> options;   // shader options ("EnableAlphaTest" -> "True")
     std::map<std::string, float> floats;
     std::map<std::string, int> ints;              // ("ColorTableDivideNumber", "BaseColorIndex1"...)

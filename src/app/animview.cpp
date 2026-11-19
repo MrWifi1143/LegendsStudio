@@ -1,5 +1,9 @@
 #include "animview.h"
 
+#include <set>
+
+#include "../formats/npc.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -74,7 +78,30 @@ bool AnimView::open(Game &g, const std::string &path, std::string &err) {
         auto it = materials_.find(p.material);
         part_mats_.push_back(draw_material(it == materials_.end() ? nullptr : &it->second, p.material));
     }
+    {   // (Z-A Pokemon: the shiny's own material files, its .trmmt's "rare" variation)
+        rare_mtr_.clear(), shiny_ = false;
+        std::string stem = path.substr(path.rfind('/') + 1);
+        Bytes mb;
+        std::string e2;
+        if (stem.size() > 6 && read_path(g, path_dir(path) + stem.substr(0, stem.size() - 6) + ".trmmt", mb, e2)) {
+            NpcPart rp;
+            static const std::map<std::string, int> none;
+            apply_trmmt(mb, "rare", none, rp, path_dir(path));
+            fb::Table mr = fb::Table::root(fb::Buf{mb.data(), mb.size()});
+            fb::Vec vars = mr.vec(2);
+            for (uint32_t a = 0; a < vars.count && vars.fits(4); a++)
+                if (vars.table(a).string(0) == "rare") rare_mtr_ = rp.materials;
+        }
+    }
+    {   // (Z-A: the meshes its idle's .tracm hides - a Pokemon's other ears...)
+        std::set<std::string> hide;
+        std::string stem = path.substr(path.rfind('/') + 1);
+        if (stem.size() > 6) tracm_hidden(g, path_dir(path) + stem.substr(0, stem.size() - 6) + "_00000_defaultwait01_loop.tranm", hide);
+        part_hidden_.assign(model_.parts.size(), false);
+        for (size_t k = 0; k < model_.parts.size(); k++) part_hidden_[k] = hide.count(model_.parts[k].shape) > 0;
+    }
     uv_dirty_ = true;
+    if (std::getenv("LS_SHINY") && !rare_mtr_.empty()) set_shiny(g, true);  // (tests)
     skel_path_ = model_.skeleton;
     model_path_ = path;
     skel_dirty_ = false;
@@ -285,7 +312,7 @@ void AnimView::draw(int w, int h) {
         } else
             for (size_t k = 0; k < model_.parts.size(); k++) {
                 const MeshPart &p = model_.parts[k];
-                if (part_mats_[k].helper) continue;
+                if (part_mats_[k].helper || (k < part_hidden_.size() && part_hidden_[k])) continue;
                 shader_.set_material(part_mats_[k], textured_);
                 glDrawElements(GL_TRIANGLES, (int)p.count, GL_UNSIGNED_INT, (void *)((size_t)p.first * 4));
             }
@@ -370,6 +397,12 @@ void AnimView::windows(Game &g) {
     ImGui::Checkbox("Weights", &show_weights_);
     ImGui::SameLine();
     ImGui::Checkbox("Textures", &textured_);
+    if (!rare_mtr_.empty() && game_) {
+        ImGui::SameLine();
+        bool sh = shiny_;
+        if (ImGui::Checkbox("Shiny", &sh)) set_shiny(*game_, sh);
+        ImGui::SetItemTooltip("Its rare colours: the materials its .trmmt's \"rare\" variation names");
+    }
     ImGui::SameLine();
     if (ImGui::Button(" ? ")) want_controls = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls");
@@ -604,6 +637,24 @@ bool AnimView::save(Game &g, std::string &err) {
         }
     status = std::to_string(saved) + " file(s) saved into the mod";
     return true;
+}
+
+
+void AnimView::set_shiny(Game &g, bool on) {
+    shiny_ = on;
+    materials_.clear();
+    std::string err;
+    if (on)
+        for (const std::string &f : rare_mtr_) {
+            Bytes mb;
+            std::vector<Material> ms;
+            if (read_path(g, f, mb, err) && parse_materials(mb, f, ms, err)) for (Material &m : ms) materials_.emplace(m.name, std::move(m));
+        }
+    else load_materials(g, model_path_, materials_, err);
+    for (size_t q = 0; q < model_.parts.size() && q < part_mats_.size(); q++) {
+        auto it = materials_.find(model_.parts[q].material);
+        part_mats_[q] = draw_material(it == materials_.end() ? nullptr : &it->second, model_.parts[q].material);
+    }
 }
 
 }  // namespace ls

@@ -80,6 +80,8 @@ struct NpcPart {
 
 // (Z-A) a part's .trmmt (its bytes) with the character's options -> p.ints / p.vecs (npc.cpp)
 void apply_trmmt(const Bytes &trmmt, const std::string &variation, const std::map<std::string, int> &options, NpcPart &p, const std::string &dir);
+// (Z-A) the meshes a motion's .tracm hides in its first frame (npc.cpp)
+void tracm_hidden(Game &g, const std::string &tranm, std::set<std::string> &hide);
 // (Z-A) those values on a copy of a part's material
 void apply_look(const NpcPart &p, Material &m);
 
