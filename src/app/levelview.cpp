@@ -1636,7 +1636,10 @@ void LevelView::upload_some(Game &g, int budget) {
         gm.idx = std::move(m.idx);
         for (const MeshPart &p : m.parts) {  // each part's material (shadow casters, occluders and the like flagged)
             auto it = mats.find(p.material);
-            DrawMaterial dm = draw_material(it == mats.end() ? nullptr : &it->second, p.material);
+            const Material *matp = it == mats.end() ? nullptr : &it->second;
+            Material own;
+            if (is_npc && matp && (!npc.ints.empty() || !npc.vecs.empty())) own = *matp, apply_look(npc, own), matp = &own;  // (Z-A: its options' values)
+            DrawMaterial dm = draw_material(matp, p.material);
             if (is_npc) {  // (this character's colours)
                 auto c = npc.colors.find(p.material);
                 if (c != npc.colors.end() && !dm.color_table.empty())

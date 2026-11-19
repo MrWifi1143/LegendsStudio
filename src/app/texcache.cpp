@@ -49,12 +49,13 @@ TexCache &textures() {
     return c;
 }
 
-unsigned TexCache::get(const std::string &path) {
+unsigned TexCache::get(const std::string &path, bool first) {
     if (path.empty() || !enabled) return 0;
     auto it = map_.find(path);
     if (it == map_.end()) {
         map_.emplace(path, Entry{});
-        queue_.push_back(path);
+        if (first) queue_.push_front(path);
+        else queue_.push_back(path);
         return 0;
     }
     return it->second.id;
@@ -71,7 +72,7 @@ unsigned DrawMaterial::tex(int slot, const std::string &path) const {
         tex_gen = gen;
         for (unsigned &i : tex_ids) i = ~0u;
     }
-    if (tex_ids[slot] == ~0u) tex_ids[slot] = textures().get(path);
+    if (tex_ids[slot] == ~0u) tex_ids[slot] = textures().get(path, slot == 2);  // (a palette: tiny, and every colour of it)
     return tex_ids[slot];
 }
 
@@ -247,9 +248,17 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
     if (sh == "ikcharactertransparent") d.helper = true;
     if (sh.find("unlit") != std::string::npos)
         for (const char *k : {"fire", "flame", "eff", "glow", "spark", "aura"}) d.additive |= mn.find(k) != std::string::npos;  // (overlays: lenses, blush, holograms - drawn as helpers)
-    if (sh == "ikcharacter") {  // (characters, Pokemon: toon shading)
+    if (sh == "ikcharacter" || sh == "ikcharactertransparent") {  // (characters, Pokemon: toon shading)
         d.toon = true;
         d.shadow = m->vec4("ShadowingColor", {0.6f, 0.5f, 0.5f, 0});
+        for (int i = 0; i < 4; i++) {
+            std::string n = std::to_string(i + 1);
+            d.lms[i] = m->num("LayerMaskScale" + n, 1);
+            d.shadow_layers[i] = m->vec4("ShadowingColorLayer" + n, {d.layers[i][0] * d.shadow[0], d.layers[i][1] * d.shadow[1], d.layers[i][2] * d.shadow[2], 0});
+        }
+        d.saturation = m->num("SaturationPower", 1);
+        d.darkness = m->num("BaseColorDarkness", 0);
+        d.occlusion = m->num("OcclusionStrength", 1);
     }
     if (m->option("EnableColorTableMap") && !tex("ColorTableMap").empty()) {
         d.color_table = tex("ColorTableMap");
@@ -263,6 +272,8 @@ DrawMaterial draw_material(const Material *m, const std::string &name) {
         if (!ao.empty() && m->integer("UVIndexAO", -1) <= 0) d.ao = ao;
     }
     if (m->option("EnableAlphaTest")) d.discard = m->num("DiscardValue", 0.5f);
+    if (sh == "ikcharactertransparent") d.discard = 0.5f;  // (glasses: the game blends their faint lenses over the face; here
+                                                           // the see-through parts are left out, the frames stay)
     // a material that's helper-ish by name but has a real colour map stays visible (e.g. "street_light")
     if (d.helper && !d.albedo.empty() && sh != "decal" && mn.find("shadow") == std::string::npos && mn.find("occlu") == std::string::npos &&
         mn.find("dither") == std::string::npos && mn.find("_col") == std::string::npos)
@@ -300,8 +311,11 @@ uniform int u_mode;
 uniform sampler2D u_s0, u_s1, u_t0, u_t1, u_t2, u_t3, u_t4, u_t5, u_t6, u_t7, u_ct, u_ao;
 uniform vec4 u_st[8];
 uniform int u_nlayers;
-uniform vec4 u_color, u_base, u_uvso, u_tint, u_shadow, u_ctidx;
+uniform vec4 u_color, u_base, u_uvso, u_tint, u_shadow, u_ctidx, u_lms;
+uniform vec4 u_slayer[4];
+uniform vec4 u_satdark;
 uniform vec4 u_layer[4];
+uniform float u_unlit;
 uniform float u_has_alb, u_has_lym, u_discard, u_alb_srgb, u_toon, u_has_ct, u_ctdiv, u_has_ao, u_fog;
 uniform vec3 u_eye;
 uniform sampler2D u_alb, u_lym;
@@ -370,14 +384,42 @@ void main() {
     if (u_discard >= 0.0 && t.a < u_discard) discard;
     if (u_alb_srgb > 0.5) t.rgb = pow(t.rgb, vec3(2.2));
     vec3 lit = t.rgb * u_base.rgb, dark = lit * (u_shadow.rgb * 1.4 + 0.2);
-    if (u_has_lym > 0.5) {
+    if (u_toon > 0.5) {  // Z-A characters and Pokemon (IkCharacter), as the game's pixel shader does it
+        dark = u_shadow.rgb;
+        if (u_has_lym > 0.5) {
+            vec4 w = texture(u_lym, v_uv) * u_lms;  // (the layer mask covers the uvs unscaled)
+            float w0 = clamp(1.0 - (w.r + w.g + w.b + w.a), 0.0, 1.0);
+            lit *= w0, dark *= w0;
+            for (int i = 0; i < 4; i++) {
+                vec3 lc = u_layer[i].rgb, dc = u_slayer[i].rgb;
+                if (u_has_ct > 0.5) {  // (the layer's colour from the palette: column BaseColorIndexN, lit row / shadow row)
+                    float x = (u_ctidx[i] - 0.5) / u_ctdiv;
+                    lc = lin(textureLod(u_ct, vec2(x, 0.25), 0.0).rgb);
+                    dc = lin(textureLod(u_ct, vec2(x, 0.75), 0.0).rgb);
+                }
+                lit = mix(lit, lc * t.rgb, w[i]);
+                dark = mix(dark, dc, w[i]);
+            }
+        }
+        lit *= 1.0 - u_satdark.y;
+        lit = mix(vec3(dot(lit, vec3(0.2126729, 0.7151522, 0.0721750))), lit, u_satdark.x);
+        // the shadow colour multiplies the colour where the toon light turns away (the game: x mix(1, shadow, amount))
+        // and in occluded parts (x saturate(shadow + AO ^ OcclusionStrength))
+        float occ = u_has_ao > 0.5 ? pow(max(texture(u_ao, v_uv).r, 0.0), u_satdark.z) : 1.0;
+        if (u_unlit > 0.5) { o = vec4(pow(max(u_unlit > 1.5 ? dark : lit, vec3(0.0)), vec3(1.0 / 2.2)), 1.0); return; }  // (tests: the layer colours, no light)
+        lit *= clamp(dark + occ, 0.0, 1.0);
+        vec3 c = shade(lit, lit * dark, n, 1.0);  // (its toon light: the shaded side is the colour x the shadow colour)
+        c = mix(c, u_tint.rgb, u_tint.a);
+        o = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+        return;
+    } else if (u_has_lym > 0.5) {
         vec4 m = texture(u_lym, v_uv);  // (the layer mask covers the uvs unscaled)
         for (int i = 0; i < 4; i++) {
             vec3 lc = u_layer[i].rgb, dc = u_layer[i].rgb * (u_shadow.rgb * 1.4 + 0.2);
-            if (u_has_ct > 0.5) {  // (a character: the layer's colour from the palette, lit row and shadow row)
+            if (u_has_ct > 0.5) {  // (the layer's colour from a palette, lit row and shadow row)
                 float x = (u_ctidx[i] - 0.5) / u_ctdiv;
-                lc = lin(texture(u_ct, vec2(x, 0.25)).rgb);
-                dc = lin(texture(u_ct, vec2(x, 0.75)).rgb);
+                lc = lin(textureLod(u_ct, vec2(x, 0.25), 0.0).rgb);
+                dc = lin(textureLod(u_ct, vec2(x, 0.75), 0.0).rgb);
             }
             float k = clamp(m[i], 0.0, 1.0);
             lit = mix(lit, lc * t.rgb, k);
@@ -422,8 +464,10 @@ void MatShader::ensure() {
     u_st = u("u_st"), u_nlayers = u("u_nlayers");
     u_eye = u("u_eye"), u_fog = u("u_fog"), u_toon = u("u_toon"), u_shadow = u("u_shadow"), u_has_ct = u("u_has_ct");
     u_ctidx = u("u_ctidx"), u_ctdiv = u("u_ctdiv"), u_has_ao = u("u_has_ao");
+    u_lms = u("u_lms"), u_slayer = u("u_slayer"), u_satdark = u("u_satdark");
     u_vp = u("u_vp"), u_inst = u("u_inst");
     ls_glUseProgram(prog_);
+    if (const char *ul = std::getenv("LS_UNLIT")) ls_glUniform1f(u("u_unlit"), (float)std::atof(ul));  // (tests: 1 lit colours, 2 shadow colours)
     ls_glUniform1i(u_alb, 0);
     ls_glUniform1i(u_lym, 1);
     ls_glUniform1i(u("u_s0"), 2);
@@ -540,6 +584,11 @@ void MatShader::set_material(const DrawMaterial &m, bool textured, const float t
     ls_glUniform4fv(u_layer, 4, l);
     ls_glUniform1f(u_discard, m.discard);
     ls_glUniform1f(u_toon, m.toon ? 1.0f : 0.0f);
+    ls_glUniform4fv(u_lms, 1, m.lms.data());
+    float sl[16];
+    for (int i = 0; i < 4; i++) std::memcpy(&sl[i * 4], m.shadow_layers[i].data(), 16);
+    ls_glUniform4fv(u_slayer, 4, sl);
+    ls_glUniform4f(u_satdark, m.saturation, m.darkness, m.occlusion, 0);
     ls_glUniform4fv(u_shadow, 1, m.shadow.data());
     unsigned ct = m.color_table.empty() ? 0 : m.tex(2, m.color_table), ao = m.ao.empty() ? 0 : m.tex(3, m.ao);
     ls_glActiveTexture(GL_TEXTURE0 + 12);

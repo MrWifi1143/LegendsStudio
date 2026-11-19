@@ -464,6 +464,9 @@ std::vector<NpcPart> NpcData::arceus_look(uint64_t chara) const {
 std::string NpcPart::key() const {
     std::string k = "npc:" + model + "|" + idle + "|" + body + "|";
     for (auto &[m, c] : colors) k += m + "=" + std::to_string(c[0]) + "," + std::to_string(c[1]) + "," + std::to_string(c[2]) + "," + std::to_string(c[3]) + ";";
+    for (auto &[m, v] : ints) k += m + "=" + std::to_string(v) + ";";
+    char b[96];
+    for (auto &[m, v] : vecs) std::snprintf(b, sizeof b, "=%.6g,%.6g,%.6g,%.6g;", v[0], v[1], v[2], v[3]), k += m + b;
     return k;
 }
 
@@ -472,13 +475,23 @@ bool NpcPart::parse(const std::string &key, NpcPart &o) {
     size_t a = key.find('|', 4), m = a == std::string::npos ? a : key.find('|', a + 1);
     size_t b = m == std::string::npos ? m : key.find('|', m + 1);
     if (b == std::string::npos) return false;
-    o.model = key.substr(4, a - 4), o.idle = key.substr(a + 1, m - a - 1), o.body = key.substr(m + 1, b - m - 1), o.colors.clear();
+    o.model = key.substr(4, a - 4), o.idle = key.substr(a + 1, m - a - 1), o.body = key.substr(m + 1, b - m - 1);
+    o.colors.clear(), o.ints.clear(), o.vecs.clear();
     for (size_t p = b + 1; p < key.size();) {
         size_t e = key.find(';', p), q = key.find('=', p);
         if (e == std::string::npos || q == std::string::npos || q > e) break;
-        std::array<int, 4> c{};
-        std::sscanf(key.c_str() + q + 1, "%d,%d,%d,%d", &c[0], &c[1], &c[2], &c[3]);
-        o.colors[key.substr(p, q - p)] = c;
+        std::string name = key.substr(p, q - p), val = key.substr(q + 1, e - q - 1);
+        if (name.find('/') == std::string::npos) {  // (a material's four palette columns / Arceus's "#layers")
+            std::array<int, 4> c{};
+            std::sscanf(val.c_str(), "%d,%d,%d,%d", &c[0], &c[1], &c[2], &c[3]);
+            o.colors[name] = c;
+        } else if (val.find(',') == std::string::npos) {
+            o.ints[name] = std::atoi(val.c_str());
+        } else {
+            std::array<float, 4> v{};
+            std::sscanf(val.c_str(), "%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]);
+            o.vecs[name] = v;
+        }
         p = e + 1;
     }
     return true;
@@ -529,6 +542,57 @@ std::string NpcData::idle_in(Game &g, const std::string &dir) {  // a motion fol
     size_t u2 = folder.find('_', u + 1);
     std::string id = folder.substr(0, u2 == std::string::npos ? folder.size() : u2);
     return idle_of(g, d + "/" + id + "_base.tracn");
+}
+
+// a Z-A part's .trmmt with the character's options (option set name -> option number) into p.ints / p.vecs.
+//   .trmmt {2 [variation {0 name, 2 [mesh {0 name, 1 bool}], 3 [set {0 name, 9 kind, 10 data}]}]}; kind 1 = colours:
+//   data {0 options, 1 [material {0 name, 3 [vec4 parameter {0 name, 1 [vec4, one an option]}],
+//   4 [int parameter {0 name, 1 [int, one an option]}]}]}; kind 2 = which meshes show (data {0 options, 2 [mesh
+//   {0 name, 1 [bool]}]}). A set the character gives no option keeps the material's own values.
+void apply_trmmt(const Bytes &mb, const std::string &variation, const std::map<std::string, int> &options, NpcPart &p) {
+    fb::Table mr = fb::Table::root(fb::Buf{mb.data(), mb.size()});
+    fb::Vec mvars = mr.vec(2);
+    for (uint32_t a = 0; a < mvars.count && mvars.fits(4); a++) {
+        fb::Table mv = mvars.table(a);
+        if (!variation.empty() && mvars.count > 1 && std::string(mv.string(0)) != variation) continue;
+        fb::Vec sets = mv.vec(3);
+        for (uint32_t b = 0; b < sets.count && sets.fits(4); b++) {
+            fb::Table st = sets.table(b);
+            auto ov = options.find(std::string(st.string(0)));
+            if (ov == options.end() || st.scalar<uint8_t>(9) != 1) continue;
+            int n = ov->second;
+            fb::Table data = st.table(10);
+            fb::Vec ms = data.vec(1);
+            for (uint32_t q = 0; q < ms.count && ms.fits(4); q++) {
+                fb::Table mt = ms.table(q);
+                std::string mname(mt.string(0));
+                fb::Vec vp = mt.vec(3);
+                for (uint32_t w = 0; w < vp.count && vp.fits(4); w++) {
+                    fb::Table pr = vp.table(w);
+                    fb::Vec vals = pr.vec(1);
+                    if (n < 0 || (uint32_t)n >= vals.count || !vals.fits(16)) continue;
+                    std::array<float, 4> v;
+                    for (int c = 0; c < 4; c++) v[c] = vals.scalar<float>((uint32_t)n * 4 + c);
+                    p.vecs[mname + "/" + std::string(pr.string(0))] = v;
+                }
+                fb::Vec ip = mt.vec(4);
+                for (uint32_t w = 0; w < ip.count && ip.fits(4); w++) {
+                    fb::Table pr = ip.table(w);
+                    fb::Vec vals = pr.vec(1);
+                    if (n < 0 || (uint32_t)n >= vals.count || !vals.fits(4)) continue;
+                    p.ints[mname + "/" + std::string(pr.string(0))] = vals.scalar<int32_t>((uint32_t)n);
+                }
+            }
+        }
+    }
+}
+
+void apply_look(const NpcPart &p, Material &m) {
+    std::string pre = m.name + "/";
+    for (auto it = p.ints.lower_bound(pre); it != p.ints.end() && it->first.compare(0, pre.size(), pre) == 0; ++it)
+        m.ints[it->first.substr(pre.size())] = it->second;
+    for (auto it = p.vecs.lower_bound(pre); it != p.vecs.end() && it->first.compare(0, pre.size(), pre) == 0; ++it)
+        m.vec4s[it->first.substr(pre.size())] = it->second;
 }
 
 std::vector<NpcPart> NpcData::look(Game &g, const std::string &asset) {
@@ -624,48 +688,12 @@ std::vector<NpcPart> NpcData::look(Game &g, const std::string &asset) {
                 if (dup) continue;
                 p.idle = idle;
                 p.body = body;
-                // its colours: each material's indices from its .trmtr, moved by the options its .trmmt ties to them
+                // its colours: the options the variant gives this part (by option set name), each picking its value of
+                // the parameter lists its .trmmt ties to them
                 auto oit = options.find(pname);
                 if (!mmt.empty() && oit != options.end()) {
-                    std::map<std::string, Material> mats;
-                    std::string e4;
-                    load_materials(g, p.model, mats, e4);
                     Bytes mb;
-                    if (read_path(g, path_normalize(cdir + mmt), mb)) {
-                        fb::Table mr = fb::Table::root(fb::Buf{mb.data(), mb.size()});
-                        fb::Vec mvars = mr.vec(2);
-                        for (uint32_t a = 0; a < mvars.count && mvars.fits(4); a++) {
-                            fb::Table mv = mvars.table(a);
-                            if (!variation.empty() && std::string(mv.string(0)) != variation) continue;
-                            fb::Vec sets = mv.vec(3);
-                            for (uint32_t b = 0; b < sets.count && sets.fits(4); b++) {
-                                fb::Table st = sets.table(b);
-                                auto ov = oit->second.find(std::string(st.string(0)));
-                                if (ov == oit->second.end()) continue;
-                                fb::Vec ms = st.table(10).vec(1);
-                                for (uint32_t q = 0; q < ms.count && ms.fits(4); q++) {
-                                    fb::Table mt = ms.table(q);
-                                    std::string mname(mt.string(0));
-                                    auto mi = mats.find(mname);
-                                    std::array<int, 4> idx{};
-                                    for (int k = 0; k < 4; k++) idx[k] = mi == mats.end() ? 1 : mi->second.integer("BaseColorIndex" + std::to_string(k + 1), 1);
-                                    if (p.colors.count(mname)) idx = p.colors[mname];
-                                    fb::Vec prm = mt.vec(4);  // ({0 parameter, 1 group}: the palette's columns come in groups
-                                                              // (4: the skin tones...); the option moves it on in its group)
-                                    for (uint32_t w = 0; w < prm.count && prm.fits(4); w++) {
-                                        fb::Table pr = prm.table(w);
-                                        std::string pn(pr.string(0));
-                                        if (pn.rfind("BaseColorIndex", 0) != 0) continue;
-                                        int k = std::atoi(pn.c_str() + 14) - 1, grp = std::max(1, pr.has(1) ? pr.scalar<int32_t>(1) : 4);
-                                        if (k < 0 || k >= 4 || mi == mats.end()) continue;
-                                        int base = mi->second.integer(pn, 1), g0 = (base - 1) / grp * grp + 1;
-                                        idx[k] = g0 + ((base - g0 + ov->second) % grp + grp) % grp;
-                                    }
-                                    p.colors[mname] = idx;
-                                }
-                            }
-                        }
-                    }
+                    if (read_path(g, path_normalize(cdir + mmt), mb)) apply_trmmt(mb, variation, oit->second, p);
                 }
                 out.push_back(p);
             }

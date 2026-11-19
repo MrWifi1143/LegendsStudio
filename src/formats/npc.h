@@ -24,6 +24,7 @@
 
 #include "../fb/doc.h"
 #include "../vfs/game.h"
+#include "material.h"
 
 namespace ls {
 
@@ -58,16 +59,26 @@ struct StoryState {
 bool cond_holds(const NpcCond &c, const StoryState &s);
 bool spawn_visible(const SpawnWhen &w, const StoryState &s);
 
-// one model of an NPC's look: its colour choices (per material, the palette columns of its four colour layers:
-// the material's BaseColorIndex1..4 moved by the character's option) and the idle it stands in
+// one model of an NPC's look: its colour choices and the idle it stands in.
+// Z-A: a part's .trmmt has option sets (color_hrs_ra, vis_drs_00...); the character's .ccdata gives each set an option
+// number n, and a colour set lists, per material, values for material parameters - one per option: the parameter
+// takes value n of its list (int lists: BaseColorIndex1 [1 2 3 4], its palette column; vec4 lists: BaseColorLayer1,
+// ShadowingColorLayer1... for skin, eyes, brows). Those are in ints / vecs, keyed "<material>/<parameter>".
 struct NpcPart {
     std::string model, idle;
     std::string body;  // (a customisable part: the body skeleton (.trskl) its bones hang from)
     std::map<std::string, std::array<int, 4>> colors;  // (Arceus: "#layers" -> its layer colours 1-3 and the skin,
                                                        // each 0xRRGGBB, -1 unset)
+    std::map<std::string, int> ints;                     // (Z-A: "<material>/<parameter>" -> its value)
+    std::map<std::string, std::array<float, 4>> vecs;    // (Z-A: "<material>/<parameter>" -> its value)
     std::string key() const;  // (the level's model name for it: "npc:" model "|" idle "|" body "|" colours)
     static bool parse(const std::string &key, NpcPart &out);
 };
+
+// (Z-A) a part's .trmmt (its bytes) with the character's options -> p.ints / p.vecs (npc.cpp)
+void apply_trmmt(const Bytes &trmmt, const std::string &variation, const std::map<std::string, int> &options, NpcPart &p);
+// (Z-A) those values on a copy of a part's material
+void apply_look(const NpcPart &p, Material &m);
 
 struct NpcInfo {
     std::string id, asset, when;     // the spawner entry's id, its appearance, when it appears

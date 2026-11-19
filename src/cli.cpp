@@ -322,6 +322,17 @@ int main(int argc, char **argv) {
         if (!npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (const std::string &as : npc_data().assets())
             if (argc - a < 3 || as.find(argv[a + 2]) != std::string::npos) std::printf("%s %zu\n", as.c_str(), npc_data().look(g, as).size());
+    } else if (cmd == "zalook" && argc - a > 2) {  // zalook <asset | spawner id>: (Z-A) an NPC look's parts and the values its options give their materials
+        g.names().load_list(names_default());
+        g.refresh_names();
+        if (!npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string asset = argv[a + 2];
+        if (NpcInfo *n = npc_data().by_id(asset)) std::printf("%s: look %s\n", asset.c_str(), n->asset.c_str()), asset = n->asset;
+        for (const NpcPart &p : npc_data().look(g, asset)) {
+            std::printf("%s\n", p.model.c_str());
+            for (auto &[k, v] : p.ints) std::printf("   %s = %d\n", k.c_str(), v);
+            for (auto &[k, v] : p.vecs) std::printf("   %s = %.4f %.4f %.4f %.4f\n", k.c_str(), v[0], v[1], v[2], v[3]);
+        }
     } else if (cmd == "zaevrun" && argc - a > 2) {  // zaevrun <event> [max frames]: the event played in the editor's Lua 5.4, what it does printed
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

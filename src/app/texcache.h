@@ -20,7 +20,7 @@ public:
         std::string format, err;
         bool done = false, srgb = false, compressed = false;  // (compressed: uploaded as BC blocks)  // (sRGB data is uploaded as plain UNORM: the shader converts, thumbnails show right)
     };
-    unsigned get(const std::string &path);  // the GL texture, 0 while it loads (or failed); asks for it ("x.bntx#1": layer 1 of an array)
+    unsigned get(const std::string &path, bool first = false);  // (first: asked for ahead of the others - palettes)  // the GL texture, 0 while it loads (or failed); asks for it ("x.bntx#1": layer 1 of an array)
     const Entry *entry(const std::string &path) const;
     void pump(Game &g, double budget_ms);   // loads what was asked for, for up to budget_ms
     void forget(const std::string &path);   // (read again: a custom texture went into the mod)
@@ -58,6 +58,15 @@ struct DrawMaterial {
     bool additive = false;  // (glowing effects - fire, sparks: an unlit shader's fire / flame / effect materials, added
                             // over the scene in a pass of their own)
     std::array<float, 4> shadow = {0.6f, 0.5f, 0.5f, 0};
+    // (Z-A characters, as the game's IkCharacter pixel shader mixes them: each layer's weight = its LayerMaskMap
+    // channel x LayerMaskScaleN; the lit colour starts at (1 - the weights' sum) x albedo x BaseColor and is mixed
+    // towards albedo x the layer's colour, the shadow colour starts at (1 - sum) x ShadowingColor and is mixed towards
+    // the layer's shadow colour - the palette's lower row or ShadowingColorLayerN. The shadow colour multiplies the lit
+    // colour on the shaded side (x mix(1, shadow, shadow amount)) and in occluded parts (x saturate(shadow + AO ^
+    // OcclusionStrength)))
+    std::array<float, 4> lms = {1, 1, 1, 1};
+    std::array<std::array<float, 4>, 4> shadow_layers{};
+    float saturation = 1, darkness = 0, occlusion = 1;
     std::string color_table;
     int ct_div = 32;
     std::array<int, 4> ct_index = {1, 1, 1, 1};
@@ -99,6 +108,7 @@ private:
         u_discard = -1, u_alb = -1, u_lym = -1, u_tint = -1, u_alb_srgb = -1, u_st = -1, u_nlayers = -1;
     int u_vp = -1, u_inst = -1;
     int u_eye = -1, u_fog = -1, u_toon = -1, u_shadow = -1, u_has_ct = -1, u_ctidx = -1, u_ctdiv = -1, u_has_ao = -1;
+    int u_lms = -1, u_slayer = -1, u_satdark = -1;
     unsigned sky_vao_ = 0, sky_vbo_ = 0;
 };
 
