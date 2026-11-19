@@ -311,8 +311,30 @@ layer colours, for example), saved with Ctrl+S.
    Meshes named like the model's shapes replace them; other meshes go into its biggest shape; shapes nothing
    replaces are emptied (or kept, if you tick that). Every LOD gets the new mesh.
 
-The model keeps its skeleton and materials: a new character is a new mesh on the existing rig, textured with the
-game's textures (custom textures are planned).
+**Bones** (in the import window):
+- *The game's skeleton*: the file's joints are matched to the game's bones by name.
+- *Add new bones*: joints the game's skeleton doesn't have (a cape, an extra tail bone, a flag...) are added as new
+  bones under their parent in the file. Skin your new mesh parts to them in Blender.
+- *Its own skeleton*: a fully custom model. Every joint of the file becomes a new bone; the game's own bones stay,
+  unused, because the game looks some of them up by name.
+
+*Use the file's textures* puts the file's base colour pictures (PNG) into the materials' colour maps. The models stay in
+their game's units (metres) and face +Z, like the exported ones.
+
+### Importing an animation
+Select the model and press **Import animation...** (or keep going after an import whose file has animations). Pick the
+file's animation and what it replaces: the model's idles (*defaultwait01_loop*: what it plays while standing), every
+motion, or a single motion. *Keep the motion's other bones* layers it over the game's own motion, for example a new tail
+bone wagging while the body keeps its own idle. The file's bones are matched by name, and Blender's bone axes don't
+matter. Gender variants (Arceus's female Bidoof, for example) are separate models, so import into each.
+
+Limits: at most 256 joints per model (blend indices are bytes; the games use up to 181). New bones need the model's
+motion layer file (`<model>_base.tracl`), which every Pokémon has. Studio adds them to it. In Arceus, new bones hang from
+"origin" and each motion carries the movement of the bone they follow, because Arceus doesn't pose a tracked new bone
+from its own parent. Studio does this for you.
+
+`tools/rig/` has the Blender scripts that made the test assets (a new tail bone, a flapping or bent new bone, a fully
+custom rigged creature with a texture and an idle).
 
 ## Building (Linux)
 

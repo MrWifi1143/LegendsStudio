@@ -52,6 +52,7 @@ public:
     int add_file(const std::string &path);       // (a new file of the mod's, listed: its files() index)
     const std::string &mod() const { return mod_; }
     bool read(const FileRef &f, Bytes &out, std::string &err);
+    bool read_original(const FileRef &f, Bytes &out, std::string &err);  // (the game's own copy, whatever the mod has)
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);
     // PLA: new files (full RomFS paths, beside sibling - an existing file of the same folder) into the mod's copy of
     // sibling's .gfpak

@@ -176,6 +176,14 @@ bool Game::read(const FileRef &f, Bytes &out, std::string &err) {
     return true;
 }
 
+bool Game::read_original(const FileRef &f, Bytes &out, std::string &err) {
+    if (f.extra) { err = "a file only the mod has"; return false; }
+    if (f.container >= 0) return containers_[f.container]->pak.read(f.index, out, err);
+    if (kind_ == GameKind::ZA) return trinity_.read(f.hash, out, err);
+    if (!read_file(romfs_ + "/" + f.path, out)) { err = "can't read " + f.path; return false; }
+    return true;
+}
+
 std::string Game::mod_path(const FileRef &f) const {
     if (mod_.empty()) return "";
     if (f.container >= 0) return mod_ + "/" + containers_[f.container]->path;

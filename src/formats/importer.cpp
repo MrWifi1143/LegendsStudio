@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 
 #include "level.h"
@@ -161,6 +162,7 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
     }
     // the file's joints -> the skeleton's bones (new bones made here)
     std::map<std::string, int> joint_bone;
+    std::map<std::string, std::string> follow;  // (a new bone -> the bone it moves with, when that isn't its parent)
     size_t bones_before = sk.bones.size();
     if (has_sk && opt.bones && !in.rig.nodes.empty()) {
         const GltfRig &rig = in.rig;
@@ -171,17 +173,25 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             if (rig.nodes[i].joint) order.push_back((int)i);
         }
         std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return depth[(size_t)a] < depth[(size_t)b]; });
-        int attach = default_attach_bone(sk);
+        bool flat_new = opt.flat_new < 0 ? g.kind() == GameKind::Arceus : opt.flat_new > 0;
+        int attach = opt.attach.empty() ? default_attach_bone(sk) : sk.find(opt.attach);
+        if (attach < 0) { err = "no bone " + opt.attach + " to put the new bones under"; return false; }
         std::vector<int> made;
         for (int n : order) {
             const std::string &name = rig.nodes[(size_t)n].name;
             if (opt.bones == 1 && sk.find(name) >= 0) { joint_bone[name] = sk.find(name); continue; }
-            int parent = -1;  // the nearest joint above it that is (now) a bone
+            // its parent: the nearest joint above it that is (now) a bone. Arceus: every new bone hangs from "origin" -
+            // a motion's track for a new bone is applied there whatever its parent (a flag under the tail came out
+            // detached; parts of a custom chain thrown apart; all under "origin" right - in game), so the bone it
+            // should move with is remembered (follow) and its motion baked into the tracks
+            bool flat = flat_new;
+            int parent = -1;
             for (int p = rig.nodes[(size_t)n].parent; p >= 0 && parent < 0; p = rig.nodes[(size_t)p].parent) {
                 auto it = joint_bone.find(rig.nodes[(size_t)p].name);
                 if (rig.nodes[(size_t)p].joint && it != joint_bone.end()) parent = it->second;
             }
             if (parent < 0) parent = attach;
+            if (flat && parent != attach) follow[name] = sk.bones[(size_t)parent].name, parent = attach;  // (moves with it: baked)
             float w[16];
             std::memcpy(w, rig.nodes[(size_t)n].world, 64);
             for (int c = 12; c < 15; c++) w[c] *= opt.scale;
@@ -382,6 +392,14 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
         std::string e2;
         if (tracl_with_nodes(g, trmdl, skb, tl, e2)) out.files.push_back(std::move(tl));
         else if (!e2.empty()) out.notes.push_back("motion layers: " + e2 + " (the new bones won't follow motions)");
+        std::vector<std::pair<std::string, Bytes>> mo;  // (every motion: the new bones held at rest, until an animation is imported)
+        std::map<std::string, std::string> fol;  // (by the new bones' names in the skeleton)
+        for (auto &[fn, pn] : follow)
+            if (auto it = joint_bone.find(fn); it != joint_bone.end()) fol[sk.bones[(size_t)it->second].name] = pn;
+        if (motions_with_new_bones(g, trmdl, skb, mo, e2, fol)) {
+            if (!mo.empty()) out.notes.push_back(std::to_string(mo.size()) + " motions given rest tracks for the new bones (import an animation to move them)");
+            for (auto &m : mo) out.files.push_back(std::move(m));
+        } else if (!e2.empty()) out.notes.push_back("motions: " + e2);
         out.files.emplace_back(mf.skeleton, std::move(skb));
     }
     if (opt.textures && !in.rig.images.empty()) import_textures(g, trmdl, in, used_materials, out);

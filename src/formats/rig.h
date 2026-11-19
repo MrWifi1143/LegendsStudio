@@ -7,6 +7,7 @@
 //   Limits: blend indices are RGBA8 (format 22) in every game mesh, so a model has at most 256 joints; the most any
 //   game model uses is 181 (Z-A) / 160 (Arceus).
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,10 @@ struct AnimImportOptions {
     bool own_length = false;   // (merge) the file's length: the motion's own tracks loop over it instead
     int loops = -1;            // -1: as the replaced motion (else "loop" in the name)
     bool only_animated = true; // tracks only for the bones the file's animation has channels for (else every bone it maps)
+    // the game's own skeleton's bone names: every OTHER bone (a new one) gets a track in every motion - the file's
+    // values, else its rest - because a new bone a motion has no track for isn't left at its rest by the game (Arceus
+    // posed untracked new bones wrongly: a custom model's untracked root / body came out turned and shifted)
+    std::vector<std::string> game_bones;
 };
 
 // A glTF animation as a motion for the skeleton sk (bones matched by name; a bone "<name>_cm" made by a custom model
@@ -69,6 +74,15 @@ bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportO
 // Returns false (out untouched) when the model has no .tracl.
 bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
                       std::string &err);
+
+// Every motion of the model given a track (its rest) for each bone the game's own skeleton doesn't have, the motion
+// as the game has it otherwise: the files to write. (A model import with new bones does this, so no stock motion
+// leaves a new bone without a track.)
+// follow: a new bone -> the bone it moves with when that isn't its parent in the skeleton (Arceus's new bones hang from
+// "origin"): that bone's motion is baked into its track, frame by frame
+bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skeleton_file,
+                            std::vector<std::pair<std::string, Bytes>> &files, std::string &err,
+                            const std::map<std::string, std::string> &follow = {});
 
 // the motions a target names: a .tranm path, "all" (every motion of the model), or a part of their names
 // ("defaultwait01_loop": the model's idles)

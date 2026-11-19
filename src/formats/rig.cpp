@@ -376,10 +376,13 @@ bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportO
                 for (int q = 0; q < 3; q++) if (std::fabs(v[q] - rest[q]) > 1e-4f * std::max(1.0f, std::fabs(rest[q]))) animated.insert(c.node);
         }
     }
-    std::vector<bool> driven(nb, false);
+    std::vector<bool> driven(nb, false), is_new(nb, false);
     int ndriven = 0;
-    for (size_t b = 0; b < nb; b++)
-        if (gnode[b] >= 0 && (!opt.only_animated || animated.count(gnode[b]))) driven[b] = true, ndriven++;
+    for (size_t b = 0; b < nb; b++) {
+        is_new[b] = !opt.game_bones.empty() && sk.bones[b].joint >= 0 &&
+                    std::find(opt.game_bones.begin(), opt.game_bones.end(), sk.bones[b].name) == opt.game_bones.end();
+        if (gnode[b] >= 0 && (!opt.only_animated || animated.count(gnode[b]) || is_new[b])) driven[b] = true, ndriven++;
+    }
     if (!ndriven) { err = "none of the animation's bones are in the skeleton (names must match)"; return false; }
     std::set<int> used;
     for (size_t b = 0; b < nb; b++) if (driven[b]) used.insert(gnode[b]);
@@ -441,10 +444,20 @@ bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportO
             float local[16];
             if (driven[b]) {
                 int g = gnode[b], gp = rig.nodes[(size_t)g].parent;
-                if (p >= 0 && gp >= 0 && gnode[(size_t)p] == gp) {  // same parent in both: the local motion carried over
-                    float tmp[16];
-                    mat_mul(Cinv[(size_t)p].data(), &gl[(size_t)g * 16], tmp);
-                    mat_mul(tmp, C[b].data(), local);
+                int fp = -1;  // (the game's bone that is its parent in the file - not always its parent in the skeleton:
+                              // Arceus's new bones hang from "origin", their motion relative to it)
+                for (size_t k = 0; gp >= 0 && k < b && fp < 0; k++) if (gnode[k] == gp) fp = (int)k;
+                if (fp >= 0) {  // the local motion under that bone carried over, then put under the skeleton's parent
+                    float tmp[16], lc[16];
+                    mat_mul(Cinv[(size_t)fp].data(), &gl[(size_t)g * 16], tmp);
+                    mat_mul(tmp, C[b].data(), lc);
+                    if (fp == p) std::memcpy(local, lc, 64);
+                    else {
+                        float wb[16], pinv[16];
+                        mat_mul(&world[(size_t)fp * 16], lc, wb);
+                        if (p >= 0 && mat_invert(&world[(size_t)p * 16], pinv)) mat_mul(pinv, wb, local);
+                        else std::memcpy(local, wb, 64);
+                    }
                 } else {  // else through the world: where the file has the bone
                     float w[16], pinv[16];
                     mat_mul(&gw[(size_t)g * 16], C[b].data(), w);
@@ -504,6 +517,14 @@ bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportO
             bt.has_s = bt.has_r = bt.has_t = true;
             bt.s.v = smp[b].s, bt.r.q = smp[b].q, bt.t.v = smp[b].t;
             collapse(bt.s.v, 3, 1e-5f), collapse(bt.r.q, 4, 1e-6f), collapse(bt.t.v, 3, 1e-6f);
+            out.tracks.push_back(std::move(bt));
+        } else if (is_new[b] && !(base && base_track[b] >= 0)) {  // (a new bone the file doesn't have: held at its rest)
+            BoneTrack bt;
+            bt.bone = sk.bones[b].name;
+            bt.has_s = bt.has_r = bt.has_t = true;
+            float q[4];
+            quat_from_euler_xyz(sk.bones[b].r, q);
+            bt.s.v.assign(sk.bones[b].s, sk.bones[b].s + 3), bt.r.q.assign(q, q + 4), bt.t.v.assign(sk.bones[b].t, sk.bones[b].t + 3);
             out.tracks.push_back(std::move(bt));
         } else if (opt.merge && base && base_track[b] >= 0) {
             BoneTrack bt = base->tracks[(size_t)base_track[b]];
@@ -566,7 +587,7 @@ bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_f
     if (fi < 0) return false;
     g.names().add(path);
     g.refresh_names();
-    if (!g.read(g.files()[(size_t)fi], b, err)) return false;
+    if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;  // (the game's own: an earlier import's list replaced)
     fb::Table root = fb::Table::root(fb::Buf{b.data(), b.size()}), cfg = root.table(0);
     uint16_t o = cfg.ok ? cfg.field_off(2) : 0;
     fb::Vec old = cfg.vec(2);
@@ -599,6 +620,102 @@ bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_f
     return true;
 }
 
+bool motions_with_new_bones(Game &g, const std::string &trmdl, const Bytes &skeleton_file,
+                            std::vector<std::pair<std::string, Bytes>> &files, std::string &err,
+                            const std::map<std::string, std::string> &follow) {
+    Skeleton sk;
+    if (!sk.parse(skeleton_file, err)) return false;
+    ModelFile mf;
+    if (!read_model_file(g, trmdl, mf, err)) return false;
+    std::vector<std::string> game_bones;
+    int si = g.find(fnv1a64(mf.skeleton));
+    Bytes ob;
+    Skeleton osk;
+    if (si < 0 || !g.read_original(g.files()[(size_t)si], ob, err) || !osk.parse(ob, err)) return false;
+    for (const Bone &b : osk.bones) game_bones.push_back(b.name);
+    std::vector<bool> is_new(sk.bones.size(), false);
+    bool any = false;
+    for (size_t b = 0; b < sk.bones.size(); b++)
+        any |= is_new[b] = sk.bones[b].joint >= 0 && std::find(game_bones.begin(), game_bones.end(), sk.bones[b].name) == game_bones.end();
+    if (!any) return true;
+    for (const std::string &mp : model_motions(g, trmdl)) {
+        int fi = g.find(fnv1a64(mp));
+        Bytes ab;
+        Animation base, out;
+        std::string e2;
+        if (fi < 0 || !g.read_original(g.files()[(size_t)fi], ab, e2) || !base.parse(ab, e2)) continue;
+        out.frames = base.frames, out.fps = base.fps, out.loops = base.loops;
+        // new bones that follow another bone than their skeleton parent (Arceus: they hang from "origin"): its pose
+        // through the motion baked into theirs, frame by frame
+        size_t nb = sk.bones.size();
+        std::vector<int> fol(nb, -1);
+        bool bake = false;
+        for (size_t b = 0; b < nb; b++)
+            if (is_new[b]) {
+                auto it = follow.find(sk.bones[b].name);
+                int c = it == follow.end() ? -1 : sk.find(it->second);
+                if (c >= 0 && c != sk.bones[b].parent) fol[b] = c, bake = true;
+            }
+        std::vector<BoneSample> smp(nb);
+        if (bake) {
+            std::vector<float> rw, world, w2(nb * 16);
+            rest_world(sk, rw);
+            for (uint32_t f = 0; f < std::max<uint32_t>(base.frames, 1); f++) {
+                evaluate_pose(sk, &base, (float)f, world);
+                w2 = world;
+                for (size_t b = 0; b < nb; b++) {
+                    if (fol[b] < 0) {
+                        if (is_new[b] && sk.bones[b].parent >= 0) {  // (a new bone under a new bone: the moved parent)
+                            float l[16], pinv[16];
+                            mat_invert(&rw[(size_t)sk.bones[b].parent * 16], pinv);
+                            mat_mul(pinv, &rw[b * 16], l);
+                            mat_mul(&w2[(size_t)sk.bones[b].parent * 16], l, &w2[b * 16]);
+                        }
+                        continue;
+                    }
+                    float l[16], cinv[16], pinv[16], loc[16];
+                    mat_invert(&rw[(size_t)fol[b] * 16], cinv);
+                    mat_mul(cinv, &rw[b * 16], l);  // (its rest under the bone it follows)
+                    mat_mul(&w2[(size_t)fol[b] * 16], l, &w2[b * 16]);
+                    int p = sk.bones[b].parent;
+                    if (p >= 0 && mat_invert(&w2[(size_t)p * 16], pinv)) mat_mul(pinv, &w2[b * 16], loc);
+                    else std::memcpy(loc, &w2[b * 16], 64);
+                    float sc[3], q[4], t[3];
+                    mat_decompose(loc, sc, q, t);
+                    BoneSample &bs = smp[b];
+                    if (!bs.q.empty()) {
+                        const float *pq = &bs.q[bs.q.size() - 4];
+                        if (pq[0] * q[0] + pq[1] * q[1] + pq[2] * q[2] + pq[3] * q[3] < 0) for (float &x : q) x = -x;
+                    }
+                    bs.s.insert(bs.s.end(), sc, sc + 3), bs.q.insert(bs.q.end(), q, q + 4), bs.t.insert(bs.t.end(), t, t + 3);
+                }
+            }
+        }
+        std::vector<bool> placed(base.tracks.size(), false);
+        for (size_t b = 0; b < nb; b++) {  // (node order, as the game's own)
+            int k = base.find(sk.bones[b].name);
+            if (k >= 0) out.tracks.push_back(base.tracks[(size_t)k]), placed[(size_t)k] = true;
+            else if (is_new[b]) {
+                BoneTrack bt;
+                bt.bone = sk.bones[b].name;
+                bt.has_s = bt.has_r = bt.has_t = true;
+                if (fol[b] >= 0) {
+                    bt.s.v = smp[b].s, bt.r.q = smp[b].q, bt.t.v = smp[b].t;
+                    collapse(bt.s.v, 3, 1e-5f), collapse(bt.r.q, 4, 1e-6f), collapse(bt.t.v, 3, 1e-6f);
+                } else {
+                    float q[4];
+                    quat_from_euler_xyz(sk.bones[b].r, q);
+                    bt.s.v.assign(sk.bones[b].s, sk.bones[b].s + 3), bt.r.q.assign(q, q + 4), bt.t.v.assign(sk.bones[b].t, sk.bones[b].t + 3);
+                }
+                out.tracks.push_back(std::move(bt));
+            }
+        }
+        for (size_t k = 0; k < base.tracks.size(); k++) if (!placed[k]) out.tracks.push_back(base.tracks[k]);  // (bones it names that the skeleton hasn't)
+        files.emplace_back(mp, write_animation(out));
+    }
+    return true;
+}
+
 std::vector<std::string> motion_targets(Game &g, const std::string &trmdl, const std::string &target) {
     std::vector<std::string> out;
     if (target.size() > 6 && !target.compare(target.size() - 6, 6, ".tranm")) out.push_back(target);
@@ -618,15 +735,22 @@ bool import_animation(Game &g, const std::string &trmdl, const GltfRig &rig, con
     Bytes sb;
     int si = mf.skeleton.empty() ? -1 : g.find(fnv1a64(mf.skeleton));
     if (si < 0 || !g.read(g.files()[(size_t)si], sb, err) || !sk.parse(sb, err)) { err = "skeleton " + mf.skeleton + ": " + err; return false; }
+    AnimImportOptions o2 = opt;  // (the game's own bones: the others are new and get a track in every motion)
+    Bytes ob;
+    Skeleton osk;
+    std::string e3;
+    if (o2.game_bones.empty() && g.read_original(g.files()[(size_t)si], ob, e3) && osk.parse(ob, e3))
+        for (const Bone &bo : osk.bones) o2.game_bones.push_back(bo.name);
     for (const std::string &tp : targets) {
         int fi = g.find(fnv1a64(tp));
         Animation base;
         Bytes ab;
         std::string e2;
-        bool has_base = fi >= 0 && g.read(g.files()[(size_t)fi], ab, e2) && base.parse(ab, e2);
+        // (the game's own motion: merging again starts from it, not from an earlier import's)
+        bool has_base = fi >= 0 && g.read_original(g.files()[(size_t)fi], ab, e2) && base.parse(ab, e2);
         Animation an;
         std::vector<std::string> n2;
-        if (!gltf_to_animation(rig, sk, opt, has_base ? &base : nullptr, an, n2, err)) { err = tp + ": " + err; return false; }
+        if (!gltf_to_animation(rig, sk, o2, has_base ? &base : nullptr, an, n2, err)) { err = tp + ": " + err; return false; }
         files.emplace_back(tp, write_animation(an));
         for (const std::string &n : n2) notes.push_back(tp.substr(tp.rfind('/') + 1) + ": " + n);
     }

@@ -2291,7 +2291,7 @@ int main(int argc, char **argv) {
     } else if (cmd == "export" && argc - a > 3) {  // export <model.trmdl> <out.glb | out.gltf>: for Blender and the like
         if (!export_gltf(g, argv[a + 2], argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s written\n", argv[a + 3]);
-    } else if (cmd == "import" && argc - a > 3) {  // --mod <dir> import <model.trmdl> <in.glb|gltf|obj> [scale] [keep] [addbones | custom] [textures]: geometry replaced
+    } else if (cmd == "import" && argc - a > 3) {  // --mod <dir> import <model.trmdl> <in.glb|gltf|obj> [scale] [keep] [addbones | custom] [textures] [under=<bone>]: geometry replaced
         // (addbones: the file's joints the skeleton lacks become new bones; custom: its whole skeleton, new bones -
         // formats/importer.h ImportOptions::bones; textures: its PNG base colours into the materials' colour maps)
         ImportScene sc;
@@ -2304,6 +2304,7 @@ int main(int argc, char **argv) {
             else if (o == "addbones") opt.bones = 1;
             else if (o == "custom") opt.bones = 2;
             else if (o == "textures") opt.textures = true;
+            else if (o.rfind("under=", 0) == 0) opt.attach = o.substr(6);
             else if (std::atof(o.c_str()) > 0) opt.scale = (float)std::atof(o.c_str());
             else { std::fprintf(stderr, "import: what is \"%s\"? (scale, keep, addbones, custom, textures)\n", o.c_str()); return 2; }
         }
@@ -2993,6 +2994,21 @@ int main(int argc, char **argv) {
         }
         std::printf("%d models: skeletons %d same / %d differ, new bone %d ok; meshes %d same / %d differ; idles %d same / %d differ\n", n, skl_ok,
                     skl_bad, added_ok, msh_ok, msh_bad, anm_ok, anm_bad);
+    } else if (cmd == "lodjoints" && argc - a > 2) {  // lodjoints <model.trmdl>: each LOD's shapes - blend index range, influence list (research)
+        ModelFile mf;
+        if (!read_model_file(g, argv[a + 2], mf, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &mp : mf.meshes) {
+            MeshFile m;
+            if (!read_mesh(g, mp, m, err)) { std::printf("%s: %s\n", mp.c_str(), err.c_str()); continue; }
+            for (const Shape &s : m.shapes) {
+                int lo = 1 << 30, hi = -1;
+                if (const std::vector<float> *ji = s.find(7))
+                    for (size_t v = 0; v < s.nverts; v++) for (int c = 0; c < 4; c++) if (s.find(8) && (*s.find(8))[v * 4 + c] > 0) lo = std::min(lo, (int)(*ji)[v * 4 + c]), hi = std::max(hi, (int)(*ji)[v * 4 + c]);
+                std::string inf;
+                for (size_t k = 0; k < s.influences.size() && k < 12; k++) inf += " " + std::to_string(s.influences[k].joint);
+                std::printf("%s %s: %u verts, blend %d..%d, %zu influences:%s\n", mp.substr(mp.rfind('/') + 1).c_str(), s.name.c_str(), s.nverts, lo, hi, s.influences.size(), inf.c_str());
+            }
+        }
     } else if (cmd == "rigstats") {  // rigstats [max]: every Pokemon model's (and named model's) skeleton, joints, blend index formats
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

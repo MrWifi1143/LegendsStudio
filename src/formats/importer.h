@@ -26,6 +26,9 @@ struct ImportOptions {
     // skeleton: every joint a new bone (a fully custom model; the game's bones stay, unused, for what the game looks up
     // by name - a name the game already has gets "_cm")
     int bones = 0;
+    std::string attach;     // (new bones without a parent of their own: under this bone; "" = "origin", else the root)
+    int flat_new = -1;      // new bones only right under the game's own bones (1), chained as in the file (0), -1: as the
+                            // game needs it - flat in Arceus (it poses new-under-new bones wrongly), chained in Z-A
     bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks
                             // cleared, normal maps flat and occlusion white: those were painted for the game's uvs)
 };

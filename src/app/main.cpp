@@ -695,12 +695,12 @@ void anim_import_window() {
 
 void import_window() {
     if (!g.show_import || !g.game) return;
-    ImGui::SetNextWindowSize(ImVec2(620, 260), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(660, 330), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Import model", &g.show_import)) {
         ImGui::TextWrapped("Replaces the geometry of %s with the meshes of", g.model_target.c_str());
         ImGui::TextColored(ImVec4(.6f, .85f, 1, 1), "%s", g.import_file.c_str());
         ImGui::TextDisabled("Meshes named like the model's shapes (as exported) replace those shapes; others go to its biggest one.");
-        ImGui::TextDisabled("Materials and joints are matched by name. Textures stay the game's own.");
+        ImGui::TextDisabled("Materials and joints are matched by name; the textures stay the game's own unless you tick below.");
         ImGui::SetNextItemWidth(120);
         ImGui::InputFloat("Scale", &g.import_scale, 0.1f, 1, "%.3f");
         ImGui::Checkbox("Keep shapes the file doesn't replace", &g.import_keep);
@@ -2153,12 +2153,13 @@ int main(int argc, char **argv) {
         }
         if (!std::strcmp(argv[i], "--event-phase")) events_show_phases(std::atoi(argv[i + 1]));  // (the i-th story phase)
     }
-    if (const char *ti = std::getenv("LS_TEST_IMPORT"); ti && g.game) {  // (tests: "<model>|<file>|<bones 0-2>|<textures 0/1>" - Import model)
+    if (const char *ti = std::getenv("LS_TEST_IMPORT"); ti && g.game) {  // (tests: "<model>|<file>|<bones 0-2>|<textures 0/1>[|show]" - Import model)
         std::vector<std::string> a;
         for (std::string t = ti; !t.empty();) { size_t b = t.find('|'); a.push_back(t.substr(0, b)); t = b == std::string::npos ? "" : t.substr(b + 1); }
         if (a.size() >= 4) {
             g.model_target = a[0], g.import_file = a[1], g.import_bones = std::atoi(a[2].c_str()), g.import_textures = a[3] == "1";
-            run_import();
+            if (a.size() > 4 && a[4] == "show") g.show_import = true;  // (|show: the window open, nothing imported)
+            else run_import();
         }
     }
     if (const char *ta = std::getenv("LS_TEST_ANIMIMPORT"); ta && g.game) {  // (tests: "<model>|<file>|<anim #>|<target>|<merge 0/1>|<own length 0/1>[|go]")
