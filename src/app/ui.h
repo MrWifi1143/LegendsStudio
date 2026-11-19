@@ -23,5 +23,6 @@ bool ui_toggle(const char *label, bool on, const char *tip = nullptr);
 void ui_tip(const char *tip);  // a tooltip for the last item
 // a checklist line: a coloured mark and a label
 void ui_check(bool ok, const char *label);
+ImFont *ui_mono_font();  // (main.cpp: the monospace font of the atlas in use)
 
 }  // namespace ls

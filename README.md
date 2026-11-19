@@ -35,8 +35,7 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** starts the game in that level at that spot, whichever level your save is in (with NPCs by story on: at that story point). Verified: Room 201, the player moved across the room; in Lumiose (with the LZA recomp's warp fix of 2026-11-11 - it took a townsperson's body for the player's before), the player put from a street at the Pokémon Center's counter | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-Planned next: Z-A new NPCs of their own (today Add > NPC copies one, which shows in its original's place), more of
-Z-A's event commands in Play in the level (animations, effects, the player's own look), new bones and animations,
+Planned next: more of Z-A's event commands in Play in the level (animations, effects, the player's own look), new bones and animations,
 item placement, Arceus's other placement kinds.
 
 ### The window
@@ -138,12 +137,22 @@ words of the game's own strings (pos_enter, npc_talk, flag_set, quest_progress_s
 sound_event_post...), shown as tooltips; the rest are labelled from what they do. The conditions' comparisons are
 equal, not_equal, greater_than_equal, less_than_equal and between.
 
+**Scripts** (both games; the panel next to Level): the open mod's Lua scripts (`mods/<name>/lua/*.lua`). Each one in
+an editor; **Create** makes a new one from a template (empty, walking townspeople, talk, console command); the **API**
+tab has the whole mod API at hand. The recomp loads the scripts with the mod: **Play** runs them, and saving a script
+while the game runs reloads it in the game. Scripts can make new characters the game itself creates and walk them,
+react to the player (talk, near, buttons), set timers, add console commands and show notices (the recomp's
+docs/lua-api.md).
+
 **The Add menu** (the menu bar's Add: where the camera looks; or right-click a spot > Add here):
 - **NPC** - Arceus: a villager standing there at every story stage, with a name of its own (area00_npc_new_1). Its look:
   the NPC panel's **Character** (any character this area's NPCs have). Who it is: the NPC panel's **Name** - any name in
   the game's name list, or a new one (*Name it*); without one it has its character's (a new villager's: "???"). What
-  it says: **Talk event**. Z-A: a copy of the nearest NPC, moved there - in the game it shows in place of the original (one NPC per spawner
-  name: a copy under a new name doesn't show, so a second NPC isn't possible yet; docs/za-events-research.md, section 8).
+  it says: **Talk event**. Z-A: a **new townsperson** there, looking like the nearest NPC: the game makes it at run time
+  (Legends Lua, the recomp's docs/lua-api.md) from the mod's `lua/studio_npcs.lua`, when the player comes near. The
+  level view marks it (a blue dot and its name). The **Scripts** panel's *Studio NPCs* tab names it, turns it, changes
+  its look and gives it a walk route (points where the camera looks; walked in a loop). A scene copy can't do this:
+  one NPC per spawner name, and a copy under a new name never spawns (docs/za-events-research.md, section 8).
 - **Talk event** (an NPC selected) - talking to it says a new line; the NPC panel lists its talk events, each line
   editable there, each trigger editable (run an event instead, a condition...).
 - **Trigger zone** - a 3 m zone there and a trigger: walking in shows a new line (the Events panel shows the zone, its

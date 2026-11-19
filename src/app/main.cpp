@@ -50,6 +50,7 @@
 #include "eventpanel.h"
 #include "zaeventpanel.h"
 #include "questpanel.h"
+#include "scriptpanel.h"
 #include "play.h"
 #include "formats/events.h"
 #include "formats/message.h"
@@ -1656,6 +1657,13 @@ void use_mod(const std::string &name) {
     logf(name.empty() ? "No mod open: changes can't be saved until one is" : "Mod %s open", name.c_str());
 }
 
+std::string mod_name();
+// the open mod's scripts folder: <mods>/<mod>/lua ("" no mod open)
+std::string lua_dir_of_mod() {
+    std::string m = mod_name();
+    return m.empty() ? "" : mods_dir() + "/" + m + "/lua";
+}
+
 std::string mod_name() {
     if (!g.game || g.game->mod().empty()) return "";
     std::string m = g.game->mod();
@@ -1928,6 +1936,10 @@ void log_panel() {
 }
 
 }  // namespace
+
+namespace ls {
+ImFont *ui_mono_font() { return g.fonts.mono; }  // (ui.h)
+}
 
 int main(int argc, char **argv) {
     if (!SDL_Init(SDL_INIT_VIDEO)) { SDL_Log("SDL_Init: %s", SDL_GetError()); return 1; }
@@ -2220,6 +2232,7 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Level", center);
             ImGui::DockBuilderDockWindow("Events", center);
             ImGui::DockBuilderDockWindow("Quests", center);
+            ImGui::DockBuilderDockWindow("Scripts", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
@@ -2254,6 +2267,9 @@ int main(int argc, char **argv) {
                 EventsAsk ea;
                 events_window(*g.game, g.lv, ea);
                 quests_window(*g.game, g.lv);
+                scripts_window(*g.game, g.lv, lua_dir_of_mod());
+                static bool scripts_tested;
+                if (!scripts_tested && std::getenv("LS_TEST_SCRIPTS")) scripts_tested = true, scripts_test(*g.game, g.lv, lua_dir_of_mod());
                 if (!ea.open_area.empty()) {
                     if (!g.lv.is_open() || g.lv.level()->scene_path != ea.open_area) open_level(ea.open_area);
                     g.lv.show_events(true);
@@ -2285,6 +2301,16 @@ int main(int argc, char **argv) {
                 switch (g.lv.ask) {
                 case LevelView::Ask::Materials: open_anim(p), g.av.focus_materials = 10; break;
                 case LevelView::Ask::PlayHere: play_game(g.lv.ask_point, g.lv.story_point()); break;
+                case LevelView::Ask::LuaNpc: {  // (Z-A's Add > NPC: a new townsperson in the mod's Lua)
+                    std::string err, dir = lua_dir_of_mod(), name = studio_npc_add(dir, g.lv.ask_point, 0, p, err);
+                    if (name.empty()) logf("Add NPC: %s", err.c_str()), g.lv.status = "Add NPC: " + err;
+                    else {
+                        studio_npcs_mark(g.lv, dir);
+                        g.lv.status = "New townsperson " + name + (p.empty() ? "" : " (looks like " + p + ")") + ": the Scripts panel names it, turns it, gives it a route";
+                        logf("%s added to %s/studio_npcs.lua", name.c_str(), dir.c_str());
+                    }
+                    break;
+                }
                 case LevelView::Ask::ExportTexture: ask_texture_export(p); break;
                 case LevelView::Ask::ReplaceTexture: ask_texture_replace(p); break;
                 case LevelView::Ask::ExportModel: {

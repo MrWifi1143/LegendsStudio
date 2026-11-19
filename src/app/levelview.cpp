@@ -807,11 +807,11 @@ void LevelView::add_menu_items(Game &g, const float at[3]) {
     if (!level_) { ImGui::TextDisabled("Open a level first."); return; }
     bool pla = g.kind() == GameKind::Arceus;
     ImGui::TextDisabled("at %.1f %.1f %.1f", at[0], at[1], at[2]);
-    if (ImGui::MenuItem(pla ? "NPC (a villager, always standing here)" : "NPC (a copy of the nearest one)")) add_npc(g, at);
+    if (ImGui::MenuItem(pla ? "NPC (a villager, always standing here)" : "NPC (a new townsperson - Lua)")) add_npc(g, at);
     ImGui::SetItemTooltip(pla ? "A new NPC with a name of its own, here at every story stage. Change its look (Character) in the NPC panel,\n"
                                 "move it with the gizmo, and give it something to say (Add > Talk event)."
-                              : "A copy of the nearest NPC spawner, moved here. In the game it shows in place of the original (the game shows\n"
-                                "one NPC per spawner name; a copy under a new name doesn't show - docs/za-events-research.md, section 8).");
+                              : "A new townsperson here, looking like the nearest NPC: the game makes it when the player comes near\n"
+                                "(Legends Lua - the mod's lua/studio_npcs.lua). Its name, look, facing and a walk route: the Scripts panel.");
     if (pla) {
         bool npc = sel_ >= 0 && level_->objects[sel_].type == "npc";
         std::string lbl = npc ? "Talk event for " + level_->objects[sel_].name : "Talk event (select an NPC)";
@@ -846,11 +846,23 @@ void LevelView::add_npc(Game &g, const float at[3]) {
         if (nf < 0) { status = add_status = "this area has no NPC file to add to"; return; }
         restructure(g, "add an NPC", nf, [p](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) { return lv.add_npc(p, 0, err, &f, &e); });
     } else {
-        int k = nearest_of(*level_, "npc", at);
-        if (k < 0) { status = add_status = "this level has no NPC to copy"; return; }
-        float off[3] = {at[0] - level_->objects[k].world[12], at[1] - level_->objects[k].world[13], at[2] - level_->objects[k].world[14]};
-        restructure(g, "add an NPC", level_->objects[k].scene_file,
-                    [k, off](Level &lv, std::string &err, int &f, std::vector<uint32_t> &e) { return lv.duplicate(k, off, err, &f, &e); });
+        // (Z-A: a scene copy of a spawner never spawns under a new name - docs/za-events-research.md section 8; a new
+        // townsperson is made by the game at run time instead, from the mod's Lua: main writes it - Ask::LuaNpc)
+        // (its look: the nearest townsperson's - a station NPC of the city, npc_A<area>_...; a quest's or the story's
+        // NPCs are made only at their point of the story, so the game may not have one to copy. None near: the game
+        // takes the nearest townsperson it has)
+        std::string model;
+        float bd = 80.0f * 80.0f;
+        for (const LevelObject &o : level_->objects) {
+            if (o.type != "npc") continue;
+            NpcInfo *n = npc_data().by_object(o.name);
+            if (!n || n->id.size() < 6 || n->id.compare(0, 5, "npc_A") || !std::isdigit((unsigned char)n->id[5])) continue;
+            float dx = o.world[12] - at[0], dz = o.world[14] - at[2], d = dx * dx + dz * dz;
+            if (d < bd) bd = d, model = n->id;
+        }
+        ask = Ask::LuaNpc, ask_path = model;
+        std::memcpy(ask_point, at, 12);
+        return;
     }
     if (sel_ >= 0) add_status = "New NPC " + level_->objects[sel_].name + ": its look in the NPC panel (Character), what it says: Add > Talk event";
     status = add_status;
@@ -2164,6 +2176,32 @@ bool LevelView::window(Game &g) {
             dl->AddRectFilled(ImVec2(sx - 3, sy - 2), ImVec2(sx + ts.x + 3, sy + ts.y + 2), IM_COL32(0, 0, 0, 150), 3);
             dl->AddText(ImVec2(sx, sy), IM_COL32(255, 230, 160, 255), l.text.c_str());
         }
+    }
+    if (!marks_.empty()) {  // (the mod's Lua townspeople: a dot, their name, their route)
+        float view[16], proj[16], vp[16];
+        view_proj(w, h, view, proj);
+        mat_mul(proj, view, vp);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        auto scr = [&](const float *p, ImVec2 &o) {
+            float c[4];
+            for (int r = 0; r < 4; r++) c[r] = vp[r] * p[0] + vp[4 + r] * p[1] + vp[8 + r] * p[2] + vp[12 + r];
+            if (c[3] <= 0.1f || c[3] > 300) return false;
+            o = ImVec2(at.x + (c[0] / c[3] * 0.5f + 0.5f) * w, at.y + (0.5f - c[1] / c[3] * 0.5f) * h);
+            return true;
+        };
+        dl->PushClipRect(at, ImVec2(at.x + w, at.y + h), true);
+        for (const Mark &m : marks_) {
+            ImVec2 a, b;
+            for (size_t i = 0; i < m.route.size(); i++)
+                if (scr(m.route[i].data(), a) && scr(m.route[(i + 1) % m.route.size()].data(), b)) dl->AddLine(a, b, IM_COL32(120, 220, 255, 200), 2.0f);
+            if (!scr(m.p, a)) continue;
+            dl->AddCircleFilled(a, 6, IM_COL32(120, 220, 255, 255));
+            dl->AddCircle(a, 6, IM_COL32(0, 0, 0, 255));
+            ImVec2 ts = ImGui::CalcTextSize(m.text.c_str());
+            dl->AddRectFilled(ImVec2(a.x + 8, a.y - 10), ImVec2(a.x + 14 + ts.x, a.y - 6 + ts.y), IM_COL32(0, 0, 0, 160), 3);
+            dl->AddText(ImVec2(a.x + 11, a.y - 8), IM_COL32(160, 230, 255, 255), m.text.c_str());
+        }
+        dl->PopClipRect();
     }
     ImGuiIO &io = ImGui::GetIO();
     // camera
