@@ -7,6 +7,8 @@
 //   - within a shape, to the part using the material of the same name, else its first part
 //   - skin weights by joint name (the skeleton's bone, or its nearest parent that is a joint); an unskinned mesh on
 //     a skinned shape follows the joint nearest each vertex
+//   - new bones (ImportOptions::bones, formats/rig.h): the skeleton (.trskl) written with them after its own; the
+//     shapes' influence lists name the joints they now use
 #pragma once
 #include <string>
 #include <utility>
@@ -19,6 +21,13 @@ namespace ls {
 struct ImportOptions {
     float scale = 1;
     bool keep_unmatched = false;
+    // the file's joints: 0 matched to the game skeleton's bones by name (others' weights go to the nearest joint),
+    // 1 those the skeleton lacks ADDED as new bones (under their parent in the file, else "origin"), 2 its own
+    // skeleton: every joint a new bone (a fully custom model; the game's bones stay, unused, for what the game looks up
+    // by name - a name the game already has gets "_cm")
+    int bones = 0;
+    bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks
+                            // cleared, normal maps flat and occlusion white: those were painted for the game's uvs)
 };
 
 struct ImportResult {

@@ -21,14 +21,49 @@ struct ImportPrim {
     size_t verts() const { return pos.size() / 3; }
 };
 
+// A glTF file's node tree, skins and animations (rigging: new bones, motions)
+struct GltfRigNode {
+    std::string name;
+    int parent = -1;
+    float t[3] = {0, 0, 0}, r[4] = {0, 0, 0, 1}, s[3] = {1, 1, 1};  // its own (rest) local transform
+    float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // rest, in the file's model space
+    bool joint = false;  // (some skin's joint)
+};
+struct GltfChannel {
+    int node = -1;
+    int path = 0;    // 0 translation, 1 rotation, 2 scale
+    int interp = 0;  // 0 linear, 1 step, 2 cubic spline (values: in-tangent, value, out-tangent per key)
+    std::vector<float> times, values;
+};
+struct GltfAnimation {
+    std::string name;
+    float start = 0, end = 0;  // seconds
+    std::vector<GltfChannel> channels;
+};
+struct GltfImage {
+    std::string name, mime;
+    Bytes data;  // the encoded file (PNG / JPEG)
+};
+struct GltfRig {
+    std::vector<GltfRigNode> nodes;
+    std::vector<GltfAnimation> anims;
+    std::vector<GltfImage> images;
+    std::vector<std::pair<std::string, int>> material_image;  // material name -> its base colour image (-1 none)
+    // a node's local transform at time (seconds) of animation anim (-1: its rest)
+    void local_at(int node, int anim, float time, float t[3], float r[4], float s[3]) const;
+    int find(const std::string &name) const;
+};
+
 struct ImportScene {
     std::vector<ImportPrim> prims;
     std::vector<std::string> warnings;
+    GltfRig rig;  // (glTF: its nodes, animations and images)
 };
 
 bool load_gltf(const std::string &file, ImportScene &out, std::string &err);  // .gltf or .glb
 bool load_obj(const std::string &file, ImportScene &out, std::string &err);
 bool load_import(const std::string &file, ImportScene &out, std::string &err);  // by extension
+bool load_gltf_rig(const std::string &file, GltfRig &out, std::string &err);    // (only the rig: nodes, animations, images)
 
 // The model (its most detailed mesh) as .glb (one file) or .gltf (+ .bin beside it)
 bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file, std::string &err);

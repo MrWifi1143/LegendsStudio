@@ -1,0 +1,668 @@
+#include "rig.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+
+#include "../fb/flatbuf.h"
+#include "level.h"
+#include "meshio.h"
+#include "model.h"
+
+namespace ls {
+
+// ---- shapes ----
+//   .trskl {1 [node {0 name, 1 transform {0 scale, 1 rotation, 2 translation}, 2 scale pivot, 3 rotation pivot,
+//           4 parent, 5 joint, 6 effect node (string; a Z-A part's body bone), 7 / 8 (u32)}], 2 [joint {0 u8, 1 u8,
+//           2 inverse bind {0 x axis, 1 y axis, 2 z axis, 3 translation}}], 3 [constraint {0 name, 1, 2 bones,
+//           3 kind ("TwistBend"), 5 vec3, 6 quaternion}] (Arceus characters), 4 palette offset (a part's)}
+//   .trmsh {1 [shape (meshio.h) ... 11 [] / 14 [] (always empty)], 2 buffer file}
+
+const fb::RawShape &trskl_shape() {
+    static fb::RawShape s = [] {
+        fb::RawShape node, joint, cons;
+        node.str(0).tab(1).str(6);
+        joint.tab(2);
+        cons.str(0).str(1).str(2).str(3);
+        fb::RawShape r;
+        r.tabs(1, node).tabs(2, joint).tabs(3, cons);
+        return r;
+    }();
+    return s;
+}
+
+const fb::RawShape &trmsh_shape() {
+    static fb::RawShape s = [] {
+        fb::RawShape layout, part, shape;
+        layout.tabs(0).tabs(1);
+        part.str(3);
+        shape.str(0).tab(1).tabs(3, layout).tabs(4, part).tabs(10).elems(11, 4).str(12).elems(14, 4);
+        fb::RawShape r;
+        r.tabs(1, shape).str(2);
+        return r;
+    }();
+    return s;
+}
+
+// ---- matrices ----
+
+static void quat_to_rows(const float q[4], float R[9]) {  // row-major rotation
+    float x = q[0], y = q[1], z = q[2], w = q[3];
+    float v[9] = {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+                  2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+                  2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)};
+    std::memcpy(R, v, sizeof v);
+}
+
+static void rows_to_quat(const float R[9], float q[4]) {
+    float tr = R[0] + R[4] + R[8];
+    if (tr > 0) {
+        float s = std::sqrt(tr + 1) * 2;
+        q[3] = s / 4, q[0] = (R[7] - R[5]) / s, q[1] = (R[2] - R[6]) / s, q[2] = (R[3] - R[1]) / s;
+    } else if (R[0] > R[4] && R[0] > R[8]) {
+        float s = std::sqrt(1 + R[0] - R[4] - R[8]) * 2;
+        q[3] = (R[7] - R[5]) / s, q[0] = s / 4, q[1] = (R[1] + R[3]) / s, q[2] = (R[2] + R[6]) / s;
+    } else if (R[4] > R[8]) {
+        float s = std::sqrt(1 + R[4] - R[0] - R[8]) * 2;
+        q[3] = (R[2] - R[6]) / s, q[0] = (R[1] + R[3]) / s, q[1] = s / 4, q[2] = (R[5] + R[7]) / s;
+    } else {
+        float s = std::sqrt(1 + R[8] - R[0] - R[4]) * 2;
+        q[3] = (R[3] - R[1]) / s, q[0] = (R[2] + R[6]) / s, q[1] = (R[5] + R[7]) / s, q[2] = s / 4;
+    }
+    float l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (int i = 0; i < 4; i++) q[i] = l > 0 ? q[i] / l : (i == 3);
+}
+
+void mat_compose(const float s[3], const float q[4], const float t[3], float m[16]) {
+    float R[9];
+    quat_to_rows(q, R);
+    mat_identity(m);
+    for (int c = 0; c < 3; c++)
+        for (int r = 0; r < 3; r++) m[c * 4 + r] = R[r * 3 + c] * s[c];
+    m[12] = t[0], m[13] = t[1], m[14] = t[2];
+}
+
+void mat_decompose(const float m[16], float s[3], float q[4], float t[3]) {
+    for (int c = 0; c < 3; c++) s[c] = std::sqrt(m[c * 4] * m[c * 4] + m[c * 4 + 1] * m[c * 4 + 1] + m[c * 4 + 2] * m[c * 4 + 2]);
+    float det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
+    if (det < 0) s[0] = -s[0];  // (a mirror: one axis flipped)
+    float R[9];
+    for (int c = 0; c < 3; c++)
+        for (int r = 0; r < 3; r++) R[r * 3 + c] = std::fabs(s[c]) > 1e-12f ? m[c * 4 + r] / s[c] : (r == c);
+    rows_to_quat(R, q);
+    t[0] = m[12], t[1] = m[13], t[2] = m[14];
+}
+
+// R = Rz Ry Rx (x, then y, then z): R[6] = -sin y, R[7] = cos y sin x, R[8] = cos y cos x, R[3] = cos y sin z,
+// R[0] = cos y cos z
+void quat_to_euler_xyz(const float q[4], float r[3]) {
+    float R[9];
+    quat_to_rows(q, R);
+    float sy = std::clamp(-R[6], -1.0f, 1.0f);
+    r[1] = std::asin(sy);
+    if (std::fabs(sy) < 0.99999f) {
+        r[0] = std::atan2(R[7], R[8]);
+        r[2] = std::atan2(R[3], R[0]);
+    } else {  // (gimbal lock: z folded into x)
+        r[0] = std::atan2(-R[5], R[4]);
+        r[2] = 0;
+    }
+}
+
+// ---- skeletons ----
+
+void rest_world(const Skeleton &sk, std::vector<float> &world) { evaluate_pose(sk, nullptr, 0, world); }
+
+int default_attach_bone(const Skeleton &sk) {
+    int o = sk.find("origin");
+    if (o >= 0) return o;
+    for (size_t i = 0; i < sk.bones.size(); i++) if (sk.bones[i].parent < 0) return (int)i;
+    return -1;
+}
+
+int add_bone(Skeleton &sk, const std::string &name, int parent, const float world[16], bool joint) {
+    std::vector<float> rw;
+    rest_world(sk, rw);
+    float local[16], pinv[16];
+    if (parent >= 0 && mat_invert(&rw[(size_t)parent * 16], pinv)) mat_mul(pinv, world, local);
+    else std::memcpy(local, world, 64), parent = parent >= 0 ? parent : -1;
+    Bone b;
+    b.name = name, b.parent = parent;
+    float q[4];
+    mat_decompose(local, b.s, q, b.t);
+    quat_to_euler_xyz(q, b.r);
+    if (joint) {
+        // the inverse of the rest world as the game will build it (from the stored scale / euler / translation)
+        float qe[4], l2[16], w2[16], ib[16];
+        quat_from_euler_xyz(b.r, qe);
+        mat_compose(b.s, qe, b.t, l2);
+        if (parent >= 0) mat_mul(&rw[(size_t)parent * 16], l2, w2);
+        else std::memcpy(w2, l2, 64);
+        if (!mat_invert(w2, ib)) mat_identity(ib);
+        b.joint = (int)sk.inverse_bind.size();
+        sk.inverse_bind.emplace_back(ib, ib + 16);
+        sk.joint_bone.push_back((int)sk.bones.size());
+    }
+    sk.bones.push_back(b);
+    return (int)sk.bones.size() - 1;
+}
+
+static fb::NodeP vec3_table(const float a[3], const float b[3], const float c[3]) {
+    fb::NodeP t = fb::node();
+    t->scalar(0, a, 12, 4).scalar(1, b, 12, 4).scalar(2, c, 12, 4);
+    return t;
+}
+
+bool write_skeleton(const Skeleton &sk, Bytes &out, std::string &err, bool new_bones_after_joints) {
+    fb::Table root = fb::Table::root(fb::Buf{sk.file.data(), sk.file.size()});
+    if (!root.ok) { err = "not a skeleton"; return false; }
+    uint32_t n0 = root.vec(1).count, j0 = root.vec(2).count;
+    if (sk.bones.size() < n0 || sk.inverse_bind.size() < j0) { err = "the skeleton lost bones (only adding is supported)"; return false; }
+    if (sk.inverse_bind.size() > (size_t)kMaxJoints) {
+        err = std::to_string(sk.inverse_bind.size()) + " joints: blend indices are bytes, a model can have at most " + std::to_string(kMaxJoints);
+        return false;
+    }
+    fb::NodeP r = fb::raw_read(root, trskl_shape());
+    fb::Field *nodes = fb::raw_field(*r, 1), *joints = fb::raw_field(*r, 2);
+    if (!nodes || !joints) { err = "not a skeleton"; return false; }
+    // the file's own nodes: rest transforms as sk has them (set_rest edits)
+    for (uint32_t i = 0; i < n0 && i < nodes->tables.size(); i++) {
+        const Bone &b = sk.bones[i];
+        fb::Field f;
+        f.kind = fb::Field::Table, f.id = 1, f.table = vec3_table(b.s, b.r, b.t);
+        fb::raw_set(*nodes->tables[i], f);
+    }
+    // new nodes go right after the file's last bone that has a joint - before the mesh and visibility nodes the
+    // skeletons end with; later nodes (and parents pointing at them) move up
+    size_t at = n0;
+    if (new_bones_after_joints) {
+        at = 0;
+        for (size_t i = 0; i < n0; i++) if (sk.bones[i].joint >= 0) at = i + 1;
+        for (size_t i = n0; i < sk.bones.size(); i++)  // (never before a parent of theirs)
+            if (sk.bones[i].parent >= 0 && sk.bones[i].parent < (int)n0) at = std::max(at, (size_t)sk.bones[i].parent + 1);
+    }
+    size_t k = sk.bones.size() - n0;
+    auto file_index = [&](int i) -> int {
+        if (i < 0) return i;
+        if ((size_t)i < at) return i;
+        if ((size_t)i < n0) return i + (int)k;
+        return (int)at + (i - (int)n0);
+    };
+    if (k && at < n0)
+        for (uint32_t i = 0; i < n0 && i < nodes->tables.size(); i++)
+            if (fb::Field *pf = fb::raw_field(*nodes->tables[i], 4); pf && pf->kind == fb::Field::Scalar && pf->raw.size() >= 4) {
+                int32_t v;
+                std::memcpy(&v, pf->raw.data(), 4);
+                v = file_index(v);
+                std::memcpy(pf->raw.data(), &v, 4);
+            }
+    static const float zero[3] = {0, 0, 0};
+    std::vector<fb::NodeP> added;
+    for (size_t i = n0; i < sk.bones.size(); i++) {
+        const Bone &b = sk.bones[i];
+        if (b.parent >= (int)i) { err = "bone " + b.name + ": its parent comes after it"; return false; }
+        fb::NodeP n = fb::node();
+        int32_t parent = file_index(b.parent);
+        n->string(0, b.name).table(1, vec3_table(b.s, b.r, b.t)).scalar(2, zero, 12, 4).scalar(3, zero, 12, 4);
+        if (b.parent >= 0) n->scalar(4, &parent, 4, 4);
+        if (b.joint >= 0) n->scalar(5, &b.joint, 4, 4);
+        n->string(6, b.parent_name);
+        // (the node kind fields some skeletons have, 7 / 8: as the parent's)
+        if (b.parent >= 0 && b.parent < (int)n0 && (size_t)b.parent < nodes->tables.size())
+            for (int id : {7, 8})
+                if (fb::Field *pf = fb::raw_field(*nodes->tables[(size_t)b.parent], id); pf && pf->kind == fb::Field::Scalar) n->fields.push_back(*pf);
+        added.push_back(n);
+    }
+    nodes->tables.insert(nodes->tables.begin() + (long)at, added.begin(), added.end());
+    for (size_t j = j0; j < sk.inverse_bind.size(); j++) {
+        // flags as the joint of the bone's parent has them (else both on, as most joints)
+        uint8_t f0 = 1, f1 = 1;
+        int b = j < sk.joint_bone.size() ? sk.joint_bone[j] : -1;
+        int p = b >= 0 ? sk.bones[(size_t)b].parent : -1;
+        while (p >= 0 && sk.bones[(size_t)p].joint < 0) p = sk.bones[(size_t)p].parent;
+        if (p >= 0 && sk.bones[(size_t)p].joint < (int)j0) {
+            fb::Table jt = root.vec(2).table((uint32_t)sk.bones[(size_t)p].joint);
+            f0 = jt.scalar<uint8_t>(0, 1), f1 = jt.scalar<uint8_t>(1, 1);
+        }
+        const std::vector<float> &M = sk.inverse_bind[j];
+        fb::NodeP m = fb::node();
+        for (int c = 0; c < 4; c++) {
+            float col[3] = {M[c * 4], M[c * 4 + 1], M[c * 4 + 2]};
+            m->scalar(c, col, 12, 4);
+        }
+        fb::NodeP jn = fb::node();
+        jn->u8(0, f0).u8(1, f1).table(2, m);
+        joints->tables.push_back(jn);
+    }
+    out = fb::build(*r);
+    return true;
+}
+
+// ---- motions ----
+
+// a channel's keys: as the file had them (type 1-4), else (made here) keyed at every frame with byte frame numbers
+// (type 4) as the games' own motions mostly are - up to 256 frames, then 16-bit ones (type 3)
+static void keyed_frames(size_t n, uint8_t file_type, const std::vector<uint16_t> &frames, std::vector<uint16_t> &out, uint8_t &type) {
+    out = frames;
+    if (file_type == 2 && frames.empty()) { type = 2; return; }
+    if (out.empty())
+        for (size_t i = 0; i < n; i++) out.push_back((uint16_t)i);
+    uint16_t last = out.empty() ? 0 : out.back();
+    type = file_type == 3 || last > 255 ? 3 : 4;
+}
+
+static void put_frames(fb::WNode &t, uint8_t type, const std::vector<uint16_t> &fr) {
+    if (type == 3) t.elems(0, (const uint8_t *)fr.data(), fr.size(), 2, 2);
+    else {
+        std::vector<uint8_t> b(fr.begin(), fr.end());
+        t.elems(0, b.data(), b.size(), 1, 1);
+    }
+}
+
+static fb::NodeP vec_channel(const VecTrack &tr, uint8_t &type) {
+    fb::NodeP t = fb::node();
+    size_t n = tr.v.size() / 3;
+    if (n <= 1) {
+        float v[3] = {0, 0, 0};
+        if (n) std::memcpy(v, tr.v.data(), 12);
+        type = 1;
+        t->scalar(0, v, 12, 4);
+        return t;
+    }
+    std::vector<uint16_t> fr;
+    keyed_frames(n, tr.type, tr.frames, fr, type);
+    if (type == 2) t->elems(0, (const uint8_t *)tr.v.data(), n, 12, 4);
+    else put_frames(*t, type, fr), t->elems(1, (const uint8_t *)tr.v.data(), n, 12, 4);
+    return t;
+}
+
+static fb::NodeP rot_channel(const RotTrack &tr, uint8_t &type) {
+    fb::NodeP t = fb::node();
+    size_t n = tr.q.size() / 4;
+    std::vector<uint16_t> packed(std::max<size_t>(n, 1) * 3);
+    if (!n) {
+        const float id[4] = {0, 0, 0, 1};
+        quat_pack(id, packed.data());
+    }
+    for (size_t i = 0; i < n; i++) quat_pack(&tr.q[i * 4], &packed[i * 3]);
+    if (n <= 1) {
+        type = 1;
+        t->scalar(0, packed.data(), 6, 2);
+        return t;
+    }
+    std::vector<uint16_t> fr;
+    keyed_frames(n, tr.type, tr.frames, fr, type);
+    if (type == 2) t->elems(0, (const uint8_t *)packed.data(), n, 6, 2);
+    else put_frames(*t, type, fr), t->elems(1, (const uint8_t *)packed.data(), n, 6, 2);
+    return t;
+}
+
+Bytes write_animation(const Animation &an) {
+    fb::NodeP info = fb::node();
+    info->u32(0, an.loops ? 1 : 0).u32(1, an.frames).u32(2, an.fps);
+    std::vector<fb::NodeP> tracks;
+    for (const BoneTrack &bt : an.tracks) {
+        fb::NodeP t = fb::node();
+        uint8_t ts = 1, tr = 1, tt = 1;
+        VecTrack s1 = bt.s;
+        if (!bt.has_s || s1.v.empty()) s1.v = {1, 1, 1}, s1.frames.clear();
+        fb::NodeP s = vec_channel(s1, ts), r = rot_channel(bt.r, tr), tl = vec_channel(bt.t, tt);
+        t->string(0, bt.bone).u8(1, ts).table(2, s).u8(3, tr).table(4, r).u8(5, tt).table(6, tl);
+        tracks.push_back(t);
+    }
+    fb::NodeP body = fb::node();
+    body->tables(0, tracks);
+    fb::WNode root;
+    root.table(0, info).table(1, body);
+    return fb::build(root);
+}
+
+// ---- glTF animations ----
+
+namespace {
+
+struct BoneSample {  // one bone's values over the frames
+    std::vector<float> s, q, t;
+};
+
+std::string strip_blender(std::string n) {  // "tail.001" -> "tail"
+    size_t d = n.rfind('.');
+    if (d != std::string::npos && d + 1 < n.size() && std::all_of(n.begin() + (long)d + 1, n.end(), ::isdigit)) n.resize(d);
+    return n;
+}
+
+void collapse(std::vector<float> &v, int comps, float eps) {  // all frames the same: one value
+    size_t n = v.size() / (size_t)comps;
+    for (size_t i = 1; i < n; i++)
+        for (int c = 0; c < comps; c++)
+            if (std::fabs(v[i * (size_t)comps + (size_t)c] - v[(size_t)c]) > eps) return;
+    v.resize((size_t)comps);
+}
+
+}  // namespace
+
+bool gltf_to_animation(const GltfRig &rig, const Skeleton &sk, const AnimImportOptions &opt, const Animation *base,
+                       Animation &out, std::vector<std::string> &notes, std::string &err) {
+    if (opt.anim < 0 || opt.anim >= (int)rig.anims.size()) { err = "the file has no animation #" + std::to_string(opt.anim); return false; }
+    const GltfAnimation &ga = rig.anims[(size_t)opt.anim];
+    size_t nb = sk.bones.size(), ng = rig.nodes.size();
+    // game bone -> file node (a custom model's "<name>_cm" first)
+    std::vector<int> gnode(nb, -1);
+    std::map<std::string, int> by_name;
+    for (size_t i = 0; i < ng; i++) by_name.emplace(strip_blender(rig.nodes[i].name), (int)i);
+    for (size_t b = 0; b < nb; b++) {
+        const std::string &n = sk.bones[b].name;
+        std::string plain = n.size() > 3 && !n.compare(n.size() - 3, 3, "_cm") ? n.substr(0, n.size() - 3) : n;
+        auto it = by_name.find(plain);
+        if (it == by_name.end()) continue;
+        if (plain != n || sk.find(n + "_cm") < 0) gnode[b] = it->second;  // (n has a custom twin: the twin takes the node)
+    }
+    std::set<int> animated;  // (nodes the animation moves: a channel whose values leave the rest - exporters key every bone)
+    for (const GltfChannel &c : ga.channels) {
+        const GltfRigNode &nd = rig.nodes[(size_t)c.node];
+        const float *rest = c.path == 0 ? nd.t : c.path == 1 ? nd.r : nd.s;
+        int k = c.path == 1 ? 4 : 3;
+        size_t stride = (size_t)k * (c.interp == 2 ? 3 : 1), mid = c.interp == 2 ? (size_t)k : 0;
+        for (size_t i = 0; i < c.times.size() && !animated.count(c.node); i++) {
+            const float *v = &c.values[i * stride + mid];
+            if (k == 4) {
+                float d = v[0] * rest[0] + v[1] * rest[1] + v[2] * rest[2] + v[3] * rest[3];
+                if (std::fabs(d) < 0.99999f) animated.insert(c.node);
+            } else
+                for (int q = 0; q < 3; q++) if (std::fabs(v[q] - rest[q]) > 1e-4f * std::max(1.0f, std::fabs(rest[q]))) animated.insert(c.node);
+        }
+    }
+    std::vector<bool> driven(nb, false);
+    int ndriven = 0;
+    for (size_t b = 0; b < nb; b++)
+        if (gnode[b] >= 0 && (!opt.only_animated || animated.count(gnode[b]))) driven[b] = true, ndriven++;
+    if (!ndriven) { err = "none of the animation's bones are in the skeleton (names must match)"; return false; }
+    std::set<int> used;
+    for (size_t b = 0; b < nb; b++) if (driven[b]) used.insert(gnode[b]);
+    std::vector<std::string> unmatched;
+    for (int n : animated)
+        if (!used.count(n) && rig.nodes[(size_t)n].joint) unmatched.push_back(rig.nodes[(size_t)n].name);
+    // timing
+    float dur = std::max(0.0f, ga.end - ga.start);
+    out = Animation();
+    out.name = ga.name;
+    out.fps = opt.fps > 0 ? (uint32_t)std::lround(opt.fps) : base ? base->fps : 30;
+    if (!out.fps) out.fps = 30;
+    bool keep_len = opt.merge && base && !opt.own_length;
+    if (keep_len) out.fps = base->fps, out.frames = base->frames;
+    else out.frames = (uint32_t)std::max(1L, std::lround(dur * (float)out.fps)) + 1;
+    std::string lname = ga.name;
+    for (char &c : lname) c = (char)std::tolower((unsigned char)c);
+    out.loops = opt.loops >= 0 ? opt.loops != 0 : base ? base->loops : lname.find("loop") != std::string::npos;
+    // rest poses and the per-bone offsets between the file's bone frames and the game's
+    std::vector<float> rw;
+    rest_world(sk, rw);
+    std::vector<std::array<float, 16>> C(nb), Cinv(nb);
+    for (size_t b = 0; b < nb; b++) {
+        if (gnode[b] < 0) continue;
+        float gi[16];
+        if (!mat_invert(rig.nodes[(size_t)gnode[b]].world, gi)) mat_identity(gi);
+        mat_mul(gi, &rw[b * 16], C[b].data());
+        if (!mat_invert(C[b].data(), Cinv[b].data())) mat_identity(Cinv[b].data());
+    }
+    std::vector<int> base_track(nb, -1);
+    if (base)
+        for (size_t k = 0; k < base->tracks.size(); k++)
+            if (int b = sk.find(base->tracks[k].bone); b >= 0) base_track[(size_t)b] = (int)k;
+    std::vector<BoneSample> smp(nb);
+    std::vector<float> gw(ng * 16), gl(ng * 16), world(nb * 16);
+    for (uint32_t f = 0; f < out.frames; f++) {
+        float time = ga.start + (float)f / (float)out.fps;
+        if (keep_len && dur > 0) time = ga.start + std::fmod((float)f / (float)out.fps, dur);
+        time = std::min(time, ga.end);
+        // the file's pose
+        std::vector<char> done(ng, 0);
+        std::function<void(size_t)> solve = [&](size_t i) {
+            if (done[i]) return;
+            done[i] = 1;
+            float t[3], q[4], s[3];
+            rig.local_at((int)i, opt.anim, time, t, q, s);
+            mat_compose(s, q, t, &gl[i * 16]);
+            int p = rig.nodes[i].parent;
+            if (p >= 0) {
+                solve((size_t)p);
+                mat_mul(&gw[(size_t)p * 16], &gl[i * 16], &gw[i * 16]);
+            } else std::memcpy(&gw[i * 16], &gl[i * 16], 64);
+        };
+        for (size_t i = 0; i < ng; i++) solve(i);
+        // the game's pose, parents first
+        for (size_t b = 0; b < nb; b++) {
+            const Bone &bo = sk.bones[b];
+            int p = bo.parent;
+            float local[16];
+            if (driven[b]) {
+                int g = gnode[b], gp = rig.nodes[(size_t)g].parent;
+                if (p >= 0 && gp >= 0 && gnode[(size_t)p] == gp) {  // same parent in both: the local motion carried over
+                    float tmp[16];
+                    mat_mul(Cinv[(size_t)p].data(), &gl[(size_t)g * 16], tmp);
+                    mat_mul(tmp, C[b].data(), local);
+                } else {  // else through the world: where the file has the bone
+                    float w[16], pinv[16];
+                    mat_mul(&gw[(size_t)g * 16], C[b].data(), w);
+                    if (p >= 0 && mat_invert(&world[(size_t)p * 16], pinv)) mat_mul(pinv, w, local);
+                    else std::memcpy(local, w, 64);
+                }
+                float s[3], q[4], t[3];
+                mat_decompose(local, s, q, t);
+                BoneSample &bs = smp[b];
+                if (!bs.q.empty()) {  // (the same hemisphere as the frame before: no flips)
+                    const float *pq = &bs.q[bs.q.size() - 4];
+                    if (pq[0] * q[0] + pq[1] * q[1] + pq[2] * q[2] + pq[3] * q[3] < 0) for (float &x : q) x = -x;
+                }
+                bs.s.insert(bs.s.end(), s, s + 3), bs.q.insert(bs.q.end(), q, q + 4), bs.t.insert(bs.t.end(), t, t + 3);
+            } else {
+                float s[3], q[4], t[3];
+                std::memcpy(s, bo.s, 12), std::memcpy(t, bo.t, 12);
+                quat_from_euler_xyz(bo.r, q);
+                if (opt.merge && base && base_track[b] >= 0) {
+                    // (the replaced motion's own value at this frame)
+                    Animation one;
+                    one.tracks.push_back(base->tracks[(size_t)base_track[b]]);
+                    Skeleton s1;
+                    s1.bones.push_back(bo);
+                    s1.bones[0].parent = -1, s1.bones[0].name = base->tracks[(size_t)base_track[b]].bone;
+                    std::vector<float> w1;
+                    float bf = (float)f;
+                    if (!keep_len) {  // (the motion's own frame at this time: looping when it loops)
+                        bf = (float)f / (float)out.fps * (float)base->fps;
+                        float period = (float)std::max<uint32_t>(base->frames, 2) - 1;
+                        bf = base->loops ? std::fmod(bf, period) : std::min(bf, period);
+                    }
+                    evaluate_pose(s1, &one, bf, w1);
+                    mat_decompose(w1.data(), s, q, t);
+                    if (!keep_len) {  // (kept: its values at the new frames)
+                        BoneSample &bs = smp[b];
+                        if (!bs.q.empty()) {
+                            const float *pq = &bs.q[bs.q.size() - 4];
+                            if (pq[0] * q[0] + pq[1] * q[1] + pq[2] * q[2] + pq[3] * q[3] < 0) for (float &x : q) x = -x;
+                        }
+                        bs.s.insert(bs.s.end(), s, s + 3), bs.q.insert(bs.q.end(), q, q + 4), bs.t.insert(bs.t.end(), t, t + 3);
+                    }
+                }
+                mat_compose(s, q, t, local);
+            }
+            if (p >= 0) mat_mul(&world[(size_t)p * 16], local, &world[b * 16]);
+            else std::memcpy(&world[b * 16], local, 64);
+        }
+    }
+    // tracks IN THE SKELETON'S NODE ORDER (as the games' own motions have them - the game binds them in order): the
+    // driven bones (constant channels as one value) and (merge) the replaced motion's others
+    int kept = 0;
+    for (size_t b = 0; b < nb; b++) {
+        if (driven[b]) {
+            BoneTrack bt;
+            bt.bone = sk.bones[b].name;
+            bt.has_s = bt.has_r = bt.has_t = true;
+            bt.s.v = smp[b].s, bt.r.q = smp[b].q, bt.t.v = smp[b].t;
+            collapse(bt.s.v, 3, 1e-5f), collapse(bt.r.q, 4, 1e-6f), collapse(bt.t.v, 3, 1e-6f);
+            out.tracks.push_back(std::move(bt));
+        } else if (opt.merge && base && base_track[b] >= 0) {
+            BoneTrack bt = base->tracks[(size_t)base_track[b]];
+            if (!keep_len) {  // (the motion's own track resampled to the new length)
+                bt.s.frames.clear(), bt.r.frames.clear(), bt.t.frames.clear();
+                bt.s.type = bt.r.type = bt.t.type = 0;
+                bt.s.v = smp[b].s, bt.r.q = smp[b].q, bt.t.v = smp[b].t;
+                collapse(bt.s.v, 3, 1e-5f), collapse(bt.r.q, 4, 1e-6f), collapse(bt.t.v, 3, 1e-6f);
+            }
+            out.tracks.push_back(std::move(bt)), kept++;
+        }
+    }
+    notes.push_back("\"" + ga.name + "\": " + std::to_string(out.frames) + " frames at " + std::to_string(out.fps) + " fps" +
+                    (out.loops ? ", loops" : "") + ", " + std::to_string(ndriven) + " bones from the file" +
+                    (kept ? ", " + std::to_string(kept) + " kept from the motion" : ""));
+    if (!unmatched.empty()) {
+        std::string s = std::to_string(unmatched.size()) + " animated joints aren't in the skeleton (import the model with new bones first):";
+        for (size_t i = 0; i < unmatched.size() && i < 8; i++) s += " " + unmatched[i];
+        notes.push_back(s);
+    }
+    return true;
+}
+
+void name_model_files(Game &g, const std::string &trmdl) {
+    g.names().add(trmdl);
+    g.refresh_names();
+    ModelFile mf;
+    std::string err;
+    if (!read_model_file(g, trmdl, mf, err)) return;
+    if (!mf.skeleton.empty()) g.names().add(mf.skeleton);
+    for (const std::string &m : mf.meshes) {
+        g.names().add(m);
+        Bytes b;
+        int fi = g.find(fnv1a64(m));
+        if (fi >= 0 && g.read(g.files()[(size_t)fi], b, err)) {
+            fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+            std::string buf(r.string(2));
+            if (!buf.empty()) g.names().add(path_normalize(path_dir(m) + buf));
+        }
+    }
+    fb::Table r = fb::Table::root(fb::Buf{mf.data.data(), mf.data.size()});
+    fb::Vec mats = r.vec(3);
+    for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) g.names().add(path_normalize(path_dir(trmdl) + std::string(mats.string(i))));
+    g.refresh_names();
+}
+
+static std::string anm_dir(Game &g, const std::string &trmdl) {
+    std::string anm = path_dir(trmdl);
+    if (g.kind() == GameKind::Arceus && anm.size() > 4 && !anm.compare(anm.size() - 4, 4, "mdl/")) anm = anm.substr(0, anm.size() - 4) + "anm/";
+    return anm;
+}
+
+bool tracl_with_nodes(Game &g, const std::string &trmdl, const Bytes &skeleton_file, std::pair<std::string, Bytes> &out,
+                      std::string &err) {
+    std::string dir = path_dir(trmdl), stem = trmdl.substr(dir.size());
+    stem.resize(stem.size() > 6 ? stem.size() - 6 : 0);
+    std::string path = anm_dir(g, trmdl) + stem + "_base.tracl";
+    int fi = g.find(fnv1a64(path));
+    Bytes b;
+    if (fi < 0) return false;
+    g.names().add(path);
+    g.refresh_names();
+    if (!g.read(g.files()[(size_t)fi], b, err)) return false;
+    fb::Table root = fb::Table::root(fb::Buf{b.data(), b.size()}), cfg = root.table(0);
+    uint16_t o = cfg.ok ? cfg.field_off(2) : 0;
+    fb::Vec old = cfg.vec(2);
+    if (!o || !old || !old.fits(4)) { err = path + ": no node list"; return false; }
+    Skeleton sk;
+    if (!sk.parse(skeleton_file, err)) return false;
+    std::vector<std::string> names;
+    for (const Bone &bo : sk.bones) names.push_back(bo.name);
+    size_t have = 0;  // (a list that isn't this skeleton's at all: left alone)
+    for (uint32_t i = 0; i < old.count; i++) have += std::find(names.begin(), names.end(), std::string(old.string(i))) != names.end();
+    if (have * 2 < old.count) { err = path + ": its node list isn't this skeleton's"; return false; }
+    Bytes nb = b;
+    while (nb.size() % 4) nb.push_back(0);
+    size_t vec_at = nb.size(), slot = cfg.pos + o;
+    nb.resize(vec_at + 4 + 4 * names.size(), 0);
+    uint32_t cnt = (uint32_t)names.size();
+    std::memcpy(&nb[vec_at], &cnt, 4);
+    for (size_t i = 0; i < names.size(); i++) {
+        while (nb.size() % 4) nb.push_back(0);
+        size_t at = nb.size(), el = vec_at + 4 + 4 * i;
+        uint32_t len = (uint32_t)names[i].size(), rel = (uint32_t)(at - el);
+        nb.resize(at + 4 + len + 1, 0);
+        std::memcpy(&nb[at], &len, 4), std::memcpy(&nb[at + 4], names[i].data(), len);
+        std::memcpy(&nb[el], &rel, 4);
+    }
+    while (nb.size() % 4) nb.push_back(0);
+    uint32_t rel = (uint32_t)(vec_at - slot);
+    std::memcpy(&nb[slot], &rel, 4);
+    out = {path, std::move(nb)};
+    return true;
+}
+
+std::vector<std::string> motion_targets(Game &g, const std::string &trmdl, const std::string &target) {
+    std::vector<std::string> out;
+    if (target.size() > 6 && !target.compare(target.size() - 6, 6, ".tranm")) out.push_back(target);
+    else
+        for (const std::string &m : model_motions(g, trmdl))
+            if (target == "all" || m.find(target) != std::string::npos) out.push_back(m);
+    return out;
+}
+
+bool import_animation(Game &g, const std::string &trmdl, const GltfRig &rig, const AnimImportOptions &opt,
+                      const std::vector<std::string> &targets, std::vector<std::pair<std::string, Bytes>> &files,
+                      std::vector<std::string> &notes, std::string &err) {
+    name_model_files(g, trmdl);  // (the mod's skeleton: with its new bones)
+    ModelFile mf;
+    if (!read_model_file(g, trmdl, mf, err)) return false;
+    Skeleton sk;
+    Bytes sb;
+    int si = mf.skeleton.empty() ? -1 : g.find(fnv1a64(mf.skeleton));
+    if (si < 0 || !g.read(g.files()[(size_t)si], sb, err) || !sk.parse(sb, err)) { err = "skeleton " + mf.skeleton + ": " + err; return false; }
+    for (const std::string &tp : targets) {
+        int fi = g.find(fnv1a64(tp));
+        Animation base;
+        Bytes ab;
+        std::string e2;
+        bool has_base = fi >= 0 && g.read(g.files()[(size_t)fi], ab, e2) && base.parse(ab, e2);
+        Animation an;
+        std::vector<std::string> n2;
+        if (!gltf_to_animation(rig, sk, opt, has_base ? &base : nullptr, an, n2, err)) { err = tp + ": " + err; return false; }
+        files.emplace_back(tp, write_animation(an));
+        for (const std::string &n : n2) notes.push_back(tp.substr(tp.rfind('/') + 1) + ": " + n);
+    }
+    return true;
+}
+
+void scale_rig(GltfRig &rig, float k) {
+    for (GltfRigNode &n : rig.nodes) {
+        for (int c = 0; c < 3; c++) n.t[c] *= k;
+        for (int c = 12; c < 15; c++) n.world[c] *= k;
+    }
+    for (GltfAnimation &a : rig.anims)
+        for (GltfChannel &c : a.channels)
+            if (c.path == 0) for (float &v : c.values) v *= k;
+}
+
+std::vector<std::string> model_motions(Game &g, const std::string &trmdl) {
+    std::vector<std::string> out;
+    std::string dir = path_dir(trmdl), stem = trmdl.substr(dir.size());
+    stem.resize(stem.size() > 6 ? stem.size() - 6 : 0);
+    std::string anm = anm_dir(g, trmdl);
+    int fi = g.find(fnv1a64(anm + stem + "_base.tracr"));
+    Bytes rb;
+    std::string err;
+    if (fi < 0 || !g.read(g.files()[(size_t)fi], rb, err)) return out;
+    std::set<std::string> seen;
+    std::string cur;
+    for (size_t i = 0; i <= rb.size(); i++) {  // (its strings)
+        char ch = i < rb.size() ? (char)rb[i] : 0;
+        if (ch >= 0x20 && ch < 0x7f) { cur += ch; continue; }
+        if (cur.size() > 6 && !cur.compare(cur.size() - 6, 6, ".tranm") && seen.insert(cur).second && g.find(fnv1a64(anm + cur)) >= 0)
+            out.push_back(anm + cur);
+        cur.clear();
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+}  // namespace ls

@@ -45,6 +45,7 @@
 #include "formats/za_events.h"
 #include "formats/za_lua.h"
 #include "formats/importer.h"
+#include "formats/rig.h"
 #include "levelview.h"
 #include "npcpanel.h"
 #include "eventpanel.h"
@@ -96,6 +97,16 @@ struct App {
     std::string import_file;        // (the import window: a file chosen)
     float import_scale = 1;
     bool import_keep = false, show_import = false;
+    int import_bones = 0;           // (ImportOptions::bones: 0 the game's, 1 add new bones, 2 its own skeleton)
+    bool import_textures = false;
+    // the animation import window: a glTF's animations made into the model's motions (formats/rig.h)
+    bool show_anim_import = false;
+    std::string anim_file, anim_model;
+    GltfRig anim_rig;
+    int anim_pick = 0, anim_target = 0;
+    std::vector<std::string> anim_targets;  // (the picker: groups by motion name, "every motion", then each motion)
+    bool anim_merge = true, anim_own_length = false;
+    float anim_fps = 0;
     bool show_settings = false, show_new_mod = false;
     char new_mod[128] = "";
     std::atomic<bool> busy{false};  // (a background job owns the game: the panels wait)
@@ -426,6 +437,14 @@ void export_cb(void *, const char *const *list, int) {
     SDL_UnlockMutex(g.pending_lock);
 }
 
+void anim_import_cb(void *, const char *const *list, int) {
+    if (!list || !list[0]) return;
+    SDL_LockMutex(g.pending_lock);
+    g.pending_folder = list[0];
+    g.pending_kind = 14;  // (a glTF whose animations to import)
+    SDL_UnlockMutex(g.pending_lock);
+}
+
 void import_cb(void *, const char *const *list, int) {
     if (!list || !list[0]) return;
     SDL_LockMutex(g.pending_lock);
@@ -541,6 +560,8 @@ void replace_texture(const std::string &path, const std::string &png) {
     logf("Custom texture %s (%ux%u) saved into the mod as %s", png.c_str(), w, h, path.c_str());
 }
 
+void open_anim_import(const std::string &model, const std::string &file);
+
 void run_import() {
     if (!g.game || g.model_target.empty() || g.import_file.empty()) return;
     std::string err;
@@ -548,7 +569,7 @@ void run_import() {
     if (!load_import(g.import_file, sc, err)) { logf("Import: %s", err.c_str()); return; }
     for (const std::string &w : sc.warnings) logf("  %s", w.c_str());
     ImportOptions opt;
-    opt.scale = g.import_scale, opt.keep_unmatched = g.import_keep;
+    opt.scale = g.import_scale, opt.keep_unmatched = g.import_keep, opt.bones = g.import_bones, opt.textures = g.import_textures;
     ImportResult r;
     if (!import_model(*g.game, g.model_target, sc, opt, r, err)) { logf("Import: %s", err.c_str()); return; }
     std::vector<std::string> paths;
@@ -566,7 +587,110 @@ void run_import() {
     push_mod_files_step("import over " + g.model_target.substr(g.model_target.rfind('/') + 1), before, paths, g.model_target);
     g.shown_dirty = true;
     g.show_import = false;
+    if (!sc.rig.anims.empty()) open_anim_import(g.model_target, g.import_file);  // (its animations next)
     open_anim(g.model_target);  // (to look at it)
+}
+
+// the animation import window, on a model and a glTF file
+void open_anim_import(const std::string &model, const std::string &file) {
+    if (!g.game) return;
+    std::string err;
+    GltfRig rig;
+    if (!load_gltf_rig(file, rig, err)) { logf("Import animation: %s", err.c_str()); return; }
+    if (rig.anims.empty()) { logf("Import animation: %s has no animations", file.c_str()); return; }
+    g.anim_rig = std::move(rig);
+    g.anim_file = file, g.anim_model = model;
+    g.anim_pick = 0, g.anim_target = 0;
+    g.anim_targets.clear();
+    std::vector<std::string> ms = model_motions(*g.game, model);
+    std::map<std::string, int> groups;  // (motion names without their number: the idles "defaultwait01_loop" ...)
+    for (const std::string &m : ms) {
+        std::string n = m.substr(m.rfind('/') + 1);
+        n.resize(n.size() - 6);
+        size_t k = n.find('_', n.find('_', n.find('_') + 1) + 1);  // ("pm0158_00_00_10000_defaultwait01_loop": after the number)
+        if (k != std::string::npos && (k = n.find('_', k + 1)) != std::string::npos) groups[n.substr(k + 1)]++;
+    }
+    for (const char *pref : {"defaultwait01_loop", "walk01_loop", "run01_loop"})  // (the common ones first)
+        if (groups.count(pref)) g.anim_targets.push_back(pref);
+    for (auto &[n, c] : groups)
+        if (c > 1 && std::find(g.anim_targets.begin(), g.anim_targets.end(), n) == g.anim_targets.end()) g.anim_targets.push_back(n);
+    g.anim_targets.push_back("all");
+    for (const std::string &m : ms) g.anim_targets.push_back(m);
+    g.show_anim_import = true;
+}
+
+void run_anim_import() {
+    if (!g.game || g.anim_targets.empty()) return;
+    std::string err;
+    AnimImportOptions ao;
+    ao.anim = g.anim_pick, ao.merge = g.anim_merge, ao.own_length = g.anim_own_length, ao.fps = g.anim_fps;
+    GltfRig rig = g.anim_rig;
+    if (g.import_scale != 1) scale_rig(rig, g.import_scale);
+    std::vector<std::string> targets = motion_targets(*g.game, g.anim_model, g.anim_targets[(size_t)g.anim_target]);
+    if (targets.empty()) { logf("Import animation: no motion matches"); return; }
+    std::vector<std::pair<std::string, Bytes>> files;
+    std::vector<std::string> notes;
+    if (!import_animation(*g.game, g.anim_model, rig, ao, targets, files, notes, err)) { logf("Import animation: %s", err.c_str()); return; }
+    std::vector<std::string> paths;
+    for (auto &[p, d] : files) paths.push_back(p), g.game->names().add(p);
+    g.game->refresh_names();
+    ModFiles before = mod_files(paths);
+    for (auto &[p, d] : files) {
+        int fi = g.game->find(fnv1a64(p));
+        if (fi < 0 || !g.game->write_mod(g.game->files()[(size_t)fi], d, err)) { logf("Import animation: not saved (%s): %s", p.c_str(), err.c_str()); return; }
+    }
+    for (size_t i = 0; i < notes.size() && i < 12; i++) logf("Import animation: %s", notes[i].c_str());
+    logf("Import animation: \"%s\" saved into the mod as %zu motion(s)", g.anim_rig.anims[(size_t)g.anim_pick].name.c_str(), files.size());
+    push_mod_files_step("animation into " + g.anim_model.substr(g.anim_model.rfind('/') + 1), before, paths, g.anim_model);
+    g.shown_dirty = true;
+    g.show_anim_import = false;
+    open_anim(g.anim_model);
+}
+
+void anim_import_window() {
+    if (!g.show_anim_import || !g.game) return;
+    ImGui::SetNextWindowSize(ImVec2(640, 330), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Import animation", &g.show_anim_import)) {
+        ImGui::TextWrapped("An animation of %s as motions of %s", g.anim_file.c_str(), g.anim_model.c_str());
+        auto anim_name = [](int i) {
+            const GltfAnimation &a = g.anim_rig.anims[(size_t)i];
+            char b[256];
+            std::snprintf(b, sizeof b, "%s (%.2f s, %zu channels)", a.name.c_str(), a.end - a.start, a.channels.size());
+            return std::string(b);
+        };
+        if (ImGui::BeginCombo("Animation", anim_name(g.anim_pick).c_str())) {
+            for (int i = 0; i < (int)g.anim_rig.anims.size(); i++)
+                if (ImGui::Selectable(anim_name(i).c_str(), i == g.anim_pick)) g.anim_pick = i;
+            ImGui::EndCombo();
+        }
+        auto target_name = [](int i) {
+            const std::string &t = g.anim_targets[(size_t)i];
+            if (t == "all") return std::string("every motion of the model");
+            if (t.find('/') == std::string::npos) return "every \"" + t + "\" (" + std::to_string(motion_targets(*g.game, g.anim_model, t).size()) + ")";
+            return t.substr(t.rfind('/') + 1);
+        };
+        if (!g.anim_targets.empty() && ImGui::BeginCombo("Replaces", target_name(g.anim_target).c_str())) {
+            for (int i = 0; i < (int)g.anim_targets.size(); i++)
+                if (ImGui::Selectable(target_name(i).c_str(), i == g.anim_target)) g.anim_target = i;
+            ImGui::EndCombo();
+        }
+        ui_tip("The model's motions (its .tracr list). The idles are \"defaultwait01_loop\": the game plays them when it stands");
+        ImGui::Checkbox("Keep the motion's other bones", &g.anim_merge);
+        ui_tip("Bones the file doesn't move keep the motion's own animation (a new tail wagging over the game's idle).\n"
+               "Off: only the file's bones are animated, the others stand at rest");
+        if (g.anim_merge) {
+            ImGui::SameLine();
+            ImGui::Checkbox("The file's length", &g.anim_own_length);
+            ui_tip("On: the motion lasts as long as the file's animation (the game's tracks loop under it).\n"
+                   "Off: the motion keeps its own length (walks keep their stride) and the file's animation loops over it");
+        }
+        ImGui::SetNextItemWidth(120);
+        ImGui::InputFloat("Frames per second (0: the motion's)", &g.anim_fps, 0, 0, "%.0f");
+        ImGui::TextDisabled("Bones are matched by name (a custom model's \"_cm\" bones first); Blender's bone axes don't matter.");
+        if (g.game->mod().empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "Open or make a mod first (File > New mod).");
+        else if (ImGui::Button("Import into the mod")) run_anim_import();
+    }
+    ImGui::End();
 }
 
 void import_window() {
@@ -580,6 +704,20 @@ void import_window() {
         ImGui::SetNextItemWidth(120);
         ImGui::InputFloat("Scale", &g.import_scale, 0.1f, 1, "%.3f");
         ImGui::Checkbox("Keep shapes the file doesn't replace", &g.import_keep);
+        ImGui::SeparatorText("Bones");
+        ImGui::RadioButton("The game's skeleton", &g.import_bones, 0);
+        ui_tip("Joints are matched to the game's bones by name; weights on joints it doesn't have go to the nearest one");
+        ImGui::SameLine();
+        ImGui::RadioButton("Add new bones", &g.import_bones, 1);
+        ui_tip("Joints the game's skeleton doesn't have (a tail, a cape...) are added to it as new bones, under their parent\n"
+               "in the file. The game's own motions leave them at rest; give them motion with Import animation");
+        ImGui::SameLine();
+        ImGui::RadioButton("Its own skeleton", &g.import_bones, 2);
+        ui_tip("A fully custom model: every joint of the file becomes a new bone (under \"origin\", so it moves with the model).\n"
+               "The game's bones stay (unused) for what the game looks up by name; one with a name the game has gets \"_cm\"");
+        ImGui::Checkbox("Use the file's textures", &g.import_textures);
+        ui_tip("The file's base colour pictures (PNG) become the materials' colour maps; their layer masks are cleared,\n"
+               "normal maps made flat and occlusion white (those were painted for the game's own UVs)");
         if (g.game->mod().empty()) ImGui::TextColored(ImVec4(1, .6f, .3f, 1), "Open or make a mod first (File > New mod).");
         else if (ImGui::Button("Import into the mod")) run_import();
     }
@@ -634,6 +772,7 @@ void apply_pending_folder() {
         return;
     }
     if (k == 11) { replace_texture(g.tex_target, f); return; }
+    if (k == 14) { open_anim_import(g.model_target, f); return; }
     if (k == 9) {  // import: options first
         g.import_file = f;
         g.show_import = true;
@@ -1370,6 +1509,13 @@ void inspector_panel() {
             g.model_target = f.path;
             SDL_ShowOpenFileDialog(import_cb, nullptr, g.win, flt, 2, nullptr, false);
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Import animation...")) {
+            static const SDL_DialogFileFilter flt[] = {{"glTF", "glb;gltf"}, {"All files", "*"}};
+            g.model_target = f.path;
+            SDL_ShowOpenFileDialog(anim_import_cb, nullptr, g.win, flt, 2, nullptr, false);
+        }
+        ui_tip("A glTF animation (from Blender...) as one of the model's motions - or all its idles, or every motion");
     }
     if (f.path.size() > 5 && f.path.compare(f.path.size() - 5, 5, ".bntx") == 0) {  // a texture: its picture
         if (ImGui::Button("Export PNG...")) ask_texture_export(f.path);
@@ -2007,6 +2153,25 @@ int main(int argc, char **argv) {
         }
         if (!std::strcmp(argv[i], "--event-phase")) events_show_phases(std::atoi(argv[i + 1]));  // (the i-th story phase)
     }
+    if (const char *ti = std::getenv("LS_TEST_IMPORT"); ti && g.game) {  // (tests: "<model>|<file>|<bones 0-2>|<textures 0/1>" - Import model)
+        std::vector<std::string> a;
+        for (std::string t = ti; !t.empty();) { size_t b = t.find('|'); a.push_back(t.substr(0, b)); t = b == std::string::npos ? "" : t.substr(b + 1); }
+        if (a.size() >= 4) {
+            g.model_target = a[0], g.import_file = a[1], g.import_bones = std::atoi(a[2].c_str()), g.import_textures = a[3] == "1";
+            run_import();
+        }
+    }
+    if (const char *ta = std::getenv("LS_TEST_ANIMIMPORT"); ta && g.game) {  // (tests: "<model>|<file>|<anim #>|<target>|<merge 0/1>|<own length 0/1>[|go]")
+        std::vector<std::string> a;
+        for (std::string t = ta; !t.empty();) { size_t b = t.find('|'); a.push_back(t.substr(0, b)); t = b == std::string::npos ? "" : t.substr(b + 1); }
+        if (a.size() >= 6) {
+            open_anim_import(a[0], a[1]);
+            g.anim_pick = std::atoi(a[2].c_str());
+            for (size_t i = 0; i < g.anim_targets.size(); i++) if (g.anim_targets[i] == a[3]) g.anim_target = (int)i;
+            g.anim_merge = a[4] == "1", g.anim_own_length = a[5] == "1";
+            if (a.size() > 6 && a[6] == "go") run_anim_import();
+        }
+    }
     if (std::getenv("LS_TEST_EVEDIT") && g.game) events_test_edit(*g.game);
     if (std::getenv("LS_TEST_SCRIPTEDIT") && g.game) events_test_scriptedit(*g.game);  // ("<script>|<method>|<lua file>")
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
@@ -2346,6 +2511,7 @@ int main(int argc, char **argv) {
         }
         new_mod_window();
         import_window();
+        anim_import_window();
         undo_stack().settle(!ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
         ImGui::Render();
         if (const char *tp = std::getenv("LS_TEST_PAINT"); tp && g.lv.is_open()) {  // (tests: "frame x z layer radius": painted then, textures loaded)
