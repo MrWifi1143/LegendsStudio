@@ -69,8 +69,10 @@ quests need nothing in the mod but their own files - `include("lib/quest.lua")` 
   game's, A between pages); Arceus - a dialogue box drawn on the overlay with the speaker's name (A for the next page;
   the player held meanwhile), as Arceus has no own-text window yet. The offer is a window (gui): the description, the
   first objective, the rewards, **Accept** / **Not now** (controller, mouse or keyboard).
-* **Progress per save**: the quest's state in the mod's storage (`moddata/<mod>/<save>.lua`): not started, on (which
-  step, collected spots, a catch's starting count, a wait's time left), ready to hand in, done. Kept as it changes.
+* **Progress per save**: the quest's state in the mod's per-save storage (`save_<n>/lzr_moddata/<mod>.lua`, inside the
+  save's own folder): not started, on (which step, collected spots, a catch's starting count, a wait's time left), ready
+  to hand in, done. It follows the game's save (the mod API's version 8): held until the game saves, written at the
+  save's commit - quit without saving and the quest is where the save has it, with the rewards it gave.
 * **The tracker**: a panel at the top right (title, objective, n/m) and a marker - a diamond over where to go with the
   metres to it, held at the screen's edge when it is off screen; a collect step's spots sparkle when near.
 * **The journal**: J on the keyboard, R + d-pad down on a controller, or `quest journal` in the console - the quests on
@@ -88,7 +90,5 @@ list entry keeps the native look where it is cheap.
 * Z-A: no bag count reader (item steps trust the player), no money command, no battles from a script.
 * Arceus: no clock reader (no time step), no own-text message window (the overlay box stands in).
 * The map: neither game's map shows the quest's marker (the tracker's marker is drawn over the game).
-* Progress is kept as it happens, not when the game saves: rewards given and then not saved by the game are gone,
-  while the quest stays done.
-* After Z-A's night / day change (an area load) the overlay's world-to-screen camera answers only once the camera moves
-  again: markers and bubbles are missing until then (runtime side, `bubble_world_to_screen`).
+* Z-A: a quest character made with the nearest townsperson's look (its own model's station gone, e.g. at night) once
+  crashed the game in its spawn (newnpc); seen once in a test, not traced.
