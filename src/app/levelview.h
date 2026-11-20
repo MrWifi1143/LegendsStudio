@@ -115,8 +115,10 @@ public:
     std::string ask_path;
     float ask_point[3] = {0, 0, 0};  // (PlayHere: the spot right-clicked)
     // marks drawn over the level: the mod's Lua townspeople (scriptpanel.cpp), their routes as lines
-    struct Mark { float p[3] = {0, 0, 0}; std::string text; std::vector<std::array<float, 3>> route; };
+    // (col: 0 the townspeople's blue, else ABGR; ring: a circle of that many metres around it - a quest's place)
+    struct Mark { float p[3] = {0, 0, 0}; std::string text; std::vector<std::array<float, 3>> route; uint32_t col = 0; float ring = 0; };
     void set_marks(std::vector<Mark> m) { marks_ = std::move(m); }
+    void set_quest_marks(std::vector<Mark> m) { quest_marks_ = std::move(m); }  // (the Quest Builder's: the quest open)
     const float *camera_target() const { return target_; }
     bool focus = false;  // (bring the Level window to the front next frame)
 
@@ -255,6 +257,7 @@ private:
     struct EvLabel { float p[3]; std::string text; };
     std::vector<EvLabel> ev_labels_;
     std::vector<Mark> marks_;
+    std::vector<Mark> quest_marks_;
     void build_events(Game &g);
     std::string pick_zone(float mx, float my, int w, int h);
     std::unique_ptr<EvPlayer> play_;

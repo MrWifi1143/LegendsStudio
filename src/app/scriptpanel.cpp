@@ -213,7 +213,16 @@ const char *lua_api_reference() {
         "  vec(x, y, z): + - * :len() :dist(b) :dist2d(b) :yaw_to(b) :ahead(yaw, d) :lerp(b, t)\n"
         "  include(\"lib/x.lua\")  log(...)  game.name (\"za\"/\"pla\")  game.dt  lua.stats()\n"
         "  game.work(name [, value]): a story value - Z-A SYS_WORK_PHASE, Arceus WPHA_STORY, \"flag:<name>\"\n"
-        "  The raw layer (research): hook(addr, fn), mem.*, on_frame(fn) - see contrib/legendslua/README.md\n";
+        "  The raw layer (research): hook(addr, fn), mem.*, on_frame(fn) - see contrib/legendslua/README.md\n"
+        "\n"
+        "QUESTS (the Quest Builder writes these; lib/quest.lua is built into the plugin)\n"
+        "  local quest = include(\"lib/quest.lua\")\n"
+        "  quest.define{id, title, description, giver = {name, pos, yaw, model}, npcs = {...}, area (Arceus),\n"
+        "               lines = {offer, accept, decline, progress, done, after, locked},\n"
+        "               steps = {{kind = \"talk\" | \"go\" | \"collect\" | \"catch\" | \"show\" | \"item\" | \"battle\" | \"time\" | \"wait\" | \"custom\", ...}},\n"
+        "               rewards = {items = {{id, n, name}}, pokemon = {{species, level}}, money}, requires = {story, quests}}\n"
+        "  quest.state(id) -> none / active / ready / done   quest.start / advance / complete / reset / track(id)   quest.journal()\n"
+        "  events quest_started / quest_step / quest_progress / quest_done   console: quests, quest start|next|done|reset <id>\n";
 }
 
 static const struct { const char *name, *text; } k_templates[] = {

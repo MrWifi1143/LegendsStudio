@@ -2193,7 +2193,7 @@ bool LevelView::window(Game &g) {
             dl->AddText(ImVec2(sx, sy), IM_COL32(255, 230, 160, 255), l.text.c_str());
         }
     }
-    if (!marks_.empty()) {  // (the mod's Lua townspeople: a dot, their name, their route)
+    if (!marks_.empty() || !quest_marks_.empty()) {  // (the mod's Lua townspeople: a dot, their name, their route; the quest's places)
         float view[16], proj[16], vp[16];
         view_proj(w, h, view, proj);
         mat_mul(proj, view, vp);
@@ -2206,16 +2206,29 @@ bool LevelView::window(Game &g) {
             return true;
         };
         dl->PushClipRect(at, ImVec2(at.x + w, at.y + h), true);
-        for (const Mark &m : marks_) {
+        for (const std::vector<Mark> *set : {&marks_, &quest_marks_})
+        for (const Mark &m : *set) {
             ImVec2 a, b;
+            ImU32 col = m.col ? m.col : IM_COL32(120, 220, 255, 255);
             for (size_t i = 0; i < m.route.size(); i++)
                 if (scr(m.route[i].data(), a) && scr(m.route[(i + 1) % m.route.size()].data(), b)) dl->AddLine(a, b, IM_COL32(120, 220, 255, 200), 2.0f);
+            if (m.ring > 0) {  // (its radius on the ground: 24 points round)
+                ImVec2 prev;
+                bool have = false;
+                for (int k = 0; k <= 24; k++) {
+                    float t = (float)k / 24 * 6.2831853f, q[3] = {m.p[0] + std::cos(t) * m.ring, m.p[1], m.p[2] + std::sin(t) * m.ring};
+                    ImVec2 c;
+                    bool ok = scr(q, c);
+                    if (ok && have) dl->AddLine(prev, c, (col & 0x00ffffffu) | 0xb0000000u, 2.0f);
+                    prev = c, have = ok;
+                }
+            }
             if (!scr(m.p, a)) continue;
-            dl->AddCircleFilled(a, 6, IM_COL32(120, 220, 255, 255));
+            dl->AddCircleFilled(a, 6, col);
             dl->AddCircle(a, 6, IM_COL32(0, 0, 0, 255));
             ImVec2 ts = ImGui::CalcTextSize(m.text.c_str());
             dl->AddRectFilled(ImVec2(a.x + 8, a.y - 10), ImVec2(a.x + 14 + ts.x, a.y - 6 + ts.y), IM_COL32(0, 0, 0, 160), 3);
-            dl->AddText(ImVec2(a.x + 11, a.y - 8), IM_COL32(160, 230, 255, 255), m.text.c_str());
+            dl->AddText(ImVec2(a.x + 11, a.y - 8), m.col ? m.col : IM_COL32(160, 230, 255, 255), m.text.c_str());
         }
         dl->PopClipRect();
     }

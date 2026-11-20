@@ -52,6 +52,7 @@
 #include "zaeventpanel.h"
 #include "questpanel.h"
 #include "scriptpanel.h"
+#include "questbuilder.h"
 #include "play.h"
 #include "formats/events.h"
 #include "formats/message.h"
@@ -840,6 +841,8 @@ void menu_bar(SDL_Window *win) {
         std::string here = sp < 0 ? "Play here (where the camera looks)"
                                   : "Play here at " + std::string(g.game->kind() == GameKind::ZA ? "phase " : "story ") + std::to_string(sp) + " (where the camera looks)";
         if (ImGui::MenuItem(here.c_str(), nullptr, false, g.lv.is_open())) play_game(g.lv.camera_target(), sp);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quest Builder")) quest_builder_open();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Add", g.game != nullptr && !g.busy)) {  // (new things where the level view's camera looks)
@@ -2120,7 +2123,7 @@ int main(int argc, char **argv) {
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
-    static std::string ini = Settings::dir() + "/layout10.ini";  // (10: Home, the editors' windows, Materials, NPCs, NPC, Events, Quests)
+    static std::string ini = Settings::dir() + "/layout11.ini";  // (11: Home, the editors' windows, Materials, NPCs, NPC, Events, Quests, Quest Builder)
     io.IniFilename = ini.c_str();
     bool first_layout = !fs::exists(ini);
     ImGui_ImplSDL3_InitForOpenGL(win, gl);
@@ -2405,6 +2408,7 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Events", center);
             ImGui::DockBuilderDockWindow("Quests", center);
             ImGui::DockBuilderDockWindow("Scripts", center);
+            ImGui::DockBuilderDockWindow("Quest Builder", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
@@ -2442,6 +2446,9 @@ int main(int argc, char **argv) {
                 scripts_window(*g.game, g.lv, lua_dir_of_mod());
                 static bool scripts_tested;
                 if (!scripts_tested && std::getenv("LS_TEST_SCRIPTS")) scripts_tested = true, scripts_test(*g.game, g.lv, lua_dir_of_mod());
+                quest_builder_window(*g.game, g.lv, lua_dir_of_mod(), [](const float *at) { play_game(at); });
+                static bool quests_tested;
+                if (!quests_tested && std::getenv("LS_TEST_QUESTS")) quests_tested = true, quest_builder_test(*g.game, g.lv, lua_dir_of_mod());
                 if (!ea.open_area.empty()) {
                     if (!g.lv.is_open() || g.lv.level()->scene_path != ea.open_area) open_level(ea.open_area);
                     g.lv.show_events(true);
