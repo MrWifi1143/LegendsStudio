@@ -147,6 +147,7 @@ bool load_model(Game &g, const std::string &path, Model &out, std::string &err) 
             part.count = mi.scalar<uint32_t>(0);
             part.first = first + mi.scalar<uint32_t>(1);
             part.material = mi.string(3);
+            part.shape = sh.string(0);
             if (part.first + part.count <= out.idx.size()) out.parts.push_back(part);
         }
     }

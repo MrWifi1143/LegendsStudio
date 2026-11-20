@@ -382,6 +382,7 @@ bool PokemonData::part(Game &g, int species, int form, NpcPart &out) {
     out = NpcPart();
     out.model = model;
     if (has(idle)) out.idle = idle;
+    if (g.kind() == GameKind::ZA && !out.idle.empty()) tracm_hidden(g, out.idle, out.hide);  // (its other ears and the like)
     return true;
 }
 

@@ -322,6 +322,38 @@ int main(int argc, char **argv) {
         if (!npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (const std::string &as : npc_data().assets())
             if (argc - a < 3 || as.find(argv[a + 2]) != std::string::npos) std::printf("%s %zu\n", as.c_str(), npc_data().look(g, as).size());
+    } else if (cmd == "zalook" && argc - a > 2) {  // zalook <asset | spawner id>: (Z-A) an NPC look's parts and the values its options give their materials
+        g.names().load_list(names_default());
+        g.refresh_names();
+        if (!npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string asset = argv[a + 2];
+        if (NpcInfo *n = npc_data().by_id(asset)) std::printf("%s: look %s\n", asset.c_str(), n->asset.c_str()), asset = n->asset;
+        for (const NpcPart &p : npc_data().look(g, asset)) {
+            std::printf("%s  (idle %s, body %s)\n", p.model.c_str(), p.idle.c_str(), p.body.c_str());
+            for (auto &[k, v] : p.ints) std::printf("   %s = %d\n", k.c_str(), v);
+            for (auto &[k, v] : p.vecs) std::printf("   %s = %.4f %.4f %.4f %.4f\n", k.c_str(), v[0], v[1], v[2], v[3]);
+            for (const std::string &h : p.hide) std::printf("   hidden %s\n", h.c_str());
+            for (const std::string &f : p.materials) std::printf("   materials %s\n", f.c_str());
+        }
+        if (asset == "all") {  // (zalook all: how many looks hide meshes / use a variation's own materials)
+            int n = 0, nh = 0, nm = 0;
+            std::map<std::string, int> hidden;
+            for (const std::string &as : npc_data().assets()) {
+                bool h = false, m = false;
+                for (const NpcPart &p : npc_data().look(g, as)) {
+                    for (const std::string &x : p.hide) if (x.find("_lod") == std::string::npos) h = true, hidden[x]++;
+                    m |= !p.materials.empty();
+                }
+                n++, nh += h, nm += m;
+                if ((h && nh <= 5) || (m && nm <= 5)) std::printf("   e.g. %s%s%s\n", as.c_str(), h ? " hides" : "", m ? " own materials" : "");
+            }
+            std::printf("%d looks: %d hide meshes, %d use a variation's own materials\n", n, nh, nm);
+            for (auto &[k, v] : hidden) if (v > 20) std::printf("   %s %d\n", k.c_str(), v);
+        }
+    } else if (cmd == "pkmodel" && argc - a > 2) {  // pkmodel <species> [form]: a Pokemon's model (the game's catalog)
+        NpcPart p;
+        if (!pokemon_data().part(g, std::atoi(argv[a + 2]), argc - a > 3 ? std::atoi(argv[a + 3]) : 0, p)) { std::fprintf(stderr, "no model\n"); return 1; }
+        std::printf("%s\n", p.model.c_str());
     } else if (cmd == "zaevrun" && argc - a > 2) {  // zaevrun <event> [max frames]: the event played in the editor's Lua 5.4, what it does printed
         ZaLua &z = za_lua();
         if (!z.load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

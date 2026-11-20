@@ -13,6 +13,7 @@ namespace ls {
 struct MeshPart {
     uint32_t first = 0, count = 0;  // indices
     std::string material;
+    std::string shape;  // (the .trmsh shape it comes from: "body_mesh_shape")
 };
 
 struct Model {
