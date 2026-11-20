@@ -109,10 +109,14 @@ public:
     std::string want_model;  // ("Edit model" pressed: main opens it in the animation editor)
     bool zone_clicked = false;  // (an event zone was clicked: main brings the Events panel forward)
     // the right-click menu's requests, carried out by main (file dialogs, the other editors)
-    enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile, PlayHere };
+    // (LuaNpc: Z-A's Add > NPC - a new townsperson written into the mod's Lua, ask_point, ask_path the NPC data it looks like)
+    enum class Ask { None, Materials, ExportModel, ImportModel, ExportTexture, ReplaceTexture, ShowFile, PlayHere, LuaNpc };
     Ask ask = Ask::None;
     std::string ask_path;
     float ask_point[3] = {0, 0, 0};  // (PlayHere: the spot right-clicked)
+    // marks drawn over the level: the mod's Lua townspeople (scriptpanel.cpp), their routes as lines
+    struct Mark { float p[3] = {0, 0, 0}; std::string text; std::vector<std::array<float, 3>> route; };
+    void set_marks(std::vector<Mark> m) { marks_ = std::move(m); }
     const float *camera_target() const { return target_; }
     bool focus = false;  // (bring the Level window to the front next frame)
 
@@ -250,6 +254,7 @@ private:
     std::vector<EvBox> ev_boxes_;  // (this level's zones, for picking and labels)
     struct EvLabel { float p[3]; std::string text; };
     std::vector<EvLabel> ev_labels_;
+    std::vector<Mark> marks_;
     void build_events(Game &g);
     std::string pick_zone(float mx, float my, int w, int h);
     std::unique_ptr<EvPlayer> play_;
