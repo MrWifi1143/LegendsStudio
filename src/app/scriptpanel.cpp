@@ -170,7 +170,7 @@ const char *lua_api_reference() {
         "  n:walk_to(pos [, run])   n:run_to(pos)   n:walk_route({p1, p2, ...}, {loop = true, wait = 2, start = 1})\n"
         "  n:pause() / n:resume() (a route)   n:stop()   n:set_pos(pos [, yaw])   n:face(yaw or pos)   n:face_player()   n:remove()\n"
         "  n:pos()  n:yaw()  n:state() -> waiting / coming / up / walking / removed   n:dist() (to the player)\n"
-        "  n:say(text)   n.name   n.data (yours)   n.near_radius (metres, for \"near\")\n"
+        "  n:say(text [, sec]): a speech bubble over its head   n.name   n.data (yours)   n.near_radius (metres, for \"near\")\n"
         "  n:anim(name, value)  n:trigger(name): its animation's parameters - Z-A sit_bool + sit_int 1/2 sits it,\n"
         "      false / 0 stands it up; Arceus set_squat_bool crouches\n"
         "  n:play_once(n): its once-action n (once_action_int + once_action_trigger) - a new motion put there with motionadd\n"
@@ -209,6 +209,8 @@ const char *lua_api_reference() {
         "MORE\n"
         "  timer.after(sec, fn)  timer.every(sec, fn)  timer.cancel(id)\n"
         "  ui.notify(text [, sec])   ui.message(text) / ui.say(npc or name, text): Z-A the game's own window (A closes it)\n"
+        "  ui.bubble(target, text [, sec [, {height = m}]]) -> id: a speech bubble over a character, a Pokemon, \"player\",\n"
+        "    a Z-A object's name or a spot (follows it; 100 characters; the same target's replaced)   ui.bubble_hide(id or target)\n"
         "  cmd.add(name, fn, help): a console command (<game folder>/lua_cmd, a line \"name args\")\n"
         "  vec(x, y, z): + - * :len() :dist(b) :dist2d(b) :yaw_to(b) :ahead(yaw, d) :lerp(b, t)\n"
         "  include(\"lib/x.lua\")  log(...)  game.name (\"za\"/\"pla\")  game.dt  lua.stats()\n"
@@ -234,7 +236,7 @@ static const struct { const char *name, *text; } k_templates[] = {
      "  end\n"
      "end\n"
      "timer.every(1, setup)\n"},
-    {"Talk + notice", "-- %s\n\non(\"talk\", function(n)\n  n:face_player()\n  n:say(\"Hello, I'm \" .. n.name)\nend)\n"},
+    {"Talk + bubble", "-- %s\n\non(\"talk\", function(n)\n  n:face_player()\n  n:say(\"Hello, I'm \" .. n.name)\nend)\n"},
     {"Console command",
      "-- %s\n\ncmd.add(\"here\", function()\n  local p = player.pos()\n  ui.notify(p and tostring(p) or \"no player yet\")\nend, \"where the player is\")\n"},
 };
