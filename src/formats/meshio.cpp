@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 
 #include "../fb/builder.h"
 #include "../fb/flatbuf.h"
+#include "../fb/raw.h"
 #include "model.h"
+#include "rig.h"
 
 namespace ls {
 
@@ -254,6 +257,44 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
     fb::WNode root;
     root.tables(1, bufs);
     mbf = fb::build(root);
+    // joints the shapes now use that their influence lists don't name (new bones): the .trmsh rebuilt with every
+    // skinned shape's list worked out again ({joint, weight sum}, the heaviest first, as the game's files have them)
+    std::vector<std::vector<std::pair<uint32_t, float>>> lists(m.shapes.size());
+    bool rebuild = false;
+    for (size_t si = 0; si < m.shapes.size(); si++) {
+        const Shape &s = m.shapes[si];
+        const std::vector<float> *ji = s.find(7), *jw = s.find(8);
+        if (!ji || !jw || s.influences.empty()) continue;
+        std::map<uint32_t, float> sum;
+        for (uint32_t v = 0; v < s.nverts; v++)
+            for (int c = 0; c < 4; c++) if ((*jw)[v * 4 + c] > 0) sum[(uint32_t)(*ji)[v * 4 + c]] += (*jw)[v * 4 + c];
+        for (auto &[j, w] : sum) {
+            bool listed = false;
+            for (const Influence &in : s.influences) listed |= in.joint == j;
+            rebuild |= !listed;
+            lists[si].emplace_back(j, w);
+        }
+        std::stable_sort(lists[si].begin(), lists[si].end(), [](auto &a, auto &b) { return a.second > b.second; });
+    }
+    if (rebuild) {
+        fb::Table mr = fb::Table::root(fb::Buf{msh.data(), msh.size()});
+        fb::NodeP r = fb::raw_read(mr, trmsh_shape());
+        fb::Field *shapes = fb::raw_field(*r, 1);
+        if (!shapes || shapes->tables.size() != m.shapes.size()) { err = m.msh_path + ": its shapes changed"; return false; }
+        for (size_t si = 0; si < m.shapes.size(); si++) {
+            if (lists[si].empty()) continue;
+            std::vector<fb::NodeP> infl;
+            for (auto &[j, w] : lists[si]) {
+                fb::NodeP n = fb::node();
+                n->u32(0, j).f32(1, w);
+                infl.push_back(n);
+            }
+            fb::Field f;
+            f.kind = fb::Field::Tables, f.id = 10, f.tables = std::move(infl);
+            fb::raw_set(*shapes->tables[si], f);
+        }
+        msh = fb::build(*r);
+    }
     return true;
 }
 

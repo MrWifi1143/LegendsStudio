@@ -7,6 +7,8 @@
 //   - within a shape, to the part using the material of the same name, else its first part
 //   - skin weights by joint name (the skeleton's bone, or its nearest parent that is a joint); an unskinned mesh on
 //     a skinned shape follows the joint nearest each vertex
+//   - new bones (ImportOptions::bones, formats/rig.h): the skeleton (.trskl) written with them after its own; the
+//     shapes' influence lists name the joints they now use
 #pragma once
 #include <string>
 #include <utility>
@@ -19,12 +21,30 @@ namespace ls {
 struct ImportOptions {
     float scale = 1;
     bool keep_unmatched = false;
+    // the file's joints: 0 matched to the game skeleton's bones by name (others' weights go to the nearest joint),
+    // 1 those the skeleton lacks ADDED as new bones (under their parent in the file, else "origin"), 2 its own
+    // skeleton: every joint a new bone (a fully custom model; the game's bones stay, unused, for what the game looks up
+    // by name - a name the game already has gets "_cm")
+    int bones = 0;
+    std::string attach;     // (new bones without a parent of their own: under this bone; "" = "origin", else the root)
+    std::string skeleton, motions;  // (formats/rig.h RigFiles: "" = found - an Arceus character part's body / motion set)
+    bool shared_body = false;       // (new bones for a part with no skeleton of its own: into the shared body anyway)
+    bool no_new_part = false;       // (Arceus: refuse instead of giving such a part a skeleton of its own)
+    int flat_new = -1;      // new bones only right under the game's own bones (1), chained as in the file (0), -1: as the
+                            // game needs it - flat in Arceus (it poses new-under-new bones wrongly), chained in Z-A
+    bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks
+                            // cleared, normal maps flat and occlusion white: those were painted for the game's uvs)
 };
 
 struct ImportResult {
     std::vector<std::pair<std::string, Bytes>> files;  // game path -> new contents
     std::vector<std::string> notes;
+    // (Arceus: the part got a skeleton of its own - once the files are in the mod, it needs a motion set of its own
+    // listed for its characters (rig.h make_part_set): without one the game hangs at the title)
+    bool needs_part_set = false;
 };
+// after an import's files are written: what it still needs (the new part's motion set), into the mod
+bool finish_import(Game &g, const std::string &trmdl, const ImportResult &r, std::vector<std::string> &notes, std::string &err);
 
 bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, const ImportOptions &opt, ImportResult &out,
                   std::string &err);

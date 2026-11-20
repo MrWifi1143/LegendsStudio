@@ -24,6 +24,8 @@ public:
     bool open(const std::string &romfs, std::string &err);
     const std::vector<TrinityEntryInfo> &files() const { return files_; }
     const std::vector<std::string> &packs() const { return pack_names_; }
+    uint64_t pack_offset(uint32_t i) const { return i < packs_.size() ? packs_[i].offset : 0; }  // (in data.trpfs)
+    uint64_t pack_size(uint32_t i) const { return i < packs_.size() ? packs_[i].size : 0; }
     bool has(uint64_t hash) const { return index_.count(hash) != 0; }
     // the file's bytes, decompressed; false with err when it can't be read (Oodle without a decoder, damage)
     bool read(uint64_t hash, Bytes &out, std::string &err, Codec *codec = nullptr);

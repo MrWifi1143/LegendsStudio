@@ -51,11 +51,16 @@ public:
     void set_mod(const std::string &mod_romfs);  // "" none (Arceus: the mod's own new loose files listed too)
     int add_file(const std::string &path);       // (a new file of the mod's, listed: its files() index)
     const std::string &mod() const { return mod_; }
+    const TrinityFs &trinity() const { return trinity_; }  // (Z-A)
     bool read(const FileRef &f, Bytes &out, std::string &err);
+    bool read_original(const FileRef &f, Bytes &out, std::string &err);  // (the game's own copy, whatever the mod has)
     bool write_mod(const FileRef &f, const Bytes &data, std::string &err);
     // PLA: new files (full RomFS paths, beside sibling - an existing file of the same folder) into the mod's copy of
     // sibling's .gfpak
     bool add_mod_files(const std::string &sibling, const std::vector<std::pair<std::string, Bytes>> &files, std::string &err);
+    // a file into the mod: the game's own replaced, a new one added (beside sibling in its pack, or loose - Z-A's
+    // file index updated)
+    bool put_mod_file(const std::string &sibling, const std::string &path, const Bytes &data, std::string &err);
     // the mod's copy of f dropped: the game's own file again (a .gfpak entry: put back as it was in the mod's pack)
     bool revert_mod(const FileRef &f, std::string &err);
     std::string mod_path(const FileRef &f) const;  // the file write_mod writes for it (a .gfpak entry: its pack); "" none  // (needs a path and an active mod)
@@ -75,6 +80,7 @@ private:
     std::string romfs_, mod_;
     TrinityFs trinity_;
     struct Container { std::string path; Gfpak pak; };
+    void index_mod_pack(int container);  // (the entries a mod's copy of a pack has beyond the game's: listed as extra files)
     std::vector<std::unique_ptr<Container>> containers_;
     std::vector<FileRef> files_;
     std::unordered_set<uint64_t> hashes_;

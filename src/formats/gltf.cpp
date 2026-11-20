@@ -14,6 +14,7 @@
 #include "texture.h"
 #include "meshio.h"
 #include "model.h"
+#include "rig.h"
 #include "skeleton.h"
 
 namespace ls {
@@ -100,12 +101,21 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     if (!read_mesh(g, mf.meshes[0], mesh, err)) return false;
     Skeleton sk;
     bool skinned_model = false;
-    if (!mf.skeleton.empty()) {
-        int si = g.find(fnv1a64(mf.skeleton));
-        Bytes sb;
+    {  // (a character's part: the body's skeleton - with the part's own attached, when it has one)
+        RigFiles rf = rig_files(g, trmdl);
         std::string e2;
-        if (si >= 0 && g.read(g.files()[si], sb, e2) && sk.parse(sb, e2) && !sk.bones.empty()) skinned_model = true;
+        if (!rf.skeleton.empty() && rig_skeleton(g, rf, sk, nullptr, e2) && !sk.bones.empty()) skinned_model = true;
     }
+    // the palette slots that have a bone (a part's attached skeleton leaves gaps - other parts' slots): the skin's
+    // joints, in order; blend indices renumbered to them
+    std::vector<int> slot_joint;
+    std::vector<size_t> skin_slots;
+    if (skinned_model)
+        for (size_t k = 0; k < sk.inverse_bind.size(); k++) {
+            bool has = k < sk.joint_bone.size() && sk.joint_bone[k] >= 0;
+            slot_joint.push_back(has ? (int)skin_slots.size() : 0);
+            if (has) skin_slots.push_back(k);
+        }
     BinWriter w;
     std::map<std::string, int> mats;
     std::vector<std::string> mat_order;
@@ -134,10 +144,10 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
         nnodes = (int)sk.bones.size();
     }
     int ibm = -1;
-    size_t nj = skinned_model ? sk.inverse_bind.size() : 0;
+    size_t nj = skinned_model ? skin_slots.size() : 0;
     if (nj) {
         std::vector<float> m(nj * 16);
-        for (size_t j = 0; j < nj; j++) std::memcpy(&m[j * 16], sk.inverse_bind[j].data(), 64);
+        for (size_t j = 0; j < nj; j++) std::memcpy(&m[j * 16], sk.inverse_bind[skin_slots[j]].data(), 64);
         ibm = w.acc(w.view(m.data(), m.size() * 4, 0), 5126, nj, "MAT4");
     }
     int nmeshes = 0;
@@ -179,7 +189,8 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
                 for (int c = 0; c < 4; c++) {
                     uint32_t j = (uint32_t)(*ji)[v * 4 + c];
                     float x = (*jw)[v * 4 + c];
-                    if (j >= nj) j = 0, x = 0;
+                    if (j >= slot_joint.size() || (j && !slot_joint[j] && (j >= sk.joint_bone.size() || sk.joint_bone[j] < 0))) j = 0, x = 0;
+                    else j = (uint32_t)slot_joint[j];
                     j4[v * 4 + c] = (uint16_t)j, w4[v * 4 + c] = x, sum += x;
                 }
                 if (sum <= 0) w4[v * 4] = 1, sum = 1;
@@ -319,10 +330,7 @@ bool export_gltf(Game &g, const std::string &trmdl, const std::string &out_file,
     if (used_transform) j += ",\"extensionsUsed\":[\"KHR_texture_transform\"]";
     if (nj) {
         j += ",\"skins\":[{\"inverseBindMatrices\":" + std::to_string(ibm) + ",\"joints\":[";
-        for (size_t k = 0; k < nj; k++) {
-            int b = k < sk.joint_bone.size() ? sk.joint_bone[k] : -1;
-            j += (k ? "," : "") + std::to_string(b >= 0 ? b : 0);
-        }
+        for (size_t k = 0; k < nj; k++) j += (k ? "," : "") + std::to_string(sk.joint_bone[skin_slots[k]]);
         j += "]}]";
     }
     j += ",\"buffers\":[{\"byteLength\":" + std::to_string(w.bin.size()) + (glb ? "" : ",\"uri\":" + json_escape(bin_name)) + "}]";
@@ -372,6 +380,7 @@ std::string b64decode(const std::string &s) {
 
 struct GltfFile {
     Json j;
+    std::string dir;  // (the file's folder: images beside it)
     std::vector<Bytes> buffers;
     std::vector<std::string> warnings;
 
@@ -433,10 +442,10 @@ struct GltfFile {
 
 }  // namespace
 
-bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
+// the JSON and its buffers
+static bool open_gltf(const std::string &file, GltfFile &gf, std::string &err) {
     Bytes raw;
     if (!read_file(file, raw)) { err = "can't read " + file; return false; }
-    GltfFile gf;
     std::string text;
     Bytes glb_bin;
     bool glb = raw.size() >= 12 && !std::memcmp(raw.data(), "glTF", 4);
@@ -452,6 +461,7 @@ bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
         }
     } else text.assign((const char *)raw.data(), raw.size());
     if (!Json::parse(text, gf.j, err)) { err = file + ": " + err; return false; }
+    gf.dir = dir_of(file);
     const Json &j = gf.j;
     for (size_t i = 0; i < j["buffers"].size(); i++) {
         const Json &b = j["buffers"][i];
@@ -471,6 +481,16 @@ bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
         }
         gf.buffers.push_back(std::move(data));
     }
+    return true;
+}
+
+static void read_rig(GltfFile &gf, GltfRig &rig);
+
+bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
+    GltfFile gf;
+    if (!open_gltf(file, gf, err)) return false;
+    const Json &j = gf.j;
+    read_rig(gf, out.rig);
     // node world matrices (from every scene's roots; nodes no scene holds as identity-parented)
     size_t nn = j["nodes"].size();
     std::vector<std::vector<float>> world(nn, std::vector<float>(16, 0));
@@ -595,6 +615,170 @@ bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
     if (out.prims.empty()) { err = file + ": no triangle meshes in it"; return false; }
     for (const std::string &w : gf.warnings) out.warnings.push_back(w);
     return true;
+}
+
+
+// ---- glTF rig: nodes, animations, images ----
+
+static std::string uri_path(const std::string &dir, const std::string &uri) {
+    std::string path = dir;
+    for (size_t k = 0; k < uri.size(); k++)  // (%20 and the like)
+        if (uri[k] == '%' && k + 2 < uri.size()) path += (char)std::strtol(uri.substr(k + 1, 2).c_str(), nullptr, 16), k += 2;
+        else path += uri[k];
+    return path;
+}
+
+static void read_rig(GltfFile &gf, GltfRig &rig) {
+    const Json &j = gf.j;
+    size_t nn = j["nodes"].size();
+    rig.nodes.assign(nn, GltfRigNode());
+    for (size_t i = 0; i < nn; i++) {
+        const Json &n = j["nodes"][i];
+        GltfRigNode &r = rig.nodes[i];
+        r.name = n["name"].string();
+        if (r.name.empty()) r.name = "node" + std::to_string(i);
+        if (n["matrix"].size() == 16) {
+            float m[16];
+            for (int k = 0; k < 16; k++) m[k] = (float)n["matrix"][(size_t)k].number();
+            mat_decompose(m, r.s, r.r, r.t);
+        } else {
+            for (int k = 0; k < 3 && n["translation"].size() == 3; k++) r.t[k] = (float)n["translation"][(size_t)k].number();
+            for (int k = 0; k < 4 && n["rotation"].size() == 4; k++) r.r[k] = (float)n["rotation"][(size_t)k].number();
+            for (int k = 0; k < 3 && n["scale"].size() == 3; k++) r.s[k] = (float)n["scale"][(size_t)k].number();
+        }
+        for (size_t k = 0; k < n["children"].size(); k++) {
+            int c = n["children"][k].integer();
+            if (c >= 0 && c < (int)nn) rig.nodes[(size_t)c].parent = (int)i;
+        }
+    }
+    std::vector<bool> done(nn, false);
+    std::function<void(size_t)> solve = [&](size_t i) {
+        if (done[i]) return;
+        done[i] = true;
+        GltfRigNode &r = rig.nodes[i];
+        float l[16];
+        mat_compose(r.s, r.r, r.t, l);
+        if (r.parent >= 0) {
+            solve((size_t)r.parent);
+            mat_mul(rig.nodes[(size_t)r.parent].world, l, r.world);
+        } else std::memcpy(r.world, l, 64);
+    };
+    for (size_t i = 0; i < nn; i++) solve(i);
+    for (size_t s = 0; s < j["skins"].size(); s++)
+        for (size_t k = 0; k < j["skins"][s]["joints"].size(); k++) {
+            int jn = j["skins"][s]["joints"][k].integer();
+            if (jn >= 0 && jn < (int)nn) rig.nodes[(size_t)jn].joint = true;
+        }
+    for (size_t a = 0; a < j["animations"].size(); a++) {
+        const Json &an = j["animations"][a];
+        GltfAnimation ga;
+        ga.name = an["name"].string();
+        if (ga.name.empty()) ga.name = "animation" + std::to_string(a);
+        bool first = true;
+        for (size_t c = 0; c < an["channels"].size(); c++) {
+            const Json &ch = an["channels"][c];
+            const Json &tg = ch["target"];
+            const std::string &path = tg["path"].string();
+            int pk = path == "translation" ? 0 : path == "rotation" ? 1 : path == "scale" ? 2 : -1;
+            int node = tg["node"].integer(-1);
+            if (pk < 0 || node < 0 || node >= (int)nn) continue;
+            const Json &sm = an["samplers"][(size_t)ch["sampler"].integer()];
+            GltfChannel gc;
+            gc.node = node, gc.path = pk;
+            const std::string &ip = sm["interpolation"].string();
+            gc.interp = ip == "STEP" ? 1 : ip == "CUBICSPLINE" ? 2 : 0;
+            int comps = 0, vc = 0;
+            if (!gf.read(sm["input"].integer(), gc.times, comps) || comps != 1 || !gf.read(sm["output"].integer(), gc.values, vc)) continue;
+            if (vc != (pk == 1 ? 4 : 3) || gc.times.empty() || gc.values.size() != gc.times.size() * (size_t)vc * (gc.interp == 2 ? 3 : 1)) continue;
+            if (first) ga.start = gc.times.front(), ga.end = gc.times.back(), first = false;
+            ga.start = std::min(ga.start, gc.times.front()), ga.end = std::max(ga.end, gc.times.back());
+            ga.channels.push_back(std::move(gc));
+        }
+        if (!ga.channels.empty()) rig.anims.push_back(std::move(ga));
+    }
+    for (size_t i = 0; i < j["images"].size(); i++) {
+        const Json &im = j["images"][i];
+        GltfImage gi;
+        gi.name = im["name"].string(), gi.mime = im["mimeType"].string();
+        const std::string &uri = im["uri"].string();
+        if (im.has("bufferView")) {
+            const Json &v = j["bufferViews"][(size_t)im["bufferView"].integer()];
+            int bi = v["buffer"].integer(0);
+            size_t off = (size_t)v["byteOffset"].number(), len = (size_t)v["byteLength"].number();
+            if (bi >= 0 && bi < (int)gf.buffers.size() && off + len <= gf.buffers[(size_t)bi].size())
+                gi.data.assign(gf.buffers[(size_t)bi].begin() + (long)off, gf.buffers[(size_t)bi].begin() + (long)(off + len));
+        } else if (uri.rfind("data:", 0) == 0) {
+            size_t c = uri.find(',');
+            std::string d = b64decode(c == std::string::npos ? "" : uri.substr(c + 1));
+            gi.data.assign(d.begin(), d.end());
+        } else if (!uri.empty()) {
+            read_file(uri_path(gf.dir, uri), gi.data);
+            if (gi.name.empty()) gi.name = uri;
+        }
+        rig.images.push_back(std::move(gi));
+    }
+    for (size_t m = 0; m < j["materials"].size(); m++) {
+        const Json &mt = j["materials"][m];
+        int img = -1;
+        const Json &bt = mt["pbrMetallicRoughness"]["baseColorTexture"];
+        if (bt.has("index")) {
+            const Json &tx = j["textures"][(size_t)bt["index"].integer()];
+            if (tx.has("source")) img = tx["source"].integer(-1);
+        }
+        rig.material_image.emplace_back(mt["name"].string(), img);
+    }
+}
+
+bool load_gltf_rig(const std::string &file, GltfRig &out, std::string &err) {
+    GltfFile gf;
+    if (!open_gltf(file, gf, err)) return false;
+    out = GltfRig();
+    read_rig(gf, out);
+    return true;
+}
+
+int GltfRig::find(const std::string &name) const {
+    for (size_t i = 0; i < nodes.size(); i++) if (nodes[i].name == name) return (int)i;
+    return -1;
+}
+
+static void lerp_key(const GltfChannel &c, float time, int n, float *o) {
+    size_t k = c.times.size(), stride = (size_t)n * (c.interp == 2 ? 3 : 1), mid = c.interp == 2 ? (size_t)n : 0;
+    if (time <= c.times.front() || k == 1) { std::memcpy(o, &c.values[mid], (size_t)n * 4); return; }
+    if (time >= c.times.back()) { std::memcpy(o, &c.values[(k - 1) * stride + mid], (size_t)n * 4); return; }
+    size_t i = 0;
+    while (i + 2 < k && c.times[i + 1] <= time) i++;
+    float t0 = c.times[i], t1 = c.times[i + 1], dt = t1 - t0, a = dt > 0 ? (time - t0) / dt : 0;
+    const float *p0 = &c.values[i * stride + mid], *p1 = &c.values[(i + 1) * stride + mid];
+    if (c.interp == 1) { std::memcpy(o, p0, (size_t)n * 4); return; }
+    if (c.interp == 2) {  // Hermite: value, out-tangent of key i; in-tangent, value of key i + 1
+        const float *b0 = &c.values[i * stride + 2 * (size_t)n], *a1 = &c.values[(i + 1) * stride];
+        float a2 = a * a, a3 = a2 * a;
+        for (int q = 0; q < n; q++)
+            o[q] = (2 * a3 - 3 * a2 + 1) * p0[q] + (a3 - 2 * a2 + a) * dt * b0[q] + (-2 * a3 + 3 * a2) * p1[q] + (a3 - a2) * dt * a1[q];
+    } else if (n == 4) {  // slerp
+        float d = p0[0] * p1[0] + p0[1] * p1[1] + p0[2] * p1[2] + p0[3] * p1[3], s1 = 1;
+        if (d < 0) d = -d, s1 = -1;
+        float wa = 1 - a, wb = a;
+        if (d < 0.9995f) {
+            float th = std::acos(std::min(d, 1.0f)), sn = std::sin(th);
+            wa = std::sin((1 - a) * th) / sn, wb = std::sin(a * th) / sn;
+        }
+        for (int q = 0; q < 4; q++) o[q] = wa * p0[q] + wb * s1 * p1[q];
+    } else
+        for (int q = 0; q < n; q++) o[q] = p0[q] * (1 - a) + p1[q] * a;
+    if (n == 4) {
+        float l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2] + o[3] * o[3]);
+        for (int q = 0; q < 4; q++) o[q] = l > 0 ? o[q] / l : (q == 3);
+    }
+}
+
+void GltfRig::local_at(int node, int anim, float time, float t[3], float r[4], float s[3]) const {
+    const GltfRigNode &n = nodes[(size_t)node];
+    std::memcpy(t, n.t, 12), std::memcpy(r, n.r, 16), std::memcpy(s, n.s, 12);
+    if (anim < 0 || anim >= (int)anims.size()) return;
+    for (const GltfChannel &c : anims[(size_t)anim].channels)
+        if (c.node == node) lerp_key(c, time, c.path == 1 ? 4 : 3, c.path == 0 ? t : c.path == 1 ? r : s);
 }
 
 // ---- OBJ import ----

@@ -124,7 +124,26 @@ void Game::set_mod(const std::string &mod_romfs) {
             std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
             if (!ec && rel.find(".gfpak") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
         }
+    if (!mod_.empty())
+        for (size_t c = 0; c < containers_.size(); c++) index_mod_pack((int)c);
     refresh_names();
+}
+
+void Game::index_mod_pack(int c) {
+    std::error_code ec;
+    const std::string mp = mod_ + "/" + containers_[(size_t)c]->path;
+    if (mod_.empty() || !fs::exists(mp, ec)) return;
+    Gfpak pk;
+    std::string err;
+    if (!pk.open(mp, err)) return;
+    const std::vector<GfpakEntry> &es = pk.entries();
+    for (size_t i = containers_[(size_t)c]->pak.entries().size(); i < es.size(); i++) {  // (added entries come after the game's)
+        if (find(es[i].path_hash) >= 0) continue;
+        FileRef f;
+        f.hash = es[i].path_hash, f.container = c, f.index = (uint32_t)i, f.extra = true, f.modded = true;
+        files_.push_back(f);
+        index_.emplace(f.hash, (int)files_.size() - 1);
+    }
 }
 
 int Game::add_file(const std::string &path) {
@@ -176,6 +195,14 @@ bool Game::read(const FileRef &f, Bytes &out, std::string &err) {
     return true;
 }
 
+bool Game::read_original(const FileRef &f, Bytes &out, std::string &err) {
+    if (f.extra) { err = "a file only the mod has"; return false; }
+    if (f.container >= 0) return containers_[f.container]->pak.read(f.index, out, err);
+    if (kind_ == GameKind::ZA) return trinity_.read(f.hash, out, err);
+    if (!read_file(romfs_ + "/" + f.path, out)) { err = "can't read " + f.path; return false; }
+    return true;
+}
+
 std::string Game::mod_path(const FileRef &f) const {
     if (mod_.empty()) return "";
     if (f.container >= 0) return mod_ + "/" + containers_[f.container]->path;
@@ -212,6 +239,26 @@ bool Game::add_mod_files(const std::string &sibling, const std::vector<std::pair
     }
     if (!Gfpak::add_entries(pk, fnv1a64(sibling), add, err)) return false;
     if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }
+    index_mod_pack(files_[(size_t)si].container);
+    refresh_names();
+    return true;
+}
+
+bool Game::put_mod_file(const std::string &sibling, const std::string &path, const Bytes &data, std::string &err) {
+    int fi = find(fnv1a64(path));
+    if (fi >= 0) return write_mod(files_[(size_t)fi], data, err);
+    int si = find(fnv1a64(sibling));
+    if (si >= 0 && files_[(size_t)si].container >= 0) {
+        if (!add_mod_files(sibling, {{path, data}}, err)) return false;
+    } else {
+        if (mod_.empty()) { err = "no mod is open"; return false; }
+        std::error_code ec;
+        fs::create_directories(fs::path(mod_ + "/" + path).parent_path(), ec);
+        if (!write_file(mod_ + "/" + path, data.data(), data.size())) { err = "can't write " + path; return false; }
+        if (kind_ == GameKind::ZA && !update_mod_trpfd(err)) return false;
+    }
+    names().add(path);
+    refresh_names();
     return true;
 }
 

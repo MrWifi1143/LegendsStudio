@@ -106,6 +106,10 @@ public:
     std::vector<TalkLine> talk_arceus(const std::string &npc_name) const;  // Arceus: an NPC's lines, by name
     std::vector<NpcPart> look(Game &g, const std::string &asset);   // the models that make it up
     std::vector<NpcPart> arceus_look(uint64_t chara) const;         // Arceus: a character's, by its hash
+    const NpcPart *arceus_part(const std::string &model) const;       // Arceus: a character that wears this model (its body, idle)
+    std::vector<const NpcPart *> arceus_parts(const std::string &model) const;  // (every character's that wears it)
+    std::vector<NpcPart> za_parts(Game &g, const std::string &model);  // Z-A: every look's part that is this model (all looks read once)
+    std::vector<std::string> models_on_body(Game &g, const std::string &body);  // (every part model worn on that body skeleton)
     uint64_t arceus_name(uint64_t chara) const;                     // (its name's namelist label hash; 0 unknown)
     // Arceus: who an NPC is, for its lines' name box - its own name label (npc.bin field 3) or its character's
     uint64_t arceus_speaker(uint64_t name_label, uint64_t chara) const { return name_label ? name_label : arceus_name(chara); }
@@ -140,6 +144,8 @@ private:
     std::string idle_in(Game &g, const std::string &dir);
     std::string idle_of(Game &g, const std::string &tracn);
     std::map<uint64_t, std::vector<NpcPart>> arceus_chars_;
+    std::multimap<std::string, NpcPart> za_by_model_;
+    bool za_by_model_done_ = false;
     std::map<uint64_t, uint64_t> arceus_names_;
     std::multimap<std::string, TalkLine> arceus_talk_;  // (by the NPC's name without its area / story prefix)
     std::unique_ptr<Table> talk_;

@@ -140,6 +140,7 @@ static void quat_slerp(const float *a, const float *b, float t, float *o) {
 // ---- animations
 static bool read_vec_track(fb::Table t, int type_field, int value_field, VecTrack &out) {
     uint8_t type = t.scalar<uint8_t>(type_field);
+    out.type = type;
     fb::Table v = t.table(value_field);
     if (!type || !v.ok) return false;
     if (type == 1) {
@@ -163,6 +164,7 @@ static bool read_vec_track(fb::Table t, int type_field, int value_field, VecTrac
 
 static bool read_rot_track(fb::Table t, int type_field, int value_field, RotTrack &out) {
     uint8_t type = t.scalar<uint8_t>(type_field);
+    out.type = type;
     fb::Table v = t.table(value_field);
     if (!type || !v.ok) return false;
     auto one = [&](size_t pos) {

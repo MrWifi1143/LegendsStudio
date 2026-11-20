@@ -311,8 +311,72 @@ layer colours, for example), saved with Ctrl+S.
    Meshes named like the model's shapes replace them; other meshes go into its biggest shape; shapes nothing
    replaces are emptied (or kept, if you tick that). Every LOD gets the new mesh.
 
-The model keeps its skeleton and materials: a new character is a new mesh on the existing rig, textured with the
-game's textures (custom textures are planned).
+**Bones** (in the import window):
+- *The game's skeleton*: the file's joints are matched to the game's bones by name.
+- *Add new bones*: joints the game's skeleton doesn't have (a cape, an extra tail bone, a flag...) are added as new
+  bones under their parent in the file. Skin your new mesh parts to them in Blender.
+- *Its own skeleton*: a fully custom model. Every joint of the file becomes a new bone; the game's own bones stay,
+  unused, because the game looks some of them up by name.
+
+*Use the file's textures* puts the file's base colour pictures (PNG) into the materials' colour maps. The models stay in
+their game's units (metres) and face +Z, like the exported ones.
+
+### Importing an animation
+Select the model and press **Import animation...** (or keep going after an import whose file has animations). Pick the
+file's animation and what it replaces: the model's idles (*defaultwait01_loop*: what it plays while standing), every
+motion, or a single motion. *Keep the motion's other bones* layers it over the game's own motion, for example a new tail
+bone wagging while the body keeps its own idle. The file's bones are matched by name, and Blender's bone axes don't
+matter. Gender variants (Arceus's female Bidoof, for example) are separate models, so import into each.
+
+Limits: at most 256 palette slots per model (blend indices are bytes; the games use up to 205). New bones need the
+motion layer file (`<set>_base.tracl`), which every Pokémon and character motion set has. Studio adds them to it. In Arceus, new bones hang from
+"origin" and each motion carries the movement of the bone they follow, because Arceus doesn't pose a tracked new bone
+from its own parent. Studio does this for you.
+
+### Characters (NPC outfits)
+A character is a body skeleton shared by every character on it, plus part models (clothes, face, hair). Select a part
+(an outfit) and import onto it as above: Studio finds the body through the characters wearing it, so the export, the
+weights and the animation editor use the body's bones, and *Add new bones* works on characters too:
+- A part with a skeleton of its own (Arceus outfits with a "cloth" bone, Z-A clothes) takes the new bones into that
+  skeleton. Its joints sit at a slice of the body's palette (Arceus outfits from 137, the Z-A collector's clothes from
+  204), and its nodes hang from body bones by name. New bones there follow the bone they hang from (a cape on the
+  spine moves with it).
+- A part with no skeleton of its own puts new bones into the shared body, below the palette slots the other parts take.
+  Z-A bodies have room (74 joints, the next part from 104 on). Arceus bodies don't (the faces start right after the body
+  at 72), so in Arceus Studio gives the outfit a skeleton of its own instead (palette 137 on, the model names it) and a
+  motion set of its own, copied from an outfit of the same kind and listed for every character wearing it (the game
+  hangs at the title if an outfit's skeleton has no set listed). `partset <part> <like part>` does that step alone.
+- An outfit's own motion set (Arceus `cc/motion/<kind>/<name>/`: its bones only, one looping motion) moves its new
+  bones by themselves: *Import animation* into the target "part" (CLI `animimport <model> <file> <anim> part merge
+  ownlength fps 60 loop`), e.g. a cape swaying while the character stands still.
+- A fully custom character is a new mesh on the body's bones, with bones of its own added as above. The game's motions
+  move it (`tools/rig/npcbody.py` makes a test robot).
+
+New body bones get tracks in every motion of the characters' motion sets (all the sets of characters wearing that
+part), so *Import animation* can move them, for example a tail wagging over the character's own idle.
+
+Finding a Z-A outfit's body reads every character look once (about 30 s); the result is kept in the editor's folder
+(`za_looks.txt`) until the game or the mod's look files change.
+
+### New motion names
+`legends-studio-cli --mod <mod>/romfs <romfs> motionadd <model.trmdl> <name> <file.glb> <animation> [like <motion>]
+[play <state>]... [play-any <state>]... [merge]` adds a motion the game doesn't have: a new `.tranm` beside the model's
+(or the character's) motions, an entry in `<set>_base.tracr` (a copy of *like*'s, default the idle), and with *play*
+the state machine (`<set>_base.tracs`) states under that path play it instead (*play-any*: whatever they played).
+`as <resource name part>` makes those resources play the new file under their own names (for characters that play
+resources by name rather than through the states), and `motions=<set>_base.tracr` picks another set than the one found.
+Z-A townspeople run two sets: their body type's base set (`ik_chara/motion_cc_base/<body>/ccNNNN_<type>/ccNNNN_00_base`,
+e.g. cc0010_msl_m) and often a job set (`.../trNNNN_00_<job>/trNNNN_00_job`: their job's idle and moves); facility
+people have a set of their own (the Pokemon Center lady: `df/tr0034_00_pclady_f/tr0034_00_base`). `readpacks all 0
+motion_cc_base` lists them all. Pass the set with `motions=<set>.tracr` (motionadd) or give `motionstates` the .tracr.
+`motionstates <model.trmdl | set.tracr> [filter]` lists the states, their motions, and the parameter routes into them, for example
+`#0_def01_once_action02#` when `once_action_trigger` fires with `once_action_int == 2`. A script that sets those
+parameters (Legends Lua `n:anim("once_action_int", 2)` then `n:trigger("once_action_trigger")`) plays the state, so
+that is the way to play a new motion from Lua: put it on a once-action state (not tried in game yet).
+
+`tools/rig/` has the Blender scripts that made the test assets (a new tail bone, a flapping or bent new bone, a fully
+custom rigged creature with a texture and an idle, a cape or a tail with new bones for an outfit, a custom robot
+character, test motions, and renders to compare against the game).
 
 ## Building (Linux)
 

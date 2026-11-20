@@ -59,6 +59,8 @@
 #include "formats/za_save.h"
 #include "formats/scene.h"
 #include "formats/skeleton.h"
+#include "formats/rig.h"
+#include "fb/raw.h"
 #include "vfs/game.h"
 #include "vfs/gfpak.h"
 
@@ -1660,7 +1662,12 @@ int main(int argc, char **argv) {
                         if (e.data + e.size > b.size()) continue;
                         fb::Table t = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
                         std::string nm(t.string(0));
-                        if (const PokemonSpawn *s = pd.by_object(nm)) { count(*s); if (names.size() < 3) names.push_back(nm + ": " + s->summary(g)); }
+                        if (const PokemonSpawn *s = pd.by_object(nm)) {
+                            count(*s);
+                            if (names.size() < 3) names.push_back(nm + ": " + s->summary(g));
+                            if (const char *fl = std::getenv("LS_LIST"); fl && nm.find(fl) != std::string::npos)  // (LS_LIST=<name part>: those, and when)
+                                std::printf("  %s [%s]: %s\n", nm.c_str(), s->when_text.c_str(), s->summary(g).c_str());
+                        }
                     }
                 }
             for (const std::string &n : names) std::printf("  %s\n", n.c_str());
@@ -2316,23 +2323,40 @@ int main(int argc, char **argv) {
     } else if (cmd == "export" && argc - a > 3) {  // export <model.trmdl> <out.glb | out.gltf>: for Blender and the like
         if (!export_gltf(g, argv[a + 2], argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s written\n", argv[a + 3]);
-    } else if (cmd == "import" && argc - a > 3) {  // --mod <dir> import <model.trmdl> <in.glb|gltf|obj> [scale] [keep]: geometry replaced
+    } else if (cmd == "import" && argc - a > 3) {  // --mod <dir> import <model.trmdl> <in.glb|gltf|obj> [scale] [keep] [addbones | custom] [textures] [under=<bone>]: geometry replaced
+        // (addbones: the file's joints the skeleton lacks become new bones; custom: its whole skeleton, new bones -
+        // formats/importer.h ImportOptions::bones; textures: its PNG base colours into the materials' colour maps)
         ImportScene sc;
         if (!load_import(argv[a + 3], sc, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (const std::string &w : sc.warnings) std::printf("  warning: %s\n", w.c_str());
         ImportOptions opt;
-        if (argc - a > 4) opt.scale = (float)std::atof(argv[a + 4]);
-        opt.keep_unmatched = argc - a > 5 && !std::strcmp(argv[a + 5], "keep");
+        for (int i = a + 4; i < argc; i++) {
+            std::string o = argv[i];
+            if (o == "keep") opt.keep_unmatched = true;
+            else if (o == "addbones") opt.bones = 1;
+            else if (o == "custom") opt.bones = 2;
+            else if (o == "textures") opt.textures = true;
+            else if (o.rfind("under=", 0) == 0) opt.attach = o.substr(6);
+            else if (o == "sharedbody") opt.shared_body = true;
+            else if (o.rfind("skeleton=", 0) == 0) opt.skeleton = o.substr(9);
+            else if (o.rfind("motions=", 0) == 0) opt.motions = o.substr(8);
+            else if (std::atof(o.c_str()) > 0) opt.scale = (float)std::atof(o.c_str());
+            else { std::fprintf(stderr, "import: what is \"%s\"? (scale, keep, addbones, custom, textures)\n", o.c_str()); return 2; }
+        }
         ImportResult r;
         if (!import_model(g, argv[a + 2], sc, opt, r, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         for (const std::string &n : r.notes) std::printf("%s\n", n.c_str());
         for (auto &[path, data] : r.files) {
-            int fi = g.find(fnv1a64(path));
             g.names().add(path);
             g.refresh_names();
-            if (fi < 0 || !g.write_mod(g.files()[fi], data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), fi < 0 ? "no such file" : err.c_str()); return 1; }
-            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+            bool is_new = g.find(fnv1a64(path)) < 0;
+            if (!g.put_mod_file(argv[a + 2], path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes%s)\n", path.c_str(), data.size(), is_new ? ", new" : "");
         }
+        std::vector<std::string> fn;
+        bool fok = finish_import(g, argv[a + 2], r, fn, err);
+        for (const std::string &n : fn) std::printf("  %s\n", n.c_str());
+        if (!fok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
@@ -2812,6 +2836,20 @@ int main(int argc, char **argv) {
             return 1;
         }
         for (const TalkLine &t : n->talk) std::printf("  [%s] %s (%s)\n", t.when.c_str(), t.label.c_str(), t.file.c_str());
+    } else if (cmd == "likepart" && argc - a > 2) {  // likepart <part model>: Arceus - the outfit whose motion set an import would copy for it
+        std::printf("%s\n", like_part_model(g, argv[a + 2]).c_str());
+    } else if (cmd == "partset" && argc - a > 3) {  // --mod <dir> partset <part model> <like part model>: Arceus - a motion set of its own for a part (rig.h make_part_set)
+        std::vector<std::string> notes;
+        bool ok = make_part_set(g, argv[a + 2], argv[a + 3], notes, err);
+        for (const std::string &n : notes) std::printf("  %s\n", n.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "putfile" && argc - a > 3) {  // --mod <dir> putfile <game path> <local file> [sibling]: that file into the mod
+        Bytes d;
+        if (!read_file(argv[a + 3], d)) { std::fprintf(stderr, "can't read %s\n", argv[a + 3]); return 1; }
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        if (!g.put_mod_file(argc - a > 4 ? argv[a + 4] : argv[a + 2], argv[a + 2], d, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s (%zu bytes) into the mod\n", argv[a + 2], d.size());
     } else if (cmd == "put" && argc - a > 2) {  // --mod <dir> put <path>...: game files copied into the mod as they are
         for (int k = a + 2; k < argc; k++) {
             std::string p = argv[k];
@@ -2843,11 +2881,536 @@ int main(int argc, char **argv) {
                     md.hi[0] - md.lo[0], md.hi[1] - md.lo[1], md.hi[2] - md.lo[2]);
         std::printf("from %.2f %.2f %.2f to %.2f %.2f %.2f\n", md.lo[0], md.lo[1], md.lo[2], md.hi[0], md.hi[1], md.hi[2]);
         for (const MeshPart &p : md.parts) std::printf("  %s: %u triangles\n", p.material.c_str(), p.count / 3);
+    } else if (cmd == "animimport" && argc - a > 5) {  // --mod <dir> animimport <model.trmdl> <in.glb|gltf> <animation name | #n> <motion.tranm | motion name part | all> [merge [ownlength]] [all] [fps N] [scale S]: a glTF animation as the model's motion(s)
+        // (motion name part: every motion of the model whose file name has it - "defaultwait01_loop" is its idles;
+        // merge: the motion keeps its own tracks for the bones the file doesn't animate, and its length - ownlength: the
+        // file's length, the motion's tracks looping over it; all: tracks for every bone the file has, moved or not)
+        std::string model = argv[a + 2], file = argv[a + 3], which = argv[a + 4], target = argv[a + 5];
+        AnimImportOptions ao;
+        float scale = 1;
+        std::string skel_over, mot_over;
+        for (int i = a + 6; i < argc; i++) {
+            std::string o = argv[i];
+            if (o == "merge") ao.merge = true;
+            else if (o == "ownlength") ao.own_length = true;
+            else if (o == "all") ao.only_animated = false;
+            else if (o == "fps" && i + 1 < argc) ao.fps = (float)std::atof(argv[++i]);
+            else if (o == "scale" && i + 1 < argc) scale = (float)std::atof(argv[++i]);
+            else if (o == "loop") ao.loops = 1;
+            else if (o == "once") ao.loops = 0;
+            else if (o.rfind("skeleton=", 0) == 0) skel_over = o.substr(9);
+            else if (o.rfind("motions=", 0) == 0) mot_over = o.substr(8);
+            else { std::fprintf(stderr, "animimport: what is \"%s\"? (merge, ownlength, all, fps N, loop, once, scale S, skeleton=, motions=)\n", o.c_str()); return 2; }
+        }
+        GltfRig rig;
+        if (!load_gltf_rig(file, rig, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (rig.anims.empty()) { std::fprintf(stderr, "%s has no animations\n", file.c_str()); return 1; }
+        if (scale != 1) scale_rig(rig, scale);
+        ao.anim = -1;
+        for (size_t i = 0; i < rig.anims.size(); i++)
+            if (rig.anims[i].name == which || (which[0] == '#' && std::atoi(which.c_str() + 1) == (int)i)) ao.anim = (int)i;
+        if (ao.anim < 0) {
+            std::fprintf(stderr, "no animation \"%s\" in %s; it has:", which.c_str(), file.c_str());
+            for (auto &an : rig.anims) std::fprintf(stderr, " \"%s\" (%.2f s)", an.name.c_str(), an.end - an.start);
+            std::fprintf(stderr, "\n");
+            return 1;
+        }
+        RigFiles rf = rig_files(g, model, skel_over, mot_over);
+        std::printf("skeleton %s, motions %s\n", rf.skeleton.c_str(), rf.motions.c_str());
+        std::vector<std::string> targets = motion_targets(g, rf, target);
+        if (targets.empty()) { std::fprintf(stderr, "no motion of %s matches \"%s\"\n", model.c_str(), target.c_str()); return 1; }
+        std::vector<std::pair<std::string, Bytes>> files;
+        std::vector<std::string> notes;
+        if (!import_animation(g, rf, rig, ao, targets, files, notes, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (auto &[tp, out] : files) {
+            g.names().add(tp);
+            g.refresh_names();
+            int fi = g.find(fnv1a64(tp));
+            if (fi < 0) {  // (a new motion file: Arceus beside the model's in its pack, Z-A loose)
+                if (g.kind() == GameKind::Arceus) {
+                    if (!g.add_mod_files(model, {{tp, out}}, err)) { std::fprintf(stderr, "%s: %s\n", tp.c_str(), err.c_str()); return 1; }
+                } else {
+                    std::string mp = g.mod() + "/" + tp;
+                    std::filesystem::create_directories(std::filesystem::path(mp).parent_path());
+                    if (!write_file(mp, out.data(), out.size())) { std::fprintf(stderr, "can't write %s\n", mp.c_str()); return 1; }
+                }
+            } else if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "%s: %s\n", tp.c_str(), err.c_str()); return 1; }
+        }
+        for (const std::string &n : notes) std::printf("%s\n", n.c_str());
+        if (g.kind() == GameKind::ZA && !g.update_mod_trpfd(err)) std::fprintf(stderr, "trpfd: %s\n", err.c_str());
+        std::printf("%zu motion(s) saved into %s\n", targets.size(), g.mod().c_str());
+    } else if (cmd == "motionstates" && argc - a > 2) {  // motionstates <model.trmdl> [filter]: its motion set's states, their clips and the parameter routes to them
+        const char *filt = argc - a > 3 ? argv[a + 3] : nullptr;
+        std::string first = argv[a + 2];  // (a model, or a set's .tracr itself)
+        RigFiles rf;
+        if (first.size() > 6 && !first.compare(first.size() - 6, 6, ".tracr")) rf.motions = first;
+        else rf = rig_files(g, first);
+        std::string tracs = rf.motions.size() > 6 ? rf.motions.substr(0, rf.motions.size() - 6) + ".tracs" : "";
+        g.names().add(tracs);
+        g.refresh_names();
+        int ti = g.find(fnv1a64(tracs));
+        Bytes tb;
+        if (ti < 0 || !g.read(g.files()[ti], tb, err)) { std::fprintf(stderr, "%s: %s\n", tracs.c_str(), ti < 0 ? "none" : err.c_str()); return 1; }
+        std::printf("%s\n", tracs.c_str());
+        for (auto &[st, clip] : tracs_motion_states(tb))
+            if (!filt || st.find(filt) != std::string::npos || clip.find(filt) != std::string::npos) std::printf("  state %s -> %s\n", st.c_str(), clip.c_str());
+        for (const TracsRoute &r : tracs_routes(tb)) {
+            if (filt && r.to.find(filt) == std::string::npos && r.from.find(filt) == std::string::npos) continue;
+            std::printf("  route %s -> %s when", r.from.c_str(), r.to.c_str());
+            for (size_t i = 0; i < r.when.size(); i++) std::printf("%s %s", i ? " and" : "", r.when[i].c_str());
+            std::printf("\n");
+        }
+    } else if (cmd == "motionadd" && argc - a > 5) {  // --mod <dir> motionadd <model.trmdl> <new motion name> <in.glb> <animation | #n> [like <motion>] [play <state part>]... [play-any <state part>]... [merge] [scale S]: a NEW motion (formats/rig.h)
+        // (like: the motion whose resource entry is copied - its effect / curve files and, with merge, its tracks - default
+        // the idle; play: the state machine's states under that path part that play like play the new motion instead -
+        // "0_wait_move/#0_defaultwait01#" is a Pokemon's idle on the ground)
+        std::string model = argv[a + 2], name = argv[a + 3], file = argv[a + 4], which = argv[a + 5], like;
+        std::vector<std::string> plays;  // (play <state part> - more than one: each; "play-any": whatever those states play)
+        std::vector<std::string> as_res;  // (as <resource name part>: those resources play the new file under their names)
+        std::string mot_set;              // (motions=<set>_base.tracr: another motion set than the one found)
+        bool play_any = false;
+        AnimImportOptions ao;
+        float scale = 1;
+        for (int i = a + 6; i < argc; i++) {
+            std::string o = argv[i];
+            if (o == "like" && i + 1 < argc) like = argv[++i];
+            else if (o == "play" && i + 1 < argc) plays.push_back(argv[++i]);
+            else if (o == "play-any" && i + 1 < argc) plays.push_back(argv[++i]), play_any = true;
+            else if (o == "as" && i + 1 < argc) as_res.push_back(argv[++i]);
+            else if (o.rfind("motions=", 0) == 0) mot_set = o.substr(8);
+            else if (o == "merge") ao.merge = true, ao.own_length = true;
+            else if (o == "scale" && i + 1 < argc) scale = (float)std::atof(argv[++i]);
+            else { std::fprintf(stderr, "motionadd: what is \"%s\"?\n", o.c_str()); return 2; }
+        }
+        GltfRig rig;
+        if (!load_gltf_rig(file, rig, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (scale != 1) scale_rig(rig, scale);
+        ao.anim = -1;
+        for (size_t i = 0; i < rig.anims.size(); i++)
+            if (rig.anims[i].name == which || (which[0] == '#' && std::atoi(which.c_str() + 1) == (int)i)) ao.anim = (int)i;
+        if (ao.anim < 0) { std::fprintf(stderr, "no animation \"%s\" in %s\n", which.c_str(), file.c_str()); return 1; }
+        name_model_files(g, model);
+        // (the motion set: a Pokemon's own, a character part's the characters wearing it use - "<set>_base.tracr";
+        // its motions are "<set>_<name>.tranm" beside it)
+        RigFiles rf = rig_files(g, model, "", mot_set);
+        g.names().add(rf.motions);
+        g.refresh_names();
+        if (rf.motions.size() < 12 || g.find(fnv1a64(rf.motions)) < 0) { std::fprintf(stderr, "no motion set for %s\n", model.c_str()); return 1; }
+        std::string anm = path_dir(rf.motions), stem = rf.motions.substr(anm.size());
+        // (the set's motions are "<prefix>_<name>.tranm": Pokemon "pm0158_00_00" (<stem>_base.tracr), characters'
+        // the set file's first two parts - cc0006_00_base, tr0070_00_job)
+        if (stem.size() > 11 && !stem.compare(stem.size() - 11, 11, "_base.tracr") && stem.rfind("pm", 0) == 0) stem.resize(stem.size() - 11);
+        else {
+            size_t u = stem.find('_');
+            u = u == std::string::npos ? u : stem.find('_', u + 1);
+            stem.resize(u == std::string::npos ? stem.size() - 6 : u);
+        }
+        g.names().add(rf.skeleton);
+        if (!rf.part.empty()) g.names().add(rf.part);
+        g.refresh_names();
+        std::vector<std::string> ms = motion_set_motions(g, rf.motions);
+        if (like.empty())
+            for (const std::string &m : ms)
+                if (m.find("defaultwait01_loop") != std::string::npos || m.find("wait01_loop") != std::string::npos) {
+                    like = m.substr(anm.size() + stem.size() + 1);
+                    like.resize(like.size() - 6);
+                    break;
+                }
+        std::string like_path = anm + stem + "_" + like + ".tranm", new_file = stem + "_" + name + ".tranm", new_path = anm + new_file;
+        Skeleton sk;
+        Bytes lb, out;
+        if (!rig_skeleton(g, rf, sk, nullptr, err)) { std::fprintf(stderr, "skeleton: %s\n", err.c_str()); return 1; }
+        Animation base, an;
+        int li = g.find(fnv1a64(like_path));
+        bool has_base = li >= 0 && g.read_original(g.files()[li], lb, err) && base.parse(lb, err);
+        Skeleton osk;
+        Bytes ob;
+        if (g.read_original(g.files()[g.find(fnv1a64(rf.skeleton))], ob, err) && osk.parse(ob, err))
+            for (const Bone &bo : osk.bones) ao.game_bones.push_back(bo.name);
+        std::vector<std::string> notes;
+        if (!gltf_to_animation(rig, sk, ao, has_base ? &base : nullptr, an, notes, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &n : notes) std::printf("%s: %s\n", name.c_str(), n.c_str());
+        Bytes tranm = write_animation(an);
+        // the motion file (new)
+        g.names().add(new_path);
+        g.refresh_names();
+        if (g.find(fnv1a64(new_path)) >= 0 && g.files()[g.find(fnv1a64(new_path))].container < 0 && !g.files()[g.find(fnv1a64(new_path))].extra) {
+            std::fprintf(stderr, "%s already exists in the game\n", new_path.c_str());
+            return 1;
+        }
+        if (g.kind() == GameKind::Arceus) {
+            if (!g.add_mod_files(model, {{new_path, tranm}}, err)) { std::fprintf(stderr, "%s: %s\n", new_path.c_str(), err.c_str()); return 1; }
+        } else {
+            std::string mp = g.mod() + "/" + new_path;
+            std::filesystem::create_directories(std::filesystem::path(mp).parent_path());
+            if (!write_file(mp, tranm.data(), tranm.size())) { std::fprintf(stderr, "can't write %s\n", mp.c_str()); return 1; }
+        }
+        std::printf("%s (%zu bytes, new)\n", new_path.c_str(), tranm.size());
+        // the resource list
+        std::string tracr = rf.motions;
+        g.names().add(tracr);
+        g.refresh_names();
+        int ri = g.find(fnv1a64(tracr));
+        Bytes rb;
+        if (ri < 0 || !g.read(g.files()[ri], rb, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), ri < 0 ? "none" : err.c_str()); return 1; }
+        if (!tracr_add_motion(rb, like, name, new_file, out, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), err.c_str()); return 1; }
+        for (const std::string &r : as_res) {
+            int n = tracr_set_file(out, r, new_file);
+            std::printf("%s: %d resource(s) named like \"%s\" play %s\n", tracr.c_str(), n, r.c_str(), new_file.c_str());
+        }
+        if (!g.write_mod(g.files()[ri], out, err)) { std::fprintf(stderr, "%s: %s\n", tracr.c_str(), err.c_str()); return 1; }
+        std::printf("%s: motion %s added (a copy of %s's entry)\n", tracr.c_str(), name.c_str(), like.c_str());
+        if (!plays.empty()) {  // the state machine
+            std::string tracs = anm + stem + "_base.tracs";
+            g.names().add(tracs);
+            g.refresh_names();
+            int si2 = g.find(fnv1a64(tracs));
+            Bytes tb;
+            if (si2 < 0 || !g.read(g.files()[si2], tb, err)) { std::fprintf(stderr, "%s: %s\n", tracs.c_str(), si2 < 0 ? "none" : err.c_str()); return 1; }
+            for (const std::string &play : plays) {
+                int n = tracs_set_clip(tb, play, play_any ? "" : like, name);
+                if (!n) {
+                    std::fprintf(stderr, "no state under \"%s\" plays %s; the motion states:\n", play.c_str(), play_any ? "a motion" : like.c_str());
+                    for (auto &[st, clip] : tracs_motion_states(tb)) std::fprintf(stderr, "  %s -> %s\n", st.c_str(), clip.c_str());
+                    return 1;
+                }
+                std::printf("%s: %d state(s) under \"%s\" play %s now\n", tracs.c_str(), n, play.c_str(), name.c_str());
+            }
+            if (!g.write_mod(g.files()[si2], tb, err)) { std::fprintf(stderr, "%s: %s\n", tracs.c_str(), err.c_str()); return 1; }
+        }
+        if (g.kind() == GameKind::ZA && !g.update_mod_trpfd(err)) std::fprintf(stderr, "trpfd: %s\n", err.c_str());
+    } else if (cmd == "npclook" && g.kind() == GameKind::ZA && argc - a > 2) {  // npclook <look>: Z-A - its part models, idle, body
+        g.names().load_list(names_default());
+        g.refresh_names();
+        if (!npc_data().loaded() && !npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const NpcPart &p : npc_data().look(g, argv[a + 2])) std::printf("  model %s\n    idle %s\n    body %s\n", p.model.c_str(), p.idle.c_str(), p.body.c_str());
+    } else if (cmd == "npclook" && argc - a > 3) {  // npclook <Arceus area> <npc>: its models (body skeleton, parts, idle) - for imports onto characters
+        if (!npc_data().loaded() && !npc_data().load(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string npc = argv[a + 3], area = argv[a + 2];
+        Bytes d;
+        int fi = g.find(fnv1a64("bin/field/param/placement/" + area + "/npc/npc.bin"));
+        if (fi < 0 || !g.read(g.files()[fi], d, err)) { std::fprintf(stderr, "no npc.bin for %s\n", area.c_str()); return 1; }
+        fb::Vec v = fb::Table::root(fb::Buf{d.data(), d.size()}).vec(0);
+        std::map<std::string, int> worn;  // ("all": every NPC's models, then the models most of them wear)
+        for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+            fb::Table t = v.table(i);
+            if (npc != "all" && std::string(t.string(0)) != npc) continue;
+            uint64_t ch = t.scalar<uint64_t>(2);
+            std::printf("%s: character %016llx\n", std::string(t.string(0)).c_str(), (unsigned long long)ch);
+            for (const NpcPart &p : npc_data().arceus_look(ch)) {
+                worn[p.model]++;
+                std::printf("  model %s\n    idle %s\n    body %s\n", p.model.c_str(), p.idle.c_str(), p.body.c_str());
+            }
+            if (npc != "all") break;
+        }
+        if (npc == "all") {
+            std::vector<std::pair<int, std::string>> top;
+            for (auto &[m, n] : worn) top.push_back({n, m});
+            std::sort(top.rbegin(), top.rend());
+            for (size_t i = 0; i < top.size() && i < 15; i++) std::printf("%3d x %s\n", top[i].first, top[i].second.c_str());
+        }
+    } else if (cmd == "rigtest") {  // rigtest [max]: every model's skeleton / meshes / idle written again by the rig writers and compared
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        int max = argc - a > 2 ? std::atoi(argv[a + 2]) : 1 << 30;
+        std::vector<std::pair<std::string, std::string>> todo;
+        PokemonData &pd = pokemon_data();
+        for (int sp : pd.species(g)) {
+            NpcPart p;
+            if (pd.part(g, sp, 0, p)) todo.emplace_back(p.model, p.idle);
+        }
+        for (const FileRef &f : g.files())
+            if (f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmdl")) todo.emplace_back(f.path, "");
+        int n = 0, skl_ok = 0, skl_bad = 0, msh_ok = 0, msh_bad = 0, anm_ok = 0, anm_bad = 0, added_ok = 0;
+        // (two raw trees the same: every field's kind, inline bytes, strings and children)
+        std::function<bool(const fb::WNode &, const fb::WNode &)> same_tree = [&](const fb::WNode &x, const fb::WNode &y) {
+            if (x.fields.size() != y.fields.size()) return false;
+            for (const fb::Field &f : x.fields) {
+                const fb::Field *o = nullptr;
+                for (const fb::Field &k : y.fields) if (k.id == f.id) o = &k;
+                if (!o || o->kind != f.kind || o->str != f.str || o->strs != f.strs || o->tables.size() != f.tables.size()) return false;
+                const std::vector<uint8_t> &ra = f.raw.size() <= o->raw.size() ? f.raw : o->raw, &rb = f.raw.size() <= o->raw.size() ? o->raw : f.raw;
+                if (f.kind == fb::Field::Scalar ? !std::equal(ra.begin(), ra.end(), rb.begin()) || std::any_of(rb.begin() + (long)ra.size(), rb.end(), [](uint8_t c) { return c != 0; })
+                                                : f.raw != o->raw)
+                    return false;  // (inline values: the same bytes, the longer one's padding zero)
+                if (f.table && (!o->table || !same_tree(*f.table, *o->table))) return false;
+                for (size_t i = 0; i < f.tables.size(); i++) if (!same_tree(*f.tables[i], *o->tables[i])) return false;
+            }
+            return true;
+        };
+        auto same_file = [&](const Bytes &a, const Bytes &b, const fb::RawShape &sh) {
+            fb::NodeP x = fb::raw_read(fb::Table::root(fb::Buf{a.data(), a.size()}), sh), y = fb::raw_read(fb::Table::root(fb::Buf{b.data(), b.size()}), sh);
+            return same_tree(*x, *y);
+        };
+        for (auto &[mp, idle] : todo) {
+            if (n >= max) break;
+            ModelFile mf;
+            if (!read_model_file(g, mp, mf, err) || mf.skeleton.empty()) continue;
+            Bytes sb;
+            int si = g.find(fnv1a64(mf.skeleton));
+            Skeleton sk;
+            if (si < 0 || !g.read(g.files()[si], sb, err) || !sk.parse(sb, err)) continue;
+            n++;
+            Bytes out;
+            Skeleton back;
+            bool ok = write_skeleton(sk, out, err) && back.parse(out, err) && back.bones.size() == sk.bones.size() &&
+                      back.inverse_bind == sk.inverse_bind && same_file(sb, out, trskl_shape());
+            for (size_t i = 0; ok && i < sk.bones.size(); i++) {
+                const Bone &x = sk.bones[i], &y = back.bones[i];
+                ok = x.name == y.name && x.parent == y.parent && x.joint == y.joint && x.parent_name == y.parent_name &&
+                     !std::memcmp(x.s, y.s, 12) && !std::memcmp(x.r, y.r, 12) && !std::memcmp(x.t, y.t, 12);
+            }
+            if (ok) skl_ok++;
+            else if (skl_bad++ < 5) std::printf("  skeleton differs: %s\n", mf.skeleton.c_str());
+            {  // a new bone under the last joint's bone: it reads back where it was put, its skin matrix identity at rest
+                Skeleton s2 = sk;
+                std::vector<float> rw;
+                rest_world(s2, rw);
+                int pb = s2.joint_bone.empty() ? 0 : s2.joint_bone.back();
+                float w[16];
+                std::memcpy(w, &rw[(size_t)std::max(pb, 0) * 16], 64);
+                w[13] += 0.1f;
+                int nbi = add_bone(s2, "ls_test_bone", pb, w);
+                Bytes o2;
+                Skeleton b2;
+                bool ok2 = write_skeleton(s2, o2, err) && b2.parse(o2, err) && b2.bones.size() == s2.bones.size() && b2.find("ls_test_bone") >= 0;
+                if (ok2) {  // (read back: the new bone where it was put, its joint the last, every bone's parent the same by name)
+                    int fb2 = b2.find("ls_test_bone");
+                    std::vector<float> w2, sm;
+                    evaluate_pose(b2, nullptr, 0, w2);
+                    skin_matrices(b2, w2, sm);
+                    ok2 = b2.bones[(size_t)fb2].joint == (int)s2.inverse_bind.size() - 1;
+                    const float *M = &sm[(size_t)b2.bones[(size_t)fb2].joint * 16];
+                    for (int k = 0; k < 16; k++) ok2 &= std::fabs(M[k] - (k % 5 == 0 ? 1.0f : 0.0f)) < 1e-3f;
+                    for (int c = 12; c < 15; c++) ok2 &= std::fabs(w2[(size_t)fb2 * 16 + c] - w[c]) < 1e-4f;
+                    for (size_t q = 0; ok2 && q < s2.bones.size(); q++) {
+                        int qb = b2.find(s2.bones[q].name), qp = s2.bones[q].parent;
+                        ok2 = qb >= 0 && b2.bones[(size_t)qb].joint == s2.bones[q].joint &&
+                              (qp < 0 ? b2.bones[(size_t)qb].parent < 0 : b2.bones[(size_t)qb].parent >= 0 && b2.bones[(size_t)b2.bones[(size_t)qb].parent].name == s2.bones[(size_t)qp].name);
+                    }
+                    for (size_t j = 0; ok2 && j < s2.inverse_bind.size(); j++) ok2 = b2.inverse_bind[j] == s2.inverse_bind[j] || j + 1 == s2.inverse_bind.size();
+                }
+                if (ok2) added_ok++;
+                else if (n - added_ok < 4) std::printf("  new bone check failed: %s (%s)\n", mf.skeleton.c_str(), err.c_str());
+            }
+            for (const std::string &mesh : mf.meshes) {  // the .trmsh through the raw copier unchanged
+                Bytes mb;
+                int mi = g.find(fnv1a64(mesh));
+                if (mi < 0 || !g.read(g.files()[mi], mb, err)) continue;
+                fb::NodeP r = fb::raw_read(fb::Table::root(fb::Buf{mb.data(), mb.size()}), trmsh_shape());
+                Bytes o = fb::build(*r);
+                if (same_file(mb, o, trmsh_shape())) msh_ok++;
+                else if (msh_bad++ < 5) std::printf("  mesh differs: %s\n", mesh.c_str());
+            }
+            Bytes ab;
+            Animation an, an2;
+            int ai = idle.empty() ? -1 : g.find(fnv1a64(idle));
+            if (ai >= 0 && g.read(g.files()[ai], ab, err) && an.parse(ab, err)) {
+                Bytes o = write_animation(an);
+                bool same = an2.parse(o, err) && an2.frames == an.frames && an2.fps == an.fps && an2.loops == an.loops && an2.tracks.size() == an.tracks.size();
+                for (size_t t = 0; same && t < an.tracks.size(); t++) {
+                    const BoneTrack &x = an.tracks[t], &y = an2.tracks[t];
+                    same = x.bone == y.bone && x.s.v == y.s.v && x.t.v == y.t.v && x.r.q.size() == y.r.q.size() && x.s.frames == y.s.frames &&
+                           x.r.frames == y.r.frames && x.t.frames == y.t.frames;
+                    for (size_t k = 0; same && k + 3 < x.r.q.size(); k += 4) {  // (repacked: the same rotation within the packing's step)
+                        float d = 0;
+                        for (int c = 0; c < 4; c++) d += x.r.q[k + c] * y.r.q[k + c];
+                        same = std::fabs(d) > 0.99999f;
+                    }
+                }
+                if (same) anm_ok++;
+                else if (anm_bad++ < 5) std::printf("  motion differs: %s\n", idle.c_str());
+            }
+        }
+        std::printf("%d models: skeletons %d same / %d differ, new bone %d ok; meshes %d same / %d differ; idles %d same / %d differ\n", n, skl_ok,
+                    skl_bad, added_ok, msh_ok, msh_bad, anm_ok, anm_bad);
+    } else if (cmd == "rigfiles" && argc - a > 2) {  // rigfiles <model.trmdl> [skeleton=] [motions=]: where its bones and motions are
+        std::string so, mo;
+        for (int i = a + 3; i < argc; i++) {
+            std::string o = argv[i];
+            if (o.rfind("skeleton=", 0) == 0) so = o.substr(9);
+            else if (o.rfind("motions=", 0) == 0) mo = o.substr(8);
+        }
+        RigFiles rf = rig_files(g, argv[a + 2], so, mo);
+        Skeleton sk, part;
+        std::string e2;
+        bool ok = !rf.skeleton.empty() && rig_skeleton(g, rf, sk, rf.part.empty() ? nullptr : &part, e2);
+        std::printf("skeleton %s\npart     %s", rf.skeleton.c_str(), rf.part.c_str());
+        if (!rf.part.empty()) std::printf(" (palette %d, %zu joints)", part.palette_offset, part.inverse_bind.size());
+        std::printf("\nmotions  %s\n", rf.motions.c_str());
+        if (!rf.part_motions.empty()) std::printf("part set %s\n", rf.part_motions.c_str());
+        for (size_t i = 1; i < rf.sets.size(); i++) std::printf("         %s\n", rf.sets[i].c_str());
+        if (ok) std::printf("%zu bones, %zu palette slots\n", sk.bones.size(), sk.inverse_bind.size());
+        else std::printf("no skeleton: %s\n", e2.c_str());
+    } else if (cmd == "readpacks" && argc - a > 2) {  // readpacks <LARECOMP_LOG_READS file> [from frame] [filter]: Z-A - the packs the game read (research)
+        const TrinityFs &tf = g.trinity();
+        std::vector<std::pair<uint64_t, uint32_t>> offs;
+        for (uint32_t i = 0; i < tf.packs().size(); i++) offs.push_back({tf.pack_offset(i), i});
+        std::sort(offs.begin(), offs.end());
+        unsigned long long from = argc - a > 3 ? std::strtoull(argv[a + 3], nullptr, 10) : 0;
+        const char *filt = argc - a > 4 ? argv[a + 4] : nullptr;
+        if (std::string(argv[a + 2]) == "all") {  // (every pack's name)
+            for (const std::string &pn : tf.packs()) if (!filt || pn.find(filt) != std::string::npos) std::printf("%s\n", pn.c_str());
+            return 0;
+        }
+        std::FILE *f = std::fopen(argv[a + 2], "r");
+        if (!f) { std::fprintf(stderr, "can't read %s\n", argv[a + 2]); return 1; }
+        std::map<uint32_t, unsigned long long> first;
+        unsigned long long off, size, frame, ms;
+        while (std::fscanf(f, "%llx %llx %llu %llu", &off, &size, &frame, &ms) == 4) {
+            if (frame < from) continue;
+            auto it = std::upper_bound(offs.begin(), offs.end(), std::make_pair((uint64_t)off, UINT32_MAX));
+            if (it == offs.begin()) continue;
+            --it;
+            if (off < it->first + tf.pack_size(it->second) && !first.count(it->second)) first[it->second] = frame;
+        }
+        std::fclose(f);
+        g.names().load_list(names_default());
+        g.refresh_names();
+        std::vector<std::pair<unsigned long long, uint32_t>> order;
+        for (auto &[p, fr] : first) order.push_back({fr, p});
+        std::sort(order.begin(), order.end());
+        for (auto &[fr, p] : order) {
+            if (filt && tf.packs()[p].find(filt) == std::string::npos) continue;
+            size_t n = 0;
+            for (const TrinityEntryInfo &e : tf.files()) n += e.pack == p;
+            std::printf("frame %6llu  %s (%zu files)\n", fr, tf.packs()[p].c_str(), n);
+        }
+    } else if (cmd == "palettes") {  // palettes [filter]: every skeleton's skinning palette offset (field 4) and joint count (research)
+        const char *filt = argc - a > 2 ? argv[a + 2] : nullptr;
+        std::map<int, std::set<int>> field_ids;
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        if (g.kind() == GameKind::ZA) g.follow_scenes();
+        for (const FileRef &f : g.files()) {
+            std::string n = g.display_name(f);
+            if (n.size() < 6 || n.compare(n.size() - 6, 6, ".trskl") || (filt && n.find(filt) == std::string::npos)) continue;
+            Bytes b;
+            std::string e2;
+            if (!g.read(f, b, e2)) continue;
+            fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()});
+            std::printf("%4u +%3u  %3u nodes  %s\n", t.scalar<uint32_t>(4), t.vec(2).count, t.vec(1).count, n.c_str());
+            for (int vf : {1, 2, 3}) {  // (which fields the lists' tables use: shapes for the rig writers)
+                fb::Vec v = t.vec((uint16_t)vf);
+                for (uint32_t i = 0; v && i < v.count && v.fits(4); i++) {
+                    fb::Table e = v.table(i);
+                    for (uint16_t k = 0; k < 24; k++)
+                        if (e.field_off(k)) field_ids[vf].insert(k);
+                }
+            }
+        }
+        for (auto &[vf, ids] : field_ids) {
+            std::printf("list %d tables use fields:", vf);
+            for (int k : ids) std::printf(" %d", k);
+            std::printf("\n");
+        }
+    } else if (cmd == "lodjoints" && argc - a > 2) {  // lodjoints <model.trmdl>: each LOD's shapes - blend index range, influence list (research)
+        ModelFile mf;
+        if (!read_model_file(g, argv[a + 2], mf, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        for (const std::string &mp : mf.meshes) {
+            MeshFile m;
+            if (!read_mesh(g, mp, m, err)) { std::printf("%s: %s\n", mp.c_str(), err.c_str()); continue; }
+            for (const Shape &s : m.shapes) {
+                int lo = 1 << 30, hi = -1;
+                if (const std::vector<float> *ji = s.find(7))
+                    for (size_t v = 0; v < s.nverts; v++) for (int c = 0; c < 4; c++) if (s.find(8) && (*s.find(8))[v * 4 + c] > 0) lo = std::min(lo, (int)(*ji)[v * 4 + c]), hi = std::max(hi, (int)(*ji)[v * 4 + c]);
+                std::string inf;
+                for (size_t k = 0; k < s.influences.size() && k < 12; k++) inf += " " + std::to_string(s.influences[k].joint);
+                std::printf("%s %s: %u verts, blend %d..%d, %zu influences:%s\n", mp.substr(mp.rfind('/') + 1).c_str(), s.name.c_str(), s.nverts, lo, hi, s.influences.size(), inf.c_str());
+            }
+        }
+    } else if (cmd == "rigstats") {  // rigstats [max]: every Pokemon model's (and named model's) skeleton, joints, blend index formats
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        int max = argc - a > 2 ? std::atoi(argv[a + 2]) : 1 << 30;
+        std::vector<std::pair<std::string, std::string>> todo;  // model, idle
+        PokemonData &pd = pokemon_data();
+        for (int sp : pd.species(g)) {
+            NpcPart p;
+            if (pd.part(g, sp, 0, p)) todo.emplace_back(p.model, p.idle);
+        }
+        for (const FileRef &f : g.files())
+            if (f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmdl")) todo.emplace_back(f.path, "");
+        std::map<std::string, int> fmt_use, root_fields, node_fields, joint_fields, anim_root, track_fields;
+        int n = 0, max_joints = 0, max_nodes = 0, max_index = 0, iks = 0;
+        std::string max_joints_of, max_index_of;
+        for (auto &[mp, idle] : todo) {
+            if (n >= max) break;
+            ModelFile mf;
+            if (!read_model_file(g, mp, mf, err) || mf.skeleton.empty()) continue;
+            Bytes sb;
+            int si = g.find(fnv1a64(mf.skeleton));
+            if (si < 0 || !g.read(g.files()[si], sb, err)) continue;
+            n++;
+            fb::Table r = fb::Table::root(fb::Buf{sb.data(), sb.size()});
+            for (int k = 0; k < 8; k++) if (r.has(k)) root_fields[std::to_string(k)]++;
+            if (r.vec(3).count && iks++ < 3) std::printf("field 3 entries: %s (%u)\n", mf.skeleton.c_str(), r.vec(3).count);
+            fb::Vec nodes = r.vec(1), joints = r.vec(2);
+            for (uint32_t i = 0; i < nodes.count; i++)
+                for (int k = 0; k < 10; k++) if (nodes.table(i).has(k)) node_fields[std::to_string(k)]++;
+            for (uint32_t i = 0; i < joints.count; i++)
+                for (int k = 0; k < 6; k++) if (joints.table(i).has(k)) joint_fields[std::to_string(k)]++;
+            if ((int)joints.count > max_joints) max_joints = (int)joints.count, max_joints_of = mp;
+            max_nodes = std::max(max_nodes, (int)nodes.count);
+            MeshFile m;
+            if (read_mesh(g, mf.meshes[0], m, err))
+                for (const Shape &s : m.shapes) {
+                    for (const VAttr &va : s.attrs) if (va.kind == 7 || va.kind == 8) fmt_use[(va.kind == 7 ? "index fmt " : "weight fmt ") + std::to_string(va.format)]++;
+                    if (const std::vector<float> *ji = s.find(7))
+                        for (float x : *ji) if ((int)x > max_index) max_index = (int)x, max_index_of = mp;
+                    fmt_use["influences " + std::string(s.influences.empty() ? "none" : "some")]++;
+                }
+            if (!m.msh.empty()) {
+                fb::Table mr = fb::Table::root(fb::Buf{m.msh.data(), m.msh.size()});
+                for (int k = 0; k < 8; k++) if (mr.has(k)) node_fields["msh root " + std::to_string(k)]++;
+                fb::Vec shs = mr.vec(1);
+                for (uint32_t i = 0; i < shs.count; i++) {
+                    fb::Table sh = shs.table(i);
+                    for (int k = 0; k < 20; k++) if (sh.has(k)) node_fields["shape " + std::to_string(k)]++;
+                    for (int k : {5, 6, 7, 8, 11, 13, 14, 15, 16})
+                        if (sh.has(k) && sh.vec(k).count) fmt_use["shape field " + std::to_string(k) + " non-empty"]++;
+                    fb::Vec pts = sh.vec(4);
+                    for (uint32_t q = 0; q < pts.count; q++) for (int k = 0; k < 8; k++) if (pts.table(q).has(k)) node_fields["part " + std::to_string(k)]++;
+                    fb::Vec lays = sh.vec(3);
+                    for (uint32_t q = 0; q < lays.count; q++) {
+                        for (int k = 0; k < 6; k++) if (lays.table(q).has(k)) node_fields["layout " + std::to_string(k)]++;
+                        fb::Vec at = lays.table(q).vec(0);
+                        for (uint32_t z = 0; z < at.count; z++) for (int k = 0; k < 8; k++) if (at.table(z).has(k)) node_fields["attr " + std::to_string(k)]++;
+                    }
+                    fb::Vec inf = sh.vec(10);
+                    for (uint32_t q = 0; q < inf.count; q++) for (int k = 0; k < 4; k++) if (inf.table(q).has(k)) node_fields["infl " + std::to_string(k)]++;
+                }
+            }
+            Bytes ab;
+            int ai = idle.empty() ? -1 : g.find(fnv1a64(idle));
+            if (ai >= 0 && g.read(g.files()[ai], ab, err)) {
+                fb::Table ar = fb::Table::root(fb::Buf{ab.data(), ab.size()});
+                for (int k = 0; k < 8; k++) if (ar.has(k)) anim_root[std::to_string(k)]++;
+                fb::Vec tr = ar.table(1).vec(0);
+                for (uint32_t i = 0; i < tr.count; i++)
+                    for (int k = 0; k < 10; k++) if (tr.table(i).has(k)) track_fields[std::to_string(k)]++;
+                for (int k = 1; k < 6; k++) if (ar.table(1).has(k)) anim_root["anim." + std::to_string(k)]++;
+                for (uint32_t i = 0; i < tr.count; i++)  // (channel kinds: s / r / t type)
+                    for (int k : {1, 3, 5}) track_fields[std::string(k == 1 ? "s" : k == 3 ? "r" : "t") + "type" + std::to_string(tr.table(i).scalar<uint8_t>(k))]++;
+            }
+        }
+        auto show = [](const char *what, const std::map<std::string, int> &m) {
+            std::printf("%s:", what);
+            for (auto &[k, c] : m) std::printf(" %s=%d", k.c_str(), c);
+            std::printf("\n");
+        };
+        std::printf("%d skeletons, most joints %d (%s), most nodes %d, highest blend index %d (%s), %d with field 3 entries\n", n, max_joints,
+                    max_joints_of.c_str(), max_nodes, max_index, max_index_of.c_str(), iks);
+        show("root fields", root_fields), show("node fields", node_fields), show("joint fields", joint_fields);
+        show("formats", fmt_use), show("idle root fields", anim_root), show("track fields", track_fields);
     } else if (cmd == "rig" && argc - a > 2) {  // rig <model.trmdl> [anim.tranm]: skeleton, skinning and a pose check
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         Model md;
         if (!load_model(g, argv[a + 2], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         Bytes sb;
+        name_model_files(g, argv[a + 2]);
+        if (argc - a > 3) g.names().add(argv[a + 3]), g.refresh_names();
+        if (!load_model(g, argv[a + 2], md, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         int si = g.find(fnv1a64(md.skeleton));
         if (si < 0 || !g.read(g.files()[si], sb, err)) { std::fprintf(stderr, "no skeleton %s\n", md.skeleton.c_str()); return 1; }
         Skeleton sk;
@@ -2865,6 +3428,17 @@ int main(int argc, char **argv) {
             for (size_t v = 0; v < md.joints.size(); v++)
                 if (md.weights[v] > 0) jlo = std::min(jlo, (int)md.joints[v]), jhi = std::max(jhi, (int)md.joints[v]);
             if (jhi >= 0) std::printf("blend indices %d..%d\n", jlo, jhi);
+            for (int j = std::max(jhi - 1, 0); j <= jhi; j++) {  // (the last joints' vertices: where they are - new bones)
+                float lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+                int nv = 0;
+                for (size_t v = 0; v < md.joints.size() / 4; v++)
+                    if (md.joints[v * 4] == j && md.weights[v * 4] > 0.5f) {
+                        nv++;
+                        for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], md.pos[v * 3 + c]), hi[c] = std::max(hi[c], md.pos[v * 3 + c]);
+                    }
+                if (nv) std::printf("  joint %d (%s): %d vertices from %.3f %.3f %.3f to %.3f %.3f %.3f\n", j,
+                                    j < (int)sk.joint_bone.size() && sk.joint_bone[j] >= 0 ? sk.bones[sk.joint_bone[j]].name.c_str() : "?", nv, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+            }
         }
         if (argc - a > 3) {
             Bytes ab;

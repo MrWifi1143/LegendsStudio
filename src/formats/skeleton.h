@@ -42,11 +42,13 @@ struct Skeleton {
 struct VecTrack {
     std::vector<uint16_t> frames;  // empty: one value per frame (or a single fixed value)
     std::vector<float> v;          // xyz ...
+    uint8_t type = 0;              // as the file had it (1-4; 0 made here: rig.cpp writes it keyed, as the games' own)
 };
 struct RotTrack {
     std::vector<uint16_t> frames;
     std::vector<float> q;          // xyzw ...
     std::vector<int64_t> at;       // byte offset of each packed value in the .tranm (keyed and fixed tracks)
+    uint8_t type = 0;
 };
 struct BoneTrack {
     std::string bone;
