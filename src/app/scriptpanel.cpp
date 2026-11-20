@@ -215,7 +215,20 @@ const char *lua_api_reference() {
         "  vec(x, y, z): + - * :len() :dist(b) :dist2d(b) :yaw_to(b) :ahead(yaw, d) :lerp(b, t)\n"
         "  include(\"lib/x.lua\")  log(...)  game.name (\"za\"/\"pla\")  game.dt  lua.stats()\n"
         "  game.work(name [, value]): a story value - Z-A SYS_WORK_PHASE, Arceus WPHA_STORY, \"flag:<name>\"\n"
-        "  The raw layer (research): hook(addr, fn), mem.*, on_frame(fn) - see contrib/legendslua/README.md\n";
+        "  The raw layer (research): hook(addr, fn), mem.*, on_frame(fn) - see contrib/legendslua/README.md\n"
+        "\n"
+        "DRAWING (in hud.add(fn) / on(\"draw\", fn), each frame; pixels, y down)\n"
+        "  draw.size()  draw.box() -> the game's 16:9 interface box  draw.scale() -> box height / 1080\n"
+        "  draw.rect(x, y, w, h, color [, rounding])  rect_outline  line  circle  circle_outline  triangle  gradient\n"
+        "  draw.text(text, x, y, {size, color, align, valign, wrap, shadow})  draw.text_size(text, size, wrap)\n"
+        "  draw.image(image.load(\"images/x.png\"), x, y, w, h, {tint, uv, rounding})  draw.clip  draw.alpha  draw.to_screen(pos)\n"
+        "  colours: 0xRRGGBBAA, {r, g, b, a}, \"white\"...  color(r, g, b, a)  color.hex(\"#ff8800\")\n"
+        "MENUS  local w = gui.window{title = \"...\"}  w:button / checkbox / slider / choice / list / input / label / image\n"
+        "  w:open() / close() / toggle() - a controller, mouse or keyboard; the game's input held while open\n"
+        "INPUT  on(\"key\", \"M\", fn(e))  on(\"mouse\", \"left\", fn(e))  on(\"text\", fn)  input.mouse_pos()\n"
+        "  input.text(title, text, max, fn(result)): the text dialog (on-screen keyboard with a controller)\n"
+        "SOUND  local s = sound.load(\"sounds/x.ogg\")  s:play{volume, pitch, pos, range, loop} -> voice:stop()\n"
+        "STORAGE  storage.get(k, default)  storage.set(k, v) (per save)  storage.global.*  files.read(path)\n";
 }
 
 static const struct { const char *name, *text; } k_templates[] = {
