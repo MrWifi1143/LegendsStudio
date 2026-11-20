@@ -150,6 +150,17 @@ bool QuestData::set_reward_arg(Quest &q, size_t k, size_t i, size_t j, const std
     return true;
 }
 
+bool QuestData::set_client(Game &g, Quest &q, const std::string &name) {
+    std::string label = "msg_namelist_quest_" + q.name;
+    if (!q.at_client || !messages().add_line(g, "bin/message/English/common/namelist.dat", label, name)) return false;
+    Bytes &b = bytes_[file_index(q)];
+    uint64_t h = quest_hash(label);
+    if (!put64(b, q.at_client, h)) return false;
+    q.client = h;
+    dirty_[file_index(q)] = true;
+    return true;
+}
+
 bool QuestData::set_marker(Quest &q, size_t k, const std::string &target, const std::string &area) {
     if (k >= q.stages.size()) return false;
     Bytes &b = bytes_[file_index(q)];

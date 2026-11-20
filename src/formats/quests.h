@@ -56,6 +56,7 @@ public:
     bool set_value(Quest &q, size_t stage, uint32_t v);   // (a stage's progress value, in place)
     bool set_reward_arg(Quest &q, size_t stage, size_t action, size_t arg, const std::string &v);  // (a reward's argument)
     bool set_marker(Quest &q, size_t stage, const std::string &target, const std::string &area);  // (by name: hashed)
+    bool set_client(Game &g, Quest &q, const std::string &name);  // (a client name of its own: a new namelist line)
     std::vector<const EvTrigger *> triggers(Game &g, const Quest &q);  // (the triggers that start / move / end it or test it)
     bool dirty() const { return dirty_[0] || dirty_[1]; }
     bool save(Game &g, std::string &err);

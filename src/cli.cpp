@@ -17,6 +17,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +40,7 @@
 #include "formats/places.h"
 #include "formats/pokemon.h"
 #include "formats/quests.h"
+#include "formats/questdef.h"
 #include "formats/terrain.h"
 #include "formats/texpack.h"
 #include "formats/texture.h"
@@ -1840,6 +1842,12 @@ int main(int argc, char **argv) {
                 for (const QuestStage &st : q.stages)
                     std::printf("  stage %3u: %s | outline: %.60s | marker %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
                                 event_data().name(st.marker).c_str());
+                for (const QuestStage &st : q.stages)
+                    for (const EvAction &r : st.rewards) {
+                        std::printf("  stage %3u then %s", st.value, EventData::action_kind(r.kind));
+                        for (const std::string &x : r.args) std::printf(" %s", x.c_str());
+                        std::printf("\n");
+                    }
                 for (const EvTrigger *t : qd.triggers(g, q)) std::printf("  trigger: %s\n", event_data().describe(*t).c_str());
             }
         } else if (cmd == "questadd" && argc - a > 4) {
@@ -1875,6 +1883,20 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "questgen" && argc - a > 2) {  // questgen <quest.json> [za|pla] [<mod lua dir>]: the Lua the Quest Builder writes for it (with a lua dir: saved there)
+        std::string text;
+        std::ifstream f(argv[a + 2], std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        QuestDef q;
+        if (!f || !quest_from_json(ss.str(), q, err)) { std::fprintf(stderr, "%s\n", err.empty() ? "can't read it" : err.c_str()); return 1; }
+        bool za = argc - a > 3 ? std::string(argv[a + 3]) == "za" : g.kind() == GameKind::ZA;
+        std::string chk = quest_check(q, za);
+        if (!chk.empty()) std::fprintf(stderr, "%s", chk.c_str());
+        if (argc - a > 4) {
+            if (!quest_save(argv[a + 4], q, za, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("saved %s/quests/%s.lua (+ .json, quests.lua)\n", argv[a + 4], q.id.c_str());
+        } else std::printf("%s", quest_to_lua(q, za).c_str());
     } else if (cmd == "packtex" && argc - a > 2) {  // packtex <gfpak (romfs path)>: its textures - their names, formats and sizes
         Gfpak pk;
         if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

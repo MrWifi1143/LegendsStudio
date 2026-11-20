@@ -144,6 +144,26 @@ while the game runs reloads it in the game. Scripts can make new characters the 
 react to the player (talk, near, buttons), set timers, add console commands and show notices (the recomp's
 docs/lua-api.md).
 
+**Quest Builder** (both games; Level > Quest Builder, beside Scripts): a quest as a form, no code. Make one (**New
+quest**: its giver where the level view's camera looks), then fill it in:
+1. **The giver** - a new character placed in the level (**At the camera**; name, look, facing) or one of the mod's own
+   townspeople by name - and what they say: offering it, accepted, not now, while it's on, handing it in, afterwards
+   (one row per page of talk).
+2. **Steps**, from templates: talk to someone, go to a place (a radius, drawn in the level), find things at spots (they
+   sparkle in the game), catch a species, show a character a species, bring items, win a battle (Arceus), wait for night
+   or day (Z-A), wait a while. Each has the objective the game shows and what is said when it's done. **Characters**:
+   the quest's own people for its steps.
+3. **Rewards** (items, Pokemon into the boxes, money in Arceus) and **what it needs first** (a story point, other
+   quests done).
+4. **Save** writes it into the mod (`lua/quests/<id>.lua`, its source `<id>.json` and the loader `lua/quests.lua`);
+   **Play here** starts the game with the mod in front of the giver.
+
+In the game (the recomp's Legends Lua quest library, built into its plugin): a **!** over the giver, the offer window
+(**Accept** / **Not now**), a tracker at the top right with the objective and a marker over where to go, progress kept
+per save, a **?** to hand it in, the rewards, and a journal (J, or R + d-pad down) with the quests on and done. Arceus:
+**the game's request list** can list it too (a request entry of its own, its progress set as the quest goes). Checked
+in both games end to end (2026-11-19): the design and its limits are in docs/quests.md.
+
 **The Add menu** (the menu bar's Add: where the camera looks; or right-click a spot > Add here):
 - **NPC** - Arceus: a villager standing there at every story stage, with a name of its own (area00_npc_new_1). Its look:
   the NPC panel's **Character** (any character this area's NPCs have). Who it is: the NPC panel's **Name** - any name in
