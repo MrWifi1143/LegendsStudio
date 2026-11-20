@@ -403,3 +403,19 @@ size_t Game::follow_scenes() {
 }
 
 }  // namespace ls
+
+namespace ls {
+std::string ui_arc_path(Game &g, const FileRef &f) {
+    std::string p = f.container < 0 ? g.display_name(f) : (f.path.empty() ? "#" + hex64(f.hash) : f.path);
+    bool arc = p.size() > 4 && p.compare(p.size() - 4, 4, ".arc") == 0;
+    if (arc && (p.rfind("ui/", 0) == 0 || p.find("bin/appli/") != std::string::npos)) return p;
+    if (f.container < 0) return "";
+    std::string c = g.container_path(f.container);
+    if (c.find("archive/appli/") == std::string::npos) return "";
+    static const char *langs[] = {"_eng.", "_fre.", "_ger.", "_ita.", "_jpn.", "_kor.", "_sch.", "_spa.", "_tch.", "_usa."};
+    for (const char *l : langs)
+        if (c.find(l) != std::string::npos) return "";
+    if (!arc && !p.empty() && p[0] != '#') return "";  // (a named entry that isn't an .arc)
+    return c + " : " + p;
+}
+}  // namespace ls

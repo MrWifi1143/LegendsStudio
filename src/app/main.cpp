@@ -52,6 +52,7 @@
 #include "zaeventpanel.h"
 #include "questpanel.h"
 #include "scriptpanel.h"
+#include "gameuipanel.h"
 #include "play.h"
 #include "formats/events.h"
 #include "formats/message.h"
@@ -2405,6 +2406,7 @@ int main(int argc, char **argv) {
             ImGui::DockBuilderDockWindow("Events", center);
             ImGui::DockBuilderDockWindow("Quests", center);
             ImGui::DockBuilderDockWindow("Scripts", center);
+            ImGui::DockBuilderDockWindow("Game UI", center);
             ImGui::DockBuilderDockWindow("Animation", center);
             ImGui::DockBuilderDockWindow("Bones", rtop);
             ImGui::DockBuilderDockWindow("Bone", right);
@@ -2440,6 +2442,7 @@ int main(int argc, char **argv) {
                 events_window(*g.game, g.lv, ea);
                 quests_window(*g.game, g.lv);
                 scripts_window(*g.game, g.lv, lua_dir_of_mod());
+                gameui_window(*g.game);
                 static bool scripts_tested;
                 if (!scripts_tested && std::getenv("LS_TEST_SCRIPTS")) scripts_tested = true, scripts_test(*g.game, g.lv, lua_dir_of_mod());
                 if (!ea.open_area.empty()) {
