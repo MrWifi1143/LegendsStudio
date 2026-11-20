@@ -407,14 +407,17 @@ size_t Game::follow_scenes() {
 namespace ls {
 std::string ui_arc_path(Game &g, const FileRef &f) {
     std::string p = f.container < 0 ? g.display_name(f) : (f.path.empty() ? "#" + hex64(f.hash) : f.path);
+    static const char *langs[] = {"_eng.", "_fre.", "_ger.", "_ita.", "_jpn.", "_kor.", "_sch.", "_spa.", "_tch.", "_usa."};
+    auto lang = [](const std::string &x) {
+        for (const char *l : langs)
+            if (x.find(l) != std::string::npos) return true;
+        return false;
+    };
     bool arc = p.size() > 4 && p.compare(p.size() - 4, 4, ".arc") == 0;
-    if (arc && (p.rfind("ui/", 0) == 0 || p.find("bin/appli/") != std::string::npos)) return p;
+    if (arc && (p.rfind("ui/", 0) == 0 || p.find("bin/appli/") != std::string::npos)) return lang(p) ? "" : p;
     if (f.container < 0) return "";
     std::string c = g.container_path(f.container);
-    if (c.find("archive/appli/") == std::string::npos) return "";
-    static const char *langs[] = {"_eng.", "_fre.", "_ger.", "_ita.", "_jpn.", "_kor.", "_sch.", "_spa.", "_tch.", "_usa."};
-    for (const char *l : langs)
-        if (c.find(l) != std::string::npos) return "";
+    if (c.find("archive/appli/") == std::string::npos || lang(c)) return "";
     if (!arc && !p.empty() && p[0] != '#') return "";  // (a named entry that isn't an .arc)
     return c + " : " + p;
 }

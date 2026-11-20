@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,14 @@ std::string lower(std::string s) {
 }  // namespace
 
 void gameui_window(Game &g) {
+    static int test_focus = 0;
+    if (const char *t = std::getenv("LS_TEST_GAMEUI"); t && test_focus == 0) {  // (tests: "<layout>" read and picked)
+        read_all(g);
+        for (size_t i = 0; i < g_u.all.size(); i++)
+            if (g_u.all[i].layout.name == t) { g_u.sel = (int)i; break; }
+        test_focus = 5;
+    }
+    if (test_focus > 0) ImGui::SetNextWindowFocus(), test_focus--;
     ImGui::Begin("Game UI", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
     if (g_u.game != &g) g_u.read = false, g_u.all.clear(), g_u.sel = -1;
     if (!g_u.read) {
