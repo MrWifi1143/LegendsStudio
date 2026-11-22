@@ -94,7 +94,11 @@ std::string quest_to_json(const QuestDef &q) {
     o += "], \"money\": " + jnum(q.money) + "},\n";
     o += "  \"requires\": {\"story\": " + jnum(q.story) + ", \"quests\": " + jlines(q.after_quests) + "},\n";
     o += std::string("  \"turn_in\": ") + (q.turn_in ? "true" : "false") + ",\n  \"auto_accept\": " + (q.auto_accept ? "true" : "false") + ",\n";
-    o += "  \"native\": " + jstr(q.native) + (q.native_work ? ",\n  \"native_work\": " + jnum(q.native_work) : std::string()) + "\n}\n";
+    o += "  \"native\": " + jstr(q.native);
+    if (q.native_work) o += ",\n  \"native_work\": " + jnum(q.native_work);
+    if (q.native_events) o += ",\n  \"native_events\": true";
+    if (q.native_rewards) o += ",\n  \"native_rewards\": true";
+    o += "\n}\n";
     return o;
 }
 
@@ -154,6 +158,8 @@ bool quest_from_json(const std::string &text, QuestDef &q, std::string &err) {
     q.auto_accept = j["auto_accept"].b;
     q.native = j["native"].type == Json::Str ? j["native"].string() : (j["native"].b ? "auto" : "");
     q.native_work = j["native_work"].integer(0);
+    q.native_events = j["native_events"].b;
+    q.native_rewards = j["native_rewards"].b;
     return true;
 }
 
@@ -241,7 +247,8 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
             o += std::string(any ? ", " : "") + "pokemon = {";
             for (size_t i = 0; i < q.pokemon.size(); i++)
                 o += (i ? ", " : "") + std::string("{species = ") + lnum(q.pokemon[i].species) + ", level = " + lnum(q.pokemon[i].level) +
-                     (q.pokemon[i].shiny ? ", shiny = true" : "") + (q.pokemon[i].name.empty() ? "" : ", name = " + lstr(q.pokemon[i].name)) + "}";
+                     (q.pokemon[i].shiny ? ", shiny = true" : "") + (q.pokemon[i].name.empty() ? "" : ", name = " + lstr(q.pokemon[i].name)) +
+                     (!za && q.native_rewards && !q.native.empty() ? ", preset = " + lstr("lzq_" + q.native + "_" + std::to_string(i)) : "") + "}";
             o += "}", any = true;
         }
         if (q.money > 0) o += std::string(any ? ", " : "") + "money = " + lnum(q.money);
@@ -255,10 +262,14 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
     }
     if (!q.turn_in) o += "  turn_in = false,\n";
     if (q.auto_accept) o += "  auto_accept = true,\n";
-    if (!q.native.empty() && !za) o += "  native = " + lstr(q.native) + ",  -- (the game's own request list entry: the Arc Phone shows it)\n";
+    // native: the one shape the library reads in both games (lib/quest.lua) - {id, work (Z-A), events, rewards (Arceus)}
+    if (!q.native.empty() && q.native != "auto" && !za) {  // (the game's own request: Missions & Requests, its HUD tracker, banners, markers)
+        o += "  native = {id = " + lstr(q.native) + (q.native_events ? ", events = true" : "") + (q.native_rewards ? ", rewards = true" : "") +
+             "},  -- (the game's own request - Missions & Requests, its tracker, banners and markers: questnative.h)\n";
+    }
     if (za && q.native.rfind("sub_", 0) == 0 && q.native_work > 0)
         o += "  native = {id = " + lstr(q.native) + ", work = " + lstr("SYS_WORK_QUEST_" + std::to_string(q.native_work)) +
-             "},  -- (the game's own side mission entry: Map > X > Side)\n";
+             ", events = true},  -- (the game's own side mission entry: Map > X > Side - za_questbin.cpp)\n";
     o += "}\n";
     return o;
 }

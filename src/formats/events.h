@@ -205,7 +205,8 @@ public:
     int add_own_trigger(Game &g, const EvTriggerDef &d, std::string &err);
     static const char *own_trigger_path() { return "bin/event/event_progress/trigger/trigger_global.bin"; }
     // a new trigger zone in area at pos (a copy of one of the area's, always there): its name ("" not added)
-    std::string add_zone(Game &g, const std::string &area, const float pos[3], std::string &err);
+    // (base: the new name's start, a number added - "" the editor's own pos_<area>_new_)
+    std::string add_zone(Game &g, const std::string &area, const float pos[3], std::string &err, const std::string &base = "");
     // a new trigger in area's trigger file: when you enter the zone / talk to the NPC where, someone (npc, "" none)
     // says a new line (label new in the area's message file, text) - no condition. Its index in triggers() (-1 none)
     // (speaker: the NPC's name, a namelist label hash - the line's name box; 0 none)

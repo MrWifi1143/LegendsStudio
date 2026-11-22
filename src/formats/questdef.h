@@ -50,9 +50,11 @@ struct QuestDef {
     int story = 0;               // (needs the story this far: Z-A SYS_WORK_PHASE, Arceus WPHA_STORY; 0 none)
     std::vector<std::string> after_quests;  // (needs these quests done)
     bool turn_in = true, auto_accept = false;
-    std::string native;          // (Arceus: the game's request list entry it shows as, "sub_901"; Z-A: its side mission
-                                 //  entry, "sub_0231" - "auto" asks for one when saved; "" none)
+    std::string native;          // (Arceus: the game's request entry it is, "sub_901"; Z-A: its side mission entry,
+                                 //  "sub_0231" - "auto" asks for one when saved; "" none)
     int native_work = 0;         // (Z-A: the save's work it keeps its progress in, SYS_WORK_QUEST_<n>)
+    bool native_events = false;  // (Arceus: its banner events ev_lzq_<native>_start / _end made - questnative.h)
+    bool native_rewards = false; // (Arceus: every reward is the request's own - the game gives them at quest_end)
 };
 
 const std::vector<std::string> &quest_step_kinds();

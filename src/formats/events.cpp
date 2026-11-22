@@ -381,7 +381,7 @@ bool EventData::new_script(Game &g, const std::string &from, const std::string &
     return true;
 }
 
-std::string EventData::add_zone(Game &g, const std::string &area, const float pos[3], std::string &err) {
+std::string EventData::add_zone(Game &g, const std::string &area, const float pos[3], std::string &err, const std::string &base_) {
     const std::vector<EvZone> &zs = zones(g, area);
     std::string zp = "bin/field/param/placement/" + area + "/pos/pos.bin";
     Bytes &b = trig_bytes_[zp];
@@ -398,7 +398,7 @@ std::string EventData::add_zone(Game &g, const std::string &area, const float po
     if (!fb::grow(b, 0, {like}, sh, out, made, err)) return "";
     std::set<std::string> names;
     for (const EvZone &z : zs) names.insert(z.name);
-    std::string base = "pos_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + "_new_", name;
+    std::string base = base_.empty() ? "pos_" + (area.rfind("ha_", 0) == 0 ? area.substr(3) : area) + "_new_" : base_, name;
     for (int n = 1; name.empty() || names.count(name); n++) name = base + std::to_string(n);
     fb::Vec ov = fb::Table::root(fb::Buf{out.data(), out.size()}).vec(0);
     fb::Table c = ov.table(ov.count - 1);

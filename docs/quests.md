@@ -51,10 +51,26 @@ Recomp: Legends Lua plugin  ──built in──>   lib/quest.lua  (the quest li
   money (Arceus: `Misc():AddGold`; Z-A: the player's money in place, the runtime's `game.work("money")`).
 * **What it needs first**: a story value (Z-A `SYS_WORK_PHASE`, Arceus `WPHA_STORY`), other quests done; no Accept
   window (taken at once).
-* **Arceus: the game's request list** (optional): a `quest_list` entry of its own is made like the Quests panel's New
-  request (a copy of sub_001 named sub_9NN, the quest's title, description and objective), and the quest sets its
-  progress as it goes (10 when accepted, 255 when done) through the game's own
-  `GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(name), v)`.
+* **Arceus: the game's own request** (optional, `formats/questnative.h`, CLI `--mod <romfs dir> questnative <quest.json>
+  <lua dir>`): made anew each time the quest is saved, under the same `sub_9NN` name - a copy of sub_001 with one stage
+  per step (progress 1 offered, 10 x step, 10 x (steps + 1) handed back, 255 done), each stage's objective (the step's
+  text, else the library's wording, wrapped at 44), the description wrapped at 58 (its outline and the request board;
+  the Pokémon and money rewards said after it, "Also: Eevee (Lv. 5), 500 money."), the client, the **rewards box** (the
+  items as the game's `item_add` rewards, the money a `money_add` row - the game's `quest_end` gives both; the box draws
+  only items), a `poke_add` preset per reward Pokémon (`bin/pokemon/data/poke_add.bin`, `lzq_<name>_<n>`, a copy of
+  `event_092`: species, form 0, level; the library adds it with the game's `poke_add` when the request is done), a
+  **guidance marker** per stage (a trigger zone with no trigger, `pos_<area>_new_N`, at the giver / the step's character
+  / the place / the first spot; needs the quest's area), and two events, `ev_lzq_<name>_start` / `_end` (copies of
+  ev_sub001_0010 / _0030): the game's Request / COMPLETE banner (`CallMssnStart` / `CallMssnEnd` - the event waits while
+  it's up), 60 frames, then `quest_start TRUE` / `quest_end TRUE`. The Lua gets `native = {id, events = true, rewards =
+  true}` and each Pokémon's `preset`. Rows: the request's per-stage lists are made as long as needed
+  (`QuestData::set_rows`: copies of empty template rows, then the copied request's other rows taken out).
+  Learned the hard way (2026-11-22): banners called from field code never close; an event returning the frame its
+  banner closed crashed the game (the banner's text fetch) - the 60 frames fix it; the editor's event code has no
+  `Wait()` (raw `_G.coroutine.yield()` loops); a `poke_add` row run by `quest_end` inside the event gives nothing (the
+  library runs it from the field); a text reward row with a label of ours crashed the list (only the game's own reward
+  labels draw). Shiny reward Pokémon: no preset field - the library gives the Pokémon and the money then. Z-A has its
+  own (its sub_quest.bin).
 * **Z-A: the game's side missions** (optional, "The game's side missions"): the quest gets an entry of its own in
   `ik_event/bin/quest/sub_quest.bin` (Map > X > Side), written anew with every save (`formats/za_questbin.cpp`):
   * id `sub_0NNN` and its progress in the save's spare work `SYS_WORK_QUEST_NNN` - the pool 204..256 (but 250, a dev
