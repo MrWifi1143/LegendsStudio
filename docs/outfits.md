@@ -66,3 +66,13 @@ texture = /path/to/top.png  # (optional, Arceus) its colour map
 * Checked: a boutique sells it (name, colour, price, purchase, "All Collected"), the Outfit screen lists it, it renders
   on both bodies, save + restart keep it (a save with it worn loads), a start-owned hat shows in the Outfit screen.
 * Not done: custom models in Z-A (the base's model is used).
+
+## Several outfit mods at once
+
+Each outfit mod carries whole copies of the clothing files it adds to. With the recomp's mod merging
+(`runtime/modmerge.c`, branches outfits-merge-za / outfits-merge-pla on top of the quest-native branches) two or more
+outfit mods on together are merged at load: Z-A `dress_up_data.bin` (by id, kept sorted), the group data, the look
+lists (`.ccdatam`), `.ccdata` variants, `.trmmt` variations and the shop lineups (a lineup both mods add to gets both
+mods' items); Arceus `dressup_table_p1/p2.bin` (by name); the item names (message files, by label) in both. Checked in
+the game: two Z-A mods adding vests to the same base item - the later mod's vest is worn and both mods' items share a
+boutique; two Arceus mods' items side by side at the Clothier. Without that runtime the first mod's files win.
