@@ -55,10 +55,11 @@ std::vector<OutfitBase> outfit_bases(Game &g, const std::string &slot);  // ("" 
 const std::vector<std::string> &outfit_slots(GameKind k);
 
 struct OutfitBuilt {          // what an item became
-    std::string key, names[2];  // (its variant names: male, female body)
+    std::string key, slot, names[2];  // (its variant names: male, female body)
     uint64_t hash[2] = {};      // (FNV-1a of those: what the save's worn data holds)
     uint32_t index = 0;         // Arceus: its index in its kind (the save's unlock byte); Z-A: its id
     uint32_t save_block = 0;    // the save block that owns it
+    bool start = false;         // (owned from the start: in the grant script)
 };
 struct OutfitResult {
     std::vector<OutfitBuilt> built;

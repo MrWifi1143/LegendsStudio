@@ -517,7 +517,7 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
                 sold++;
             }
         OutfitBuilt ob;
-        ob.key = it.key, ob.index = id, ob.save_block = K.block;
+        ob.key = it.key, ob.slot = K.slot, ob.index = id, ob.save_block = K.block, ob.start = it.start;
         ob.names[0] = K.body ? "p1" + new_var.substr(2) : new_var, ob.names[1] = new_var;
         ob.hash[0] = fnv1a64(ob.names[0]), ob.hash[1] = fnv1a64(ob.names[1]);
         r.built.push_back(ob);
@@ -540,6 +540,10 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
     }
     if (!messages().save(g, err)) return false;
     return g.update_mod_trpfd(err);
+}
+
+std::string za_grant_lua() {
+    return "local grant_za = nil  -- (Z-A: not found yet)";
 }
 
 }  // namespace ls

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -92,6 +93,7 @@ bool OutfitSet::save(const std::string &ini, std::string &err) const {
 
 std::vector<OutfitBase> za_outfit_bases(Game &g, const std::string &slot);  // (outfits_za.cpp)
 bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err);
+std::string za_grant_lua();  // (the grant script's Z-A part)
 
 // ---- Arceus
 namespace {
@@ -329,7 +331,7 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
         std::string tag = "ls" + hex8((uint32_t)h);
         std::string name_label = "ls_" + hex8((uint32_t)h) + "_name", color_label = "ls_" + hex8((uint32_t)h) + "_color";
         OutfitBuilt ob;
-        ob.key = it.key, ob.index = idx, ob.save_block = k->block;
+        ob.key = it.key, ob.slot = k->slot, ob.index = idx, ob.save_block = k->block, ob.start = it.start;
         ImportScene scene;
         bool custom = !it.model.empty() || !it.texture.empty();
         if (!it.model.empty() && !load_import(it.model, scene, err)) { err = it.key + ": " + it.model + ": " + err; return false; }
@@ -419,11 +421,39 @@ std::vector<OutfitBase> outfit_bases(Game &g, const std::string &slot) {
     return out;
 }
 
+// the start-owned items' grant script: mods/<mod>/lua/studio_outfits.lua (Legends Lua), or none when no item is
+bool outfit_grant_script(Game &g, const OutfitResult &r, std::string &err) {
+    static const char *const tmpl =
+#include "outfits_lua.inc"
+        ;
+    std::filesystem::path mr = std::filesystem::absolute(g.mod()).lexically_normal();
+    if (!mr.has_filename()) mr = mr.parent_path();  // (a trailing '/')
+    std::string path = (mr.parent_path() / "lua" / "studio_outfits.lua").string();
+    std::string grants;
+    for (const OutfitBuilt &b : r.built)
+        if (b.start) grants += "  {\"" + b.slot + "\", " + std::to_string(b.index) + "},  -- " + b.key + "\n";
+    std::error_code ec;
+    if (grants.empty()) { std::filesystem::remove(path, ec); return true; }
+    std::string s = tmpl;
+    auto put = [&](const std::string &k, const std::string &v) {
+        size_t p = s.find(k);
+        if (p != std::string::npos) s.replace(p, k.size(), v);
+    };
+    put("@GAME@", g.kind() == GameKind::Arceus ? "pla" : "za");
+    put("@GRANTS@\n", grants);
+    put("@ZA@", za_grant_lua());
+    if (!write_file(path, (const uint8_t *)s.data(), s.size())) { err = "can't write " + path; return false; }
+    return true;
+}
+
 bool outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err) {
     if (set.mod.empty()) { err = "the set needs the mod's name"; return false; }
     if (g.mod().empty()) { err = "no mod to write into"; return false; }
-    if (g.kind() == GameKind::Arceus) return pla_build(g, set, r, err);
-    return za_outfit_build(g, set, r, err);
+    if (!(g.kind() == GameKind::Arceus ? pla_build(g, set, r, err) : za_outfit_build(g, set, r, err))) return false;
+    if (!outfit_grant_script(g, r, err)) return false;
+    for (const OutfitBuilt &b : r.built)
+        if (b.start) { r.files.push_back("../lua/studio_outfits.lua"); break; }
+    return true;
 }
 
 }  // namespace ls
