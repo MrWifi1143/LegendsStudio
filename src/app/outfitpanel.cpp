@@ -165,11 +165,6 @@ void outfits_window(Game &g, bool *open) {
     }
     if (g_o.mod_romfs != g.mod()) load(g), g_o.bases_slot.clear();
     ImGui::TextDisabled("%s - %s", mod_name(g).c_str(), ini_path(g).c_str());
-    if (g.kind() == GameKind::ZA) {
-        ImGui::TextColored(ImVec4(1, .55f, .3f, 1), "Z-A: experimental. A new item builds (tables, colours, shop) but once worn the game never "
-                                                   "finishes loading - research on test saves only.");
-        if (ImGui::Checkbox("Experimental (build Z-A items anyway)", &g_o.set.experimental)) g_o.dirty = true;
-    }
     if (ImGui::Button("Add item")) {
         OutfitItem it;
         it.key = "item" + std::to_string(g_o.set.items.size() + 1);

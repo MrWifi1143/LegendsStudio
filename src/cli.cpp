@@ -31,6 +31,7 @@
 #include "formats/level.h"
 #include "formats/foliage.h"
 #include "formats/outfits.h"
+namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/gltf.h"
 #include "formats/importer.h"
 #include "formats/message.h"
@@ -536,6 +537,12 @@ int main(int argc, char **argv) {
             std::printf("%s", r.log.c_str());
             for (const std::string &f : r.files) std::printf("wrote %s\n", f.c_str());
             if (g.kind() == GameKind::ZA && !g.update_mod_trpfd(err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        } else if (what == "trmmtcheck" && argc - a > 4) {  // outfits trmmtcheck <game .trmmt> <out file>: (research) rebuilt as the builder would
+            Bytes in, out;
+            int fi = g.find(fnv1a64(argv[a + 3]));
+            if (fi < 0 || !g.read_original(g.files()[(size_t)fi], in, err)) { std::fprintf(stderr, "can't read %s\n", argv[a + 3]); return 1; }
+            za_trmmt_roundtrip(in, out);
+            write_file(argv[a + 4], out.data(), out.size());
         } else { std::fprintf(stderr, "outfits bases [slot] | build <outfits.ini>\n"); return 2; }
     } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed] [outskirts 0..1]: more trees (formats/foliage.h)
         FoliageOpts fo;

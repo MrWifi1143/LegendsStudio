@@ -8,6 +8,10 @@
 //   palette .bntx (new)     = the base's palette with the item's layer columns (BaseColorIndex1-4, as the base variant
 //                             resolves them) in the new colours - shaded row darkened as the original's is
 //   shop_dress_up_lineup    + its id in every lineup selling the base (force_condition)
+// The game finds a worn look by its NAME (<item>_<.trmmt variation>_r<NN>_c<NN>, or _<NN>) in the body's .ccdatam
+// (ik_chara/savm_pc/p1_<kind>/ for the male body - not in the usual file lists - and p2_<kind>/ for the female, the kind's
+// own for unisex items), then reads the .ccdata variant and the .trmmt variation it names. Checked in the game: both
+// bodies, the boutique (name, colour, price, purchase), the Outfit screen, save + restart, owned from the start.
 // Player clothes colour the albedo by palette columns (IkCharacter shader, ColorTableMap 64x4: 32 columns of 2 texels,
 // rows 0-1 lit, 2-3 shaded; BaseColorIndexN picks layer N's column, the .trmmt option lists move it per variant).
 #include "outfits.h"
@@ -80,12 +84,13 @@ fb::RawShape lineup_shape() {
 // 8, 9 kind, 10 {0 options, 1 [material {0 name, 1 [], 2 [], 3 [vec4 {0 name, 1 [vec4]}], 4 [int {0 name, 1 [int]}]}],
 // 2 []}}]}]} - rebuilt whole (a grown copy's shared tables kept the game from ever finishing loading the outfit)
 fb::RawShape trmmt_shape() {
-    fb::RawShape named4, named16, mat, data, s7, set, mesh, var;
-    named4.str(0).elems(1, 4);
-    named16.str(0).elems(1, 16);
-    mat.str(0).tabs(1, named4).tabs(2, named4).tabs(3, named16).tabs(4, named4);
-    data.tabs(1, mat).elems(2, 4);
-    s7.str(0);
+    fb::RawShape named4, named16, empty, mat, data, s74, s7, set, mesh, var;
+    named4.str(0).elems(1, 4);    // ({0 name, 1 [4-byte values]}: float / int option lists, a mesh's per-option flags)
+    named16.str(0).elems(1, 16);  // ({0 name, 1 [vec4]})
+    mat.str(0).tabs(1, named4).elems(2, 4).tabs(3, named16).tabs(4, named4);
+    data.tabs(1, mat).tabs(2, named4);
+    s74.str(0).tabs(1, empty);
+    s7.str(0).tab(4, s74);
     set.str(0).elems(1, 4).str(5).str(6).tab(7, s7).tab(10, data);
     mesh.str(0);
     var.str(0).strs(1).tabs(2, mesh).tabs(3, set);
@@ -255,15 +260,6 @@ bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, cons
     std::vector<size_t> made;
     if (!fb::grow(b, 3, {}, fb::GrowShape{}, o2, made, err, &extra)) return false;
     b = std::move(o2);
-    if (std::getenv("LS_ZA_TEST_REMAPVANILLA")) {  // (research: the base's own variant moved onto the new variation)
-        fb::Table r2 = fb::Table::root({b.data(), b.size()});
-        fb::Table v2 = r2.vec(3).table((uint32_t)at);
-        fb::Vec ps = v2.vec(1);
-        for (uint32_t k = 0; k < ps.count; k++) {
-            fb::Table pt = ps.table(k);
-            if (std::string(pt.string(0)) == part && pt.field_off(1)) { fb::set_string(b, pt.pos + pt.field_off(1), variation); break; }
-        }
-    }
     return true;
 }
 
@@ -475,6 +471,21 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         fb::NodeP line = fb::node();
         line->string(0, new_var).string(1, ccd_rel).string(2, cc_var);
         cml.push_back(line);
+        // (the male body's own list - ik_chara/savm_pc/p1_<kind>/p1_<kind>.ccdatam, p1_ names and .ccdata: the game finds a
+        // worn look by its name there; without the line a new look never loads)
+        if (K.body) {
+            auto p1 = [](std::string x) { for (size_t q; (q = x.find("p2_")) != std::string::npos;) x.replace(q, 3, "p1_"); return x; };
+            std::string cm1 = p1(cm);
+            if (g.find(fnv1a64(cm1)) < 0) { err = it.key + ": no " + cm1; return false; }
+            if (!ccdatams.count(cm1)) {
+                fb::NodeP root;
+                if (!read_root(g, cm1.c_str(), ccdatam_shape(), root, err)) return false;
+                ccdatams[cm1] = root;
+            }
+            fb::NodeP l1 = fb::node();
+            l1->string(0, p1(new_var)).string(1, p1(ccd_rel)).string(2, cc_var);
+            list0(ccdatams[cm1])->push_back(l1);
+        }
         // each body's .ccdata / .trmmt / .trmtr / palette
         std::map<int, std::array<int, 3>> want;  // (layer 1-4 -> colour)
         for (int c = 0; c < 4; c++)
@@ -494,9 +505,7 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
             std::string trmtr_name = mstem + "_" + tag + ".trmtr", pal_name = mstem + "_" + tag + "_pal.bntx";
             std::string old_trmtr;
             std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> sets;
-            bool same = std::getenv("LS_ZA_TEST_SAMETRMTR") != nullptr;  // (research: the base's own .trmtr, no new files)
-            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, same ? "" : trmtr_name, old_trmtr, sets, err)) return false;
-            if (same) continue;
+            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
             Bytes tr;
             if (!read_orig(g, old_trmtr, tr, err)) return false;
             std::vector<Material> mats;
@@ -616,8 +625,42 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
     return g.update_mod_trpfd(err);
 }
 
-std::string za_grant_lua() {
-    return "local grant_za = nil  -- (Z-A: not found yet)";
+bool za_trmmt_roundtrip(const Bytes &in, Bytes &out) {  // (research: the .trmmt rebuilt with the shape, nothing added)
+    fb::NodeP root = fb::raw_read(fb::Table::root({in.data(), in.size()}), trmmt_shape());
+    out = fb::build(*root);
+    return true;
+}
+
+std::string za_grant_lua() {  // (the grant script's Z-A part: see tools/outfits/studio_outfits.lua)
+    return R"LUA(-- Z-A 2.0.2: the owned-items object (vtables 0x7003d5a228 / 0x7003d5a278): +0x20 points at one array of {u32 id,
+-- u32 flags} records (empty: id 0xFFFF), each kind's list a range of it (the save's per-kind blocks, written from it)
+local ZA_VT1, ZA_VT2 = 0x7003d5a228, 0x7003d5a278
+local ZA_RANGE = {overall = {0, 3000}, legwear = {3000, 700}, shoes = {3700, 400}, gloves = {4100, 200}, bag = {4300, 200},
+  hat = {4500, 600}, glasses = {5400, 300}, accessory = {5700, 300}, bottom = {6000, 5300}, top = {11300, 4800}}
+local za_obj
+local function za_find()
+  if za_obj and mem.u64(za_obj) == ZA_VT1 and mem.u64(za_obj + 8) == ZA_VT2 then return za_obj end
+  za_obj = nil
+  local r = mem.find(HEAP_LO, HEAP_HI, string.pack("<I8I8", ZA_VT1, ZA_VT2), 2) or {}
+  if #r == 1 then za_obj = r[1] end
+  return za_obj
+end
+function grant_za(g)
+  local o, rg = za_find(), ZA_RANGE[g[1]]
+  if not o or not rg then return false end
+  local a = mem.u64(o + 0x20)
+  if not a then return false end
+  local free
+  for i = rg[1], rg[1] + rg[2] - 1 do
+    local id = mem.u32(a + i * 8)
+    if id == g[2] then return false end
+    if id == 0xffff and not free then free = i end
+  end
+  if not free then return false end
+  mem.w32(a + free * 8 + 4, 0x11)
+  mem.w32(a + free * 8, g[2])
+  return true
+end)LUA";
 }
 
 }  // namespace ls

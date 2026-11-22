@@ -5,7 +5,9 @@
 --   Arceus 1.1.1: the dress-up unlock object (vtables 0x70040f0e40 / 0x70040f0e88): from +0x20 one u8 per item index
 --   (1 owned) for hats 200, tops 200, bottoms 200, dresses 100 (+4), shoes 200, glasses 100 - the save's
 --   KFashionUnlocked* blocks (which store 2 for owned).
---   Z-A 2.0.2: see ZA below.
+--   Z-A 2.0.2: the owned-items object (vtables 0x7003d5a228 / 0x7003d5a278): +0x20 one array of {u32 id, u32 flags}
+--   records, each kind a range of it (overall 0, legwear 3000, shoes 3700, gloves 4100, bag 4300, hats 4500, glasses
+--   5400, earrings 5700, bottoms 6000, tops 11300) - an item is owned by a record {id, 0x11} in its kind's range.
 local GAME = "@GAME@"     -- "pla" / "za"
 local GRANTS = {          -- {kind, index (Arceus) / item id (Z-A)}
 @GRANTS@

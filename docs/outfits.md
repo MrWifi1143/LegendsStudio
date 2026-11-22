@@ -46,19 +46,23 @@ texture = /path/to/top.png  # (optional, Arceus) its colour map
   (both bodies), save + restart, owned-from-start on a save that never bought them, a custom model posed in the field.
   Evidence in the workspace's testout/outfits.
 
-## Legends: Z-A (experimental - not working in the game yet)
+## Legends: Z-A (works, checked in the game)
 
-The builder writes everything the data has: `dress_up_data.bin` (an entry with its own id in the base's item range,
-the table kept sorted by id), a group with the new name, colour labels, the base's shop lineups, the `.ccdatam` line,
-a `.ccdata` variant per body, a new `.trmmt` variation (the file rebuilt whole) on a new `.trmtr` whose palette
-(ColorTableMap, a new 64x4 BNTX) has the item's layer columns in the new colours.
-
-What was found in the game:
-* The player is built from the worn variant's **name**: `<item>_<.trmmt variation>_r<NN>_c<NN>` (or `_<NN>` for
-  one-option items) - the `.ccdata` and `.trmmt` are read by path from the item part, the `.ccdatam` is never read.
-* A `.trmmt` grown by copying a variation in place (fb::grow) never loads; rebuilt whole it does: a vanilla variant moved
-  onto a new variation (`LS_ZA_TEST_REMAPVANILLA=1`, with `LS_ZA_TEST_SAMETRMTR=1`) renders.
-* But a **variant name the game's own lists don't have** never resolves: wearing it (ours, or even an unlisted vanilla-
-  style `normal_r00_c25`) keeps the loading screen up while `dress_up_data.bin` is read again and again. Something
-  besides `dress_up_data` / the group table / the `.ccdatam` lists the known variants - not found yet. Until it is, Z-A
-  builds need `experimental = yes`, and a new item must never be worn on a save you care about (the save keeps it).
+* `world/exl/dress_up_data/dress_up_data/dress_up_data.bin` gets an entry: its own id in the base item's range (kind x
+  1,000,000 + item x 10,000, a look 90-99 and a colour from the key's hash; the table stays sorted by id - the game
+  looks items up by it), its name as a group of its own (`dress_up_group_data.bin` + a label), its colour label, price.
+* The game finds a worn look **by its name** - `<item>_<.trmmt variation>_r<NN>_c<NN>` (`_<NN>` for one-option items):
+  the item's look name is `<item>_ls<hash>_<the base's options>` - in the body's look list:
+  `ik_chara/savm_pc/p1_<kind>/p1_<kind>.ccdatam` (male; not in the usual file lists), `p2_<kind>/` (female), the
+  kind's own (`hdw/hdw.ccdatam`...) for unisex items. Every list gets the line; without it a worn new look keeps the
+  loading screen up forever (found with a heap scan: the male list was in memory, its file name nowhere).
+* The `.ccdata` (each body) gets a variant, the model's `.trmmt` a variation of its own (the file rebuilt whole - a
+  variation copied in place with shared tables never loads; the shape checked against all 185 clothing .trmmt files:
+  `outfits trmmtcheck` + testout's tools/trmmt_shape_check.py) on a new `.trmtr` whose palette (ColorTableMap, a new
+  64x4 BNTX) has the item's layer columns (BaseColorIndex1-4 as the base's options resolve them) in the new colours.
+* Sold in every lineup that sells the base (or the named one), `force_condition`.
+* **Owned from the start**: the same Legends Lua script; Z-A keeps ownership in one object (vtables 0x7003d5a228 /
+  0x7003d5a278, +0x20 an array of {id, flags} records, a range per kind) - the script adds {id, 0x11}.
+* Checked: a boutique sells it (name, colour, price, purchase, "All Collected"), the Outfit screen lists it, it renders
+  on both bodies, save + restart keep it (a save with it worn loads), a start-owned hat shows in the Outfit screen.
+* Not done: custom models in Z-A (the base's model is used).
