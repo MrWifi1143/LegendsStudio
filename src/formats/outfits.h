@@ -11,7 +11,10 @@
 // Legends: Z-A: world/exl/dress_up_data/dress_up_data/dress_up_data.bin {0 id (kind x 1,000,000 + ...), 1 group,
 // 2 kind, 3 variant name (ik_chara/savm_pc/<kind>/<kind>.ccdatam), 4/5 colour kinds, 6/7 colour labels, 9 price,
 // 10 sort}; the save owns an item by id ({u32 id, u32 flags} lists per kind); shops list ids in
-// world/exl/shop/shop_dress_up_lineup/shop_dress_up_lineup.bin.
+// world/exl/shop/shop_dress_up_lineup/shop_dress_up_lineup.bin. NOT WORKING YET in Z-A: the game builds the player from
+// the worn variant's NAME (<item>_<.trmmt variation>_r<NN>_c<NN>) - a new variation in a rebuilt .trmmt renders (checked
+// with a vanilla variant moved onto it) - but a variant name the game's own lists don't have never resolves (the loading
+// screen waits, dress_up_data.bin is read again and again): something besides the tables above lists them.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -39,6 +42,8 @@ struct OutfitItem {
 
 struct OutfitSet {
     std::string mod;                   // the mod's name (part of every id)
+    bool experimental = false;         // (Z-A: built only when set - a new Z-A item worn keeps the game loading forever,
+                                       // docs/outfits.md; the data is right as far as known, the game's lookup isn't found)
     std::vector<OutfitItem> items;
     bool load(const std::string &ini, std::string &err);
     bool save(const std::string &ini, std::string &err) const;

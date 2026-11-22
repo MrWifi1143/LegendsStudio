@@ -13,6 +13,7 @@
 #include "outfits.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -73,6 +74,48 @@ fb::RawShape lineup_shape() {
     item.tabs(1, l1);
     lineup.str(0).tabs(1, item);
     return fb::RawShape().tabs(0, lineup);
+}
+
+// .trmmt {2 [variation {0 name, 1 [.trmtr], 2 [mesh {0 name, 1 u8}], 3 [set {0 name, 1 [], 3, 5 str, 6 str, 7 {0 str, 1, 2},
+// 8, 9 kind, 10 {0 options, 1 [material {0 name, 1 [], 2 [], 3 [vec4 {0 name, 1 [vec4]}], 4 [int {0 name, 1 [int]}]}],
+// 2 []}}]}]} - rebuilt whole (a grown copy's shared tables kept the game from ever finishing loading the outfit)
+fb::RawShape trmmt_shape() {
+    fb::RawShape named4, named16, mat, data, s7, set, mesh, var;
+    named4.str(0).elems(1, 4);
+    named16.str(0).elems(1, 16);
+    mat.str(0).tabs(1, named4).tabs(2, named4).tabs(3, named16).tabs(4, named4);
+    data.tabs(1, mat).elems(2, 4);
+    s7.str(0);
+    set.str(0).elems(1, 4).str(5).str(6).tab(7, s7).tab(10, data);
+    mesh.str(0);
+    var.str(0).strs(1).tabs(2, mesh).tabs(3, set);
+    return fb::RawShape().tabs(2, var);
+}
+fb::NodeP clone(const fb::NodeP &n) {  // (a deep copy: its tables its own)
+    fb::NodeP c = std::make_shared<fb::WNode>(*n);
+    for (fb::Field &f : c->fields) {
+        if (f.table) f.table = clone(f.table);
+        for (fb::NodeP &t : f.tables) t = clone(t);
+    }
+    return c;
+}
+bool same(const fb::WNode &a, const fb::WNode &b) {  // (what a rebuild must keep)
+    if (a.fields.size() != b.fields.size()) return false;
+    for (const fb::Field &x : a.fields) {
+        const fb::Field *y = nullptr;
+        for (const fb::Field &f : b.fields)
+            if (f.id == x.id) y = &f;
+        if (!y || y->kind != x.kind || y->str != x.str || y->strs != x.strs || y->tables.size() != x.tables.size()) return false;
+        if (x.kind == fb::Field::Scalar || x.kind == fb::Field::Elems || x.kind == fb::Field::Bytes) {
+            size_t n = std::min(x.raw.size(), y->raw.size());
+            if (x.kind != fb::Field::Scalar && x.raw.size() != y->raw.size()) return false;
+            if (std::memcmp(x.raw.data(), y->raw.data(), n)) return false;
+        }
+        if ((x.table == nullptr) != (y->table == nullptr) || (x.table && !same(*x.table, *y->table))) return false;
+        for (size_t i = 0; i < x.tables.size(); i++)
+            if (!same(*x.tables[i], *y->tables[i])) return false;
+    }
+    return true;
 }
 
 std::vector<fb::NodeP> *list0(fb::NodeP &root) {
@@ -212,6 +255,15 @@ bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, cons
     std::vector<size_t> made;
     if (!fb::grow(b, 3, {}, fb::GrowShape{}, o2, made, err, &extra)) return false;
     b = std::move(o2);
+    if (std::getenv("LS_ZA_TEST_REMAPVANILLA")) {  // (research: the base's own variant moved onto the new variation)
+        fb::Table r2 = fb::Table::root({b.data(), b.size()});
+        fb::Table v2 = r2.vec(3).table((uint32_t)at);
+        fb::Vec ps = v2.vec(1);
+        for (uint32_t k = 0; k < ps.count; k++) {
+            fb::Table pt = ps.table(k);
+            if (std::string(pt.string(0)) == part && pt.field_off(1)) { fb::set_string(b, pt.pos + pt.field_off(1), variation); break; }
+        }
+    }
     return true;
 }
 
@@ -220,51 +272,55 @@ bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, cons
 bool trmmt_add(Bytes &b, const std::string &path, const std::string &from, const std::string &to, const std::string &trmtr,
                std::string &old_trmtr, std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> &sets,
                std::string &err) {
-    Bytes out;
     fb::Table r = fb::Table::root({b.data(), b.size()});
-    fb::Vec vars = r.vec(2);
-    int at = -1;
-    for (uint32_t i = 0; i < vars.count && vars.fits(4); i++)
-        if (std::string(vars.table(i).string(0)) == from) at = (int)i;
-    if (at < 0 && vars.count == 1) at = 0;
-    if (at < 0) { err = path + ": no variation " + from; return false; }
-    fb::Table v = vars.table((uint32_t)at);
-    fb::Vec tl = v.vec(1);
-    if (!tl.count) { err = path + ": variation " + from + " names no .trmtr"; return false; }
-    old_trmtr = path_normalize(path_dir(path) + std::string(tl.string(0)));
-    fb::Vec ss = v.vec(3);
-    for (uint32_t s = 0; s < ss.count && ss.fits(4); s++) {
-        fb::Table st = ss.table(s);
-        fb::Vec ms = st.table(10).vec(1);
-        for (uint32_t m = 0; m < ms.count && ms.fits(4); m++) {
-            fb::Table mt = ms.table(m);
-            fb::Vec ints = mt.vec(4);
-            for (uint32_t k = 0; k < ints.count && ints.fits(4); k++) {
-                fb::Table it = ints.table(k);
-                fb::Vec vals = it.vec(1);
-                std::vector<int> vv;
-                for (uint32_t q = 0; q < vals.count && vals.fits(4); q++) vv.push_back(vals.scalar<int32_t>(q));
-                sets[std::string(st.string(0))][std::string(mt.string(0))][std::string(it.string(0))] = vv;
+    fb::NodeP root = fb::raw_read(r, trmmt_shape());
+    {  // (the shape checked: the file rebuilt and read again must be the same)
+        Bytes again = fb::build(*root);
+        fb::NodeP back = fb::raw_read(fb::Table::root({again.data(), again.size()}), trmmt_shape());
+        if (!same(*root, *back)) { err = path + ": a layout the Outfit Builder doesn't know (not rebuilt)"; return false; }
+    }
+    std::vector<fb::NodeP> *vars = nullptr;
+    for (fb::Field &f : root->fields)
+        if (f.id == 2 && f.kind == fb::Field::Tables) vars = &f.tables;
+    if (!vars) { err = path + ": no variations"; return false; }
+    fb::NodeP src;
+    for (const fb::NodeP &v : *vars)
+        if (nstr(*v, 0) == from) src = v;
+    if (!src && vars->size() == 1) src = (*vars)[0];
+    if (!src) { err = path + ": no variation " + from; return false; }
+    for (const fb::Field &f : src->fields)
+        if (f.id == 1 && f.kind == fb::Field::Strings && !f.strs.empty()) old_trmtr = path_normalize(path_dir(path) + f.strs[0]);
+    if (old_trmtr.empty()) { err = path + ": variation " + from + " names no .trmtr"; return false; }
+    // its colour sets (set -> material -> int parameter -> values per option)
+    for (const fb::Field &f : src->fields) {
+        if (f.id != 3) continue;
+        for (const fb::NodeP &st : f.tables) {
+            for (const fb::Field &df : st->fields) {
+                if (df.id != 10 || !df.table) continue;
+                for (const fb::Field &mf : df.table->fields) {
+                    if (mf.id != 1) continue;
+                    for (const fb::NodeP &m : mf.tables)
+                        for (const fb::Field &lf : m->fields) {
+                            if (lf.id != 4) continue;
+                            for (const fb::NodeP &it : lf.tables) {
+                                std::vector<int> vv;
+                                for (const fb::Field &vf : it->fields)
+                                    if (vf.id == 1)
+                                        for (size_t q = 0; q + 4 <= vf.raw.size(); q += 4) { int32_t x; std::memcpy(&x, vf.raw.data() + q, 4); vv.push_back(x); }
+                                sets[nstr(*st, 0)][nstr(*m, 0)][nstr(*it, 0)] = vv;
+                            }
+                        }
+                }
             }
         }
     }
-    fb::GrowShape sh;
-    sh.strs = {0};
-    fb::GrowShape lst;
-    lst.list = true, lst.strings = true;
-    sh.deep[1] = lst;
-    std::vector<size_t> made;
-    if (!fb::grow(b, 2, {(uint32_t)at}, sh, out, made, err)) return false;
-    fb::Table c = fb::Table::root({out.data(), out.size()}).vec(2).table(vars.count);
-    if (!c.ok || !c.field_off(0) || !c.field_off(1)) { err = "the copied variation can't be read"; return false; }
-    size_t name_slot = c.pos + c.field_off(0);
-    size_t list = c.pos + c.field_off(1);
-    list += rd<uint32_t>(out.data(), out.size(), list);
-    size_t first = list + 4;
-    // (set_string may append: the later slot first, the other read again after)
-    if (!fb::set_string(out, first, trmtr)) { err = "the copy's .trmtr can't be named"; return false; }
-    if (!fb::set_string(out, name_slot, to)) { err = "the copy can't be named"; return false; }
-    b = std::move(out);
+    fb::NodeP c = clone(src);
+    sstr(*c, 0, to);
+    if (!trmtr.empty())
+        for (fb::Field &f : c->fields)
+            if (f.id == 1 && f.kind == fb::Field::Strings && !f.strs.empty()) f.strs[0] = trmtr;
+    vars->push_back(c);
+    b = fb::build(*root);
     return true;
 }
 
@@ -377,18 +433,33 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         std::string vname = nstr(src, 3);  // ("p2_upb0000_00_blousonshirt_normal_r00_c00")
         uint64_t h = fnv1a64(set.mod + "/" + it.key);
         std::string tag = "ls" + hex8((uint32_t)h);
-        // its id: the kind's millions, then a group number past the game's (90-99), a look and a colour from its hash
-        uint32_t id = 0;
-        for (uint32_t n = 0; n < 100000 && (!id || ids.count(id)); n++) {
+        // its id: the base's kind and item digits (kind x 1,000,000 + item x 10,000), a look past the game's (90-99) and a
+        // colour from its hash - the table is sorted by id (looked up by it), so the entry goes in its place
+        uint32_t id = 0, item = (uint32_t)nnum(src, 0) / 10000;
+        for (uint32_t n = 0; n < 900 && (!id || ids.count(id)); n++) {
             uint32_t x = (uint32_t)(h >> 8) + n * 7919u;
-            id = (kind + 1) * 1000000u + (90 + x % 10) * 10000u + (1 + (x / 10) % 99) * 100u + 1 + (x / 1000) % 99;
+            id = item * 10000u + (90 + x % 10) * 100u + 1 + (x / 10) % 99;
         }
+        if (ids.count(id)) { err = it.key + ": no free id beside " + std::to_string(item * 10000u); return false; }
         ids.insert(id);
         // its variant name: the base's item part + its own tag ("p2_upb0000_00_blousonshirt" + "_ls1234abcd")
         size_t cut = 0;
         for (int us = 0; us < 4 && cut != std::string::npos; us++) cut = vname.find('_', cut + 1);
         std::string item_part = cut == std::string::npos ? vname : vname.substr(0, cut);
-        std::string new_var = item_part + "_" + tag;
+        // the game builds the player from the variant NAME: <item>_<.trmmt variation>_<options> - "normal_r00_c00"
+        // (r and c: the colour sets' options), "normal_07" / "tex_00_00" (one colour option); the item's own variation is
+        // its tag, the options the base's
+        std::string rest = cut == std::string::npos ? "" : vname.substr(cut + 1), suffix;
+        {
+            size_t l1 = rest.rfind('_');
+            size_t l2 = l1 == std::string::npos || l1 == 0 ? std::string::npos : rest.rfind('_', l1 - 1);
+            std::string last = l1 == std::string::npos ? rest : rest.substr(l1 + 1);
+            std::string prev = l2 == std::string::npos ? "" : rest.substr(l2 + 1, l1 - l2 - 1);
+            if (!last.empty() && last[0] == 'c' && !prev.empty() && prev[0] == 'r') suffix = prev + "_" + last;
+            else suffix = last;
+        }
+        std::string new_var = item_part + "_" + tag + (suffix.empty() ? "" : "_" + suffix);
+        std::string cc_var = tag + (suffix.empty() ? "" : "_" + suffix);  // (its .ccdata variant)
         // the .ccdatam line of the base: its .ccdata and the variant in it
         std::string cm = std::string("ik_chara/savm_pc/") + K.ccdatam + "/" + K.ccdatam + ".ccdatam";
         if (!ccdatams.count(cm)) {
@@ -402,7 +473,7 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
             if (nstr(*e, 0) == vname) ccd_rel = nstr(*e, 1), ccd_var = nstr(*e, 2);
         if (ccd_rel.empty()) { err = it.key + ": " + vname + " isn't in " + cm; return false; }
         fb::NodeP line = fb::node();
-        line->string(0, new_var).string(1, ccd_rel).string(2, tag);
+        line->string(0, new_var).string(1, ccd_rel).string(2, cc_var);
         cml.push_back(line);
         // each body's .ccdata / .trmmt / .trmtr / palette
         std::map<int, std::array<int, 3>> want;  // (layer 1-4 -> colour)
@@ -418,12 +489,14 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
             std::string model, trmmt, old_var;
             std::map<std::string, int> opts;
             Bytes *cb = nullptr, *mb = nullptr;
-            if (!get(ccd, cb) || !ccdata_add(*cb, ccd, ccd_var, tag, K.code, tag, model, trmmt, old_var, opts, err)) return false;
+            if (!get(ccd, cb) || !ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err)) return false;
             std::string mdir = path_dir(model), mstem = model.substr(mdir.size(), model.size() - mdir.size() - 6);
             std::string trmtr_name = mstem + "_" + tag + ".trmtr", pal_name = mstem + "_" + tag + "_pal.bntx";
             std::string old_trmtr;
             std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> sets;
-            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
+            bool same = std::getenv("LS_ZA_TEST_SAMETRMTR") != nullptr;  // (research: the base's own .trmtr, no new files)
+            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, same ? "" : trmtr_name, old_trmtr, sets, err)) return false;
+            if (same) continue;
             Bytes tr;
             if (!read_orig(g, old_trmtr, tr, err)) return false;
             std::vector<Material> mats;
@@ -527,6 +600,7 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         if (!it.model.empty()) r.log += it.key + ": custom models are Arceus-only for now - the base's model is used\n";
     }
     // the rebuilt tables and every new / changed file into the mod
+    std::stable_sort(items.begin(), items.end(), [](const fb::NodeP &a, const fb::NodeP &b) { return nnum(*a, 0) < nnum(*b, 0); });
     work[kData] = fb::build(*data);
     work[kGroups] = fb::build(*groups);
     work[kLineups] = fb::build(*lineups);

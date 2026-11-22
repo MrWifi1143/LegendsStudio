@@ -55,9 +55,12 @@ bool build(Game &g) {
     return true;
 }
 
+std::string bare(const std::string &v) {  // (a variant name without its body prefix: p0_ / p1_ / p2_)
+    return v.size() > 3 && v[0] == 'p' && v[2] == '_' && v[1] >= '0' && v[1] <= '2' ? v.substr(3) : v;
+}
 const OutfitBase *find_base(const std::string &v) {
     for (const OutfitBase &b : g_o.bases)
-        if (b.variant == v) return &b;
+        if (bare(b.variant) == bare(v)) return &b;
     return nullptr;
 }
 
@@ -153,7 +156,7 @@ void item_editor(Game &g, OutfitItem &it) {
 
 void outfits_window(Game &g, bool *open) {
     if (!*open) return;
-    ImGui::SetNextWindowSize(ImVec2(820, 620), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(860, 760), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Outfit Builder", open)) { ImGui::End(); return; }
     if (g.mod().empty()) {
         ImGui::TextWrapped("Open or make a mod first (File > New mod): the new clothes are built into it.");
@@ -162,6 +165,11 @@ void outfits_window(Game &g, bool *open) {
     }
     if (g_o.mod_romfs != g.mod()) load(g), g_o.bases_slot.clear();
     ImGui::TextDisabled("%s - %s", mod_name(g).c_str(), ini_path(g).c_str());
+    if (g.kind() == GameKind::ZA) {
+        ImGui::TextColored(ImVec4(1, .55f, .3f, 1), "Z-A: experimental. A new item builds (tables, colours, shop) but once worn the game never "
+                                                   "finishes loading - research on test saves only.");
+        if (ImGui::Checkbox("Experimental (build Z-A items anyway)", &g_o.set.experimental)) g_o.dirty = true;
+    }
     if (ImGui::Button("Add item")) {
         OutfitItem it;
         it.key = "item" + std::to_string(g_o.set.items.size() + 1);

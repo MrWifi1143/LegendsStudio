@@ -518,6 +518,11 @@ int main(int argc, char **argv) {
                 for (size_t k = 0; k < 16 && k < d.size(); k++) std::snprintf(head + k * 2, 3, "%02x", d[k]);
             std::printf("%016llx %9u %s %s name %016llx folder %016llx\n", (unsigned long long)e.path_hash, e.size, head, nm.empty() ? "-" : nm.c_str(), (unsigned long long)e.name_hash, (unsigned long long)e.folder_hash);
         }
+    } else if (cmd == "packsof" && argc - a > 2) {  // packsof <path>...: (Z-A research) the packs holding each file - its trpfd pack first
+        for (int i = a + 2; i < argc; i++) {
+            std::printf("%s\n", argv[i]);
+            for (uint32_t p : const_cast<TrinityFs &>(g.trinity()).packs_with(fnv1a64(argv[i]), err)) std::printf("  %s  at %llx size %llx\n", g.trinity().packs()[p].c_str(), (unsigned long long)g.trinity().pack_offset(p), (unsigned long long)g.trinity().pack_size(p));
+        }
     } else if (cmd == "outfits" && argc - a > 2) {  // outfits bases [slot] | --mod <dir> outfits build <outfits.ini> | outfits roundtrip: the Outfit Builder (formats/outfits.h)
         std::string what = argv[a + 2];
         if (what == "bases") {

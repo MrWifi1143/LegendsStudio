@@ -49,6 +49,7 @@ bool OutfitSet::load(const std::string &ini, std::string &err) {
         std::string k = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
         if (!it) {
             if (k == "mod") mod = v;
+            else if (k == "experimental") experimental = yes(v);
             continue;
         }
         if (k == "slot") it->slot = v;
@@ -73,6 +74,7 @@ bool OutfitSet::save(const std::string &ini, std::string &err) const {
     std::ostringstream o;
     o << "# Legends Studio Outfit Builder: the mod's new clothes (Tools > Outfit Builder, or legends-studio-cli outfits)\n";
     o << "mod = " << mod << "\n";
+    if (experimental) o << "experimental = yes\n";
     for (const OutfitItem &it : items) {
         o << "\n[item " << it.key << "]\nslot = " << it.slot << "\nbase = " << it.base << "\n";
         if (!it.name.empty()) o << "name = " << it.name << "\n";
@@ -449,6 +451,12 @@ bool outfit_grant_script(Game &g, const OutfitResult &r, std::string &err) {
 bool outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err) {
     if (set.mod.empty()) { err = "the set needs the mod's name"; return false; }
     if (g.mod().empty()) { err = "no mod to write into"; return false; }
+    if (g.kind() == GameKind::ZA && !set.experimental && !set.items.empty()) {
+        err = "Z-A outfits are experimental: a new item, once worn, keeps the game on the loading screen (and the save with "
+              "it) - see docs/outfits.md. Set experimental = yes in outfits.ini (the window's Experimental box) to build anyway, "
+              "for research on a test save only.";
+        return false;
+    }
     if (!(g.kind() == GameKind::Arceus ? pla_build(g, set, r, err) : za_outfit_build(g, set, r, err))) return false;
     if (!outfit_grant_script(g, r, err)) return false;
     for (const OutfitBuilt &b : r.built)
