@@ -56,15 +56,21 @@ Recomp: Legends Lua plugin  ──built in──>   lib/quest.lua  (the quest li
   per step (progress 1 offered, 10 x step, 10 x (steps + 1) handed back, 255 done), each stage's objective (the step's
   text, else the library's wording, wrapped at 44), the description wrapped at 58 (its outline and the request board;
   the Pokémon and money rewards said after it, "Also: Eevee (Lv. 5), 500 money."), the client, the **rewards box** (the
-  items as the game's `item_add` rewards - the game's `quest_end` gives them), and a **guidance marker** per stage (a
-  trigger zone with no trigger, `pos_<area>_new_N`, at the giver / the step's character / the place / the first spot;
-  needs the quest's area). The library moves it with the game's own trigger actions (`quest_start TRUE`,
-  `quest_progress_set`, `quest_end` through `AppCommand.ExecuteEventCommand`): Missions & Requests, the field tracker
-  (shown as each objective comes), the map panel and the field markers (once the request is guided) are the game's.
-  Rows: the request's per-stage lists are made as long as needed (`QuestData::set_rows`: copies of empty template rows,
-  then the copied request's other rows taken out). Not (yet): the game's Request / COMPLETE banners (they crashed the game
-  run from a mod's own event) and Pokémon / money rows in the box (a text row with a label of ours crashed the list).
-  Z-A has its own (its sub_quest.bin).
+  items as the game's `item_add` rewards, the money a `money_add` row - the game's `quest_end` gives both; the box draws
+  only items), a `poke_add` preset per reward Pokémon (`bin/pokemon/data/poke_add.bin`, `lzq_<name>_<n>`, a copy of
+  `event_092`: species, form 0, level; the library adds it with the game's `poke_add` when the request is done), a
+  **guidance marker** per stage (a trigger zone with no trigger, `pos_<area>_new_N`, at the giver / the step's character
+  / the place / the first spot; needs the quest's area), and two events, `ev_lzq_<name>_start` / `_end` (copies of
+  ev_sub001_0010 / _0030): the game's Request / COMPLETE banner (`CallMssnStart` / `CallMssnEnd` - the event waits while
+  it's up), 60 frames, then `quest_start TRUE` / `quest_end TRUE`. The Lua gets `native = {id, events = true, rewards =
+  true}` and each Pokémon's `preset`. Rows: the request's per-stage lists are made as long as needed
+  (`QuestData::set_rows`: copies of empty template rows, then the copied request's other rows taken out).
+  Learned the hard way (2026-11-22): banners called from field code never close; an event returning the frame its
+  banner closed crashed the game (the banner's text fetch) - the 60 frames fix it; the editor's event code has no
+  `Wait()` (raw `_G.coroutine.yield()` loops); a `poke_add` row run by `quest_end` inside the event gives nothing (the
+  library runs it from the field); a text reward row with a label of ours crashed the list (only the game's own reward
+  labels draw). Shiny reward Pokémon: no preset field - the library gives the Pokémon and the money then. Z-A has its
+  own (its sub_quest.bin).
 * **Save** writes the three files; a running game reloads its scripts within half a second. **Play here** saves and
   starts the game with the mod, the player put in front of the giver. The level view marks the giver, the
   characters, each place (with its radius) and each spot.

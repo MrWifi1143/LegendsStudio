@@ -93,7 +93,10 @@ std::string quest_to_json(const QuestDef &q) {
     o += "], \"money\": " + jnum(q.money) + "},\n";
     o += "  \"requires\": {\"story\": " + jnum(q.story) + ", \"quests\": " + jlines(q.after_quests) + "},\n";
     o += std::string("  \"turn_in\": ") + (q.turn_in ? "true" : "false") + ",\n  \"auto_accept\": " + (q.auto_accept ? "true" : "false") + ",\n";
-    o += "  \"native\": " + jstr(q.native) + "\n}\n";
+    o += "  \"native\": " + jstr(q.native);
+    if (q.native_events) o += ",\n  \"native_events\": true";
+    if (q.native_rewards) o += ",\n  \"native_rewards\": true";
+    o += "\n}\n";
     return o;
 }
 
@@ -150,6 +153,8 @@ bool quest_from_json(const std::string &text, QuestDef &q, std::string &err) {
     q.turn_in = !j.has("turn_in") || j["turn_in"].b;
     q.auto_accept = j["auto_accept"].b;
     q.native = j["native"].string();
+    q.native_events = j["native_events"].b;
+    q.native_rewards = j["native_rewards"].b;
     return true;
 }
 
@@ -237,7 +242,8 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
             o += std::string(any ? ", " : "") + "pokemon = {";
             for (size_t i = 0; i < q.pokemon.size(); i++)
                 o += (i ? ", " : "") + std::string("{species = ") + lnum(q.pokemon[i].species) + ", level = " + lnum(q.pokemon[i].level) +
-                     (q.pokemon[i].shiny ? ", shiny = true" : "") + (q.pokemon[i].name.empty() ? "" : ", name = " + lstr(q.pokemon[i].name)) + "}";
+                     (q.pokemon[i].shiny ? ", shiny = true" : "") + (q.pokemon[i].name.empty() ? "" : ", name = " + lstr(q.pokemon[i].name)) +
+                     (!za && q.native_rewards && !q.native.empty() ? ", preset = " + lstr("lzq_" + q.native + "_" + std::to_string(i)) : "") + "}";
             o += "}", any = true;
         }
         if (q.money > 0 && !za) o += std::string(any ? ", " : "") + "money = " + lnum(q.money);
@@ -252,7 +258,8 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
     if (!q.turn_in) o += "  turn_in = false,\n";
     if (q.auto_accept) o += "  auto_accept = true,\n";
     if (!q.native.empty() && !za) {  // (the game's own request: Missions & Requests, its HUD tracker, banners, markers)
-        o += "  native = {id = " + lstr(q.native) + "},  -- (the game's own request - Missions & Requests, its tracker and markers: questnative.h)\n";
+        o += "  native = {id = " + lstr(q.native) + (q.native_events ? ", events = true" : "") + (q.native_rewards ? ", rewards = true" : "") +
+             "},  -- (the game's own request - Missions & Requests, its tracker, banners and markers: questnative.h)\n";
     }
     o += "}\n";
     return o;

@@ -50,6 +50,8 @@ struct QuestDef {
     std::vector<std::string> after_quests;  // (needs these quests done)
     bool turn_in = true, auto_accept = false;
     std::string native;          // (Arceus: the game's request list entry it shows as, "sub_901"; "" none)
+    bool native_events = false;  // (Arceus: its banner events ev_lzq_<native>_start / _end made - questnative.h)
+    bool native_rewards = false; // (Arceus: every reward is the request's own - the game gives them at quest_end)
 };
 
 const std::vector<std::string> &quest_step_kinds();

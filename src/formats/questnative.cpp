@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
+#include "../fb/flatbuf.h"
+#include "../fb/grow.h"
 #include "events.h"
 #include "message.h"
 #include "quests.h"
@@ -13,6 +16,39 @@ namespace ls {
 namespace {
 const uint64_t kEmpty = 0xcbf29ce484222645ull;     // (FNV of "": none)
 const uint64_t kItemAdd = 0x6d35e2eab45c0f6eull;   // (item_add <id> <count>: the game gives it at quest_end)
+const uint64_t kMoneyAdd = 0x5195731ee2bca693ull;  // (money_add <amount>: given at quest_end - not drawn in the box)
+const char *const kPokeAddFile = "bin/pokemon/data/poke_add.bin";
+
+// a poke_add preset of its own (bin/pokemon/data/poke_add.bin: root list 0 of {0 name, 1 species, 2 form, 5 level,
+// ...}, each scalar 4 bytes; a copy of event_092, the one with a form field) - "" when it can't be made
+std::string poke_preset(Game &g, const std::string &name, const QuestPoke &p, std::string &err) {
+    int fi = g.find(quest_hash(kPokeAddFile));
+    Bytes b;
+    if (fi < 0 || !g.read(g.files()[fi], b, err)) { err = "no poke_add.bin"; return ""; }
+    auto find = [&](const Bytes &x, const std::string &want) {
+        fb::Vec v = fb::Table::root(fb::Buf{x.data(), x.size()}).vec(0);
+        for (uint32_t i = 0; v && i < v.count; i++) if (v.table(i).string(0) == want) return (int)i;
+        return -1;
+    };
+    int k = find(b, name);
+    if (k < 0) {
+        int like = find(b, "event_092");
+        if (like < 0) { err = "no event_092 preset to copy"; return ""; }
+        fb::GrowShape sh;
+        sh.strs = {0};
+        Bytes out;
+        std::vector<size_t> made;
+        if (!fb::grow(b, 0, {(uint32_t)like}, sh, out, made, err)) return "";
+        b = std::move(out);
+        k = (int)fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).count - 1;
+    }
+    fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table((uint32_t)k);
+    auto put = [&](int f, uint32_t v) { if (uint16_t fo = t.field_off(f)) std::memcpy(b.data() + t.pos + fo, &v, 4); };
+    put(1, (uint32_t)p.species), put(2, 0), put(5, (uint32_t)std::clamp(p.level, 1, 100));
+    if (uint16_t fo = t.field_off(0); !fo || !fb::set_string(b, t.pos + fo, name)) { err = "its name can't be set"; return ""; }
+    if (!g.write_mod(g.files()[fi], b, err)) return "";
+    return name;
+}
 const char *const kSubFile = "bin/message/English/common/questlist_sub.dat";
 const char *const kBoard = "bin/message/English/script/quest_borad.dat";
 
@@ -136,14 +172,27 @@ bool quest_make_native(Game &g, QuestDef &q, std::string &err, std::string *repo
     struct Rw { uint64_t kind; std::vector<std::string> args; };
     std::vector<Rw> rewards;
     for (const QuestReward &it : q.items) rewards.push_back({kItemAdd, {std::to_string(it.id), std::to_string(std::max(1, it.n))}});
-    // (the Pokemon and the money: no rows of theirs - the box's text rows, kind 0xf01ae79b0514be34, take only the game's
-    // own labels: a label of ours there crashed the game when the list showed the request, 2026-11-22 - said after the
-    // description instead)
+    // the money: a money_add row (the game's quest_end gives it); the Pokemon: a poke_add preset of the mod's each
+    // ("lzq_<name>_<i>"), which the library adds with the game's poke_add once the request is done. The box draws only
+    // items (its text rows take only the game's own reward labels: one of ours crashed the list), so both are also said
+    // after the description. A shiny one: no preset field found for it - then the library gives the Pokemon and the money
     std::string also;
-    for (const QuestPoke &p : q.pokemon)
+    bool all_native = true;
+    for (size_t i = 0; i < q.pokemon.size(); i++) {
+        const QuestPoke &p = q.pokemon[i];
         also += (also.empty() ? "" : ", ") + (p.shiny ? std::string("shiny ") : "") + (p.name.empty() ? "Pokémon #" + std::to_string(p.species) : p.name) +
                 " (Lv. " + std::to_string(p.level) + ")";
-    if (q.money > 0) also += (also.empty() ? "" : ", ") + std::to_string(q.money) + " money";
+        std::string pe, preset = p.shiny ? "" : poke_preset(g, "lzq_" + name + "_" + std::to_string(i), p, pe);
+        // (no poke_add row: quest_end run inside the end event left it out - checked 2026-11-22; the library runs the
+        // game's poke_add with the preset itself once the request is done, from the field, where it works)
+        if (preset.empty()) { all_native = false; if (report && !p.shiny) *report += "Pokémon reward " + std::to_string(i) + ": " + pe + "\n"; }
+    }
+    if (q.money > 0) {
+        also += (also.empty() ? "" : ", ") + std::to_string(q.money) + " money";
+        rewards.push_back({kMoneyAdd, {std::to_string(q.money)}});
+    }
+    if (!all_native)  // (one the game can't give: the library gives the Pokemon and the money, so no rows of theirs)
+        rewards.erase(std::remove_if(rewards.begin(), rewards.end(), [](const Rw &w) { return w.kind != kItemAdd; }), rewards.end());
     size_t rows = std::max(stages.size(), rewards.size());
     std::vector<uint32_t> values;
     std::vector<int> stage_of;  // (row -> stage index, -1 a padding row)
@@ -207,12 +256,30 @@ bool quest_make_native(Game &g, QuestDef &q, std::string &err, std::string *repo
     }
     if (!q.giver.name.empty()) qd.set_client(g, nq, q.giver.name);
 
+    // the banners: two events of the request's own (copies of ev_sub001_0010 / _0030, whose chunks have the commands):
+    // the game's "Request N" / COMPLETE banner, then - once it's closed, the event paused meanwhile - 60 frames before
+    // quest_start TRUE (progress 10, the game's guidance on) / quest_end TRUE (255, the rewards given). The wait is what
+    // keeps it safe: an event returning the frame the banner closed crashed the game (the banner's text fetch,
+    // 0x70015a6e68, 2026-11-22). (The editor's event code has no Wait(): raw yields.)
+    bool events = true;
+    for (int end = 0; end < 2; end++) {
+        std::string ev = "ev_lzq_" + name + (end ? "_end" : "_start");
+        bool have = std::any_of(ed.scripts().begin(), ed.scripts().end(), [&](const EvScript &s) { return s.name == ev; });
+        std::string ee;
+        if (!have && !ed.new_script(g, end ? "ev_sub001_0030" : "ev_sub001_0010", ev, ee)) { events = false; if (report) *report += ev + ": " + ee + "\n"; continue; }
+        std::string body = std::string("r20.AppCommand.") + (end ? "CallMssnEnd" : "CallMssnStart") + "(H(\"" + name + "\"), 1)\n"
+                           "for i = 1, 60 do _G.coroutine.yield() end\n"
+                           "_G.AppCommand.ExecuteEventCommand(FnvHash64.new(\"" + (end ? "quest_end" : "quest_start") + "\"), FnvHash64.new(\"\"), \"" + name +
+                           "\", \"TRUE\")\nreturn 0\n";
+        if (!ed.set_method_source(g, ev, "Body", body, ee)) { events = false; if (report) *report += ev + " Body: " + ee + "\n"; }
+    }
+
     if (!qd.save(g, err) || !messages().save(g, err) || !ed.save(g, err)) return false;
-    q.native = name;
+    q.native = name, q.native_events = events, q.native_rewards = all_native;
     if (report) {
         char b[256];
-        std::snprintf(b, sizeof b, "%s #%u: %zu rows (%zu stages, %zu rewards), %d markers\n", name.c_str(), num, values.size(), stages.size(),
-                      rewards.size(), markers);
+        std::snprintf(b, sizeof b, "%s #%u: %zu rows (%zu stages, %zu rewards%s), %d markers, banner events %s\n", name.c_str(), num, values.size(),
+                      stages.size(), rewards.size(), all_native ? ", all given by the game" : "", markers, events ? "made" : "NOT made");
         *report += b;
     }
     return true;
