@@ -61,6 +61,7 @@ bool OutfitSet::load(const std::string &ini, std::string &err) {
         else if (k == "start") it->start = yes(v);
         else if (k == "model") it->model = v;
         else if (k == "texture") it->texture = v;
+        else if (k == "model_female") it->model_female = v;
         else if (k.size() == 6 && k.rfind("color", 0) == 0 && k[5] >= '1' && k[5] <= '4') {
             int c = k[5] - '1', r = -1, g = -1, b = -1;
             if (std::sscanf(v.c_str(), "%d %d %d", &r, &g, &b) == 3) it->rgb[c][0] = r, it->rgb[c][1] = g, it->rgb[c][2] = b;
@@ -85,6 +86,7 @@ bool OutfitSet::save(const std::string &ini, std::string &err) const {
         o << "start = " << (it.start ? "yes" : "no") << "\n";
         if (!it.model.empty()) o << "model = " << it.model << "\n";
         if (!it.texture.empty()) o << "texture = " << it.texture << "\n";
+        if (!it.model_female.empty()) o << "model_female = " << it.model_female << "\n";
     }
     std::string s = o.str();
     if (!write_file(ini, (const uint8_t *)s.data(), s.size())) { err = "can't write " + ini; return false; }
@@ -231,6 +233,8 @@ bool pla_custom_model(Game &g, const std::string &body, const PlaKind &k, const 
         for (size_t a = 0; a + 6 < d.size(); a++) {  // (printable runs ending in a file extension)
             size_t b = a;
             while (b < d.size() && (std::isalnum(d[b]) || d[b] == '_' || d[b] == '.' || d[b] == '/' || d[b] == '-')) b++;
+            if (b - a >= 4 && d.size() > 4 && !std::memcmp(d.data(), "BNTX", 4))  // (a texture: its own name inside)
+                note(std::string((const char *)d.data() + a, b - a) + ".bntx");
             if (b - a >= 6) {
                 std::string w((const char *)d.data() + a, b - a);
                 size_t dot = w.rfind('.');
@@ -243,7 +247,15 @@ bool pla_custom_model(Game &g, const std::string &body, const PlaKind &k, const 
     std::map<std::string, Bytes> files;  // (file name in the folder -> contents)
     for (size_t i = 0; i < pk.entries().size(); i++) {
         auto n = names.find(pk.entries()[i].name_hash);
-        if (n == names.end()) { err = src_pack + ": a file whose name isn't known (" + hex64(pk.entries()[i].name_hash) + ")"; return false; }
+        if (n == names.end())  // (not named in the pack's files: the game's known paths by the entry's full-path hash)
+            if (const std::string *full = g.names().find(pk.entries()[i].path_hash)) {
+                note(full->substr(full->rfind('/') + 1));
+                n = names.find(pk.entries()[i].name_hash);
+            }
+        if (n == names.end()) {  // (nothing names it - the model's files name everything they use: left out)
+            log += "    (" + hex64(pk.entries()[i].name_hash) + " left out: a file of the pack nothing in the model names)\n";
+            continue;
+        }
         files[n->second] = std::move(data[i]);
     }
     std::string trmdl = base_model + ".trmdl";
@@ -282,7 +294,42 @@ bool pla_custom_model(Game &g, const std::string &body, const PlaKind &k, const 
                 f->second = std::move(nb), done.insert(t->second);
                 log += "    colour map " + tn + " <- " + texture + "\n";
             }
+            // (the material's other maps were painted for the base's uvs: layer masks cleared - else the item's layer
+            // colours paint over the picture - normal maps flat, occlusion white; as the importer does)
+            static const struct { const char *slot; uint8_t c[4]; } plain[] = {
+                {"LayerMaskMap", {0, 0, 0, 0}}, {"NormalMap", {128, 128, 255, 255}}, {"OcclusionMap", {255, 255, 255, 255}}};
+            for (const Material &m : mats) {
+                auto t = m.textures.find("BaseColorMap");
+                if (t == m.textures.end() || !done.count(t->second)) continue;
+                for (const auto &pl : plain) {
+                    auto x = m.textures.find(pl.slot);
+                    if (x == m.textures.end() || x->second.compare(0, old_dir.size(), old_dir) || done.count(x->second)) continue;
+                    auto f = files.find(x->second.substr(old_dir.size()));
+                    if (f == files.end()) continue;
+                    std::vector<uint8_t> px(16 * 16 * 4);
+                    for (size_t i = 0; i < px.size(); i += 4) std::memcpy(&px[i], pl.c, 4);
+                    Bntx bx;
+                    Bytes nb;
+                    if (!bx.parse(f->second, err) || !bx.replaced(0, px.data(), 16, 16, nb, err)) return false;
+                    f->second = std::move(nb), done.insert(x->second);
+                    log += "    " + std::string(pl.slot) + " " + f->first + " plain\n";
+                }
+            }
         }
+        // (the item's pattern picks numbered copies of the maps - p1_hdw0001_<NN>_cap_msk / _alb - by name: every colour
+        // map of the pack is the picture, every layer mask clear)
+        int pats = 0;
+        for (auto &[fn, bytes] : files) {
+            auto ends = [&](const char *e) { size_t n = std::strlen(e); return fn.size() > n && !fn.compare(fn.size() - n, n, e); };
+            bool alb = ends("_alb.bntx"), msk = ends("_msk.bntx");
+            if ((!alb && !msk) || done.count(old_dir + fn)) continue;
+            std::vector<uint8_t> px(16 * 16 * 4, 0);
+            Bntx bx;
+            Bytes nb;
+            if (!bx.parse(bytes, err) || !(alb ? bx.replaced(0, rgba.data(), w, h, nb, err) : bx.replaced(0, px.data(), 16, 16, nb, err))) return false;
+            bytes = std::move(nb), pats++;
+        }
+        if (pats) log += "    " + std::to_string(pats) + " pattern map(s) (numbered colour maps / layer masks) replaced too\n";
         if (done.empty()) log += "    (no colour map of the model's own to put the texture in)\n";
     }
     std::vector<Gfpak::NewEntry> ents;
@@ -332,9 +379,10 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
         std::string name_label = "ls_" + hex8((uint32_t)h) + "_name", color_label = "ls_" + hex8((uint32_t)h) + "_color";
         OutfitBuilt ob;
         ob.key = it.key, ob.slot = k->slot, ob.index = idx, ob.save_block = k->block, ob.start = it.start;
-        ImportScene scene;
+        ImportScene scene, scene_f;
         bool custom = !it.model.empty() || !it.texture.empty();
         if (!it.model.empty() && !load_import(it.model, scene, err)) { err = it.key + ": " + it.model + ": " + err; return false; }
+        if (!it.model_female.empty() && !load_import(it.model_female, scene_f, err)) { err = it.key + ": " + it.model_female + ": " + err; return false; }
         for (int b = 0; b < 2; b++) {
             const fb::WNode &src = *(*t[b].entries)[bi[b]];
             fb::NodeP e = std::make_shared<fb::WNode>(src);
@@ -351,7 +399,8 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
                 nm = newm + "_original";
                 Bytes pack;
                 r.log += "  " + std::string(b ? "p2" : "p1") + " model " + newm + " (from " + bm + ")\n";
-                if (!pla_custom_model(g, b ? "p2" : "p1", *k, bm, newm, it.model.empty() ? nullptr : &scene, it.texture, pp, pack, r.log, err))
+                if (!pla_custom_model(g, b ? "p2" : "p1", *k, bm, newm, b && !it.model_female.empty() ? &scene_f : it.model.empty() ? nullptr : &scene,
+                                      it.texture, pp, pack, r.log, err))
                     { err = it.key + ": " + err; return false; }
                 if (!write_file(g.mod() + "/" + pp, pack.data(), pack.size())) { err = "can't write " + pp; return false; }
                 r.files.push_back(pp);

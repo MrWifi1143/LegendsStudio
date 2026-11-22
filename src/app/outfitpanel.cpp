@@ -149,6 +149,7 @@ void item_editor(Game &g, OutfitItem &it) {
     if (ImGui::Checkbox("Owned from the start (in the wardrobe in every save)", &it.start)) g_o.dirty = true;
     ImGui::SeparatorText("Custom model (optional)");
     text("Model file", it.model, ".glb / .gltf / .obj on the player's skeleton; empty: the base's model");
+    text("Female fit", it.model_female, "the female body's own fit of the model (optional: else the same file for both)");
     text("Texture", it.texture, "PNG colour map for the custom model");
 }
 

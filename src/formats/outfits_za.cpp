@@ -17,6 +17,7 @@
 #include "outfits.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -26,6 +27,8 @@
 #include "../fb/flatbuf.h"
 #include "../fb/grow.h"
 #include "../fb/raw.h"
+#include "gltf.h"
+#include "importer.h"
 #include "material.h"
 #include "message.h"
 #include "model.h"
@@ -342,6 +345,121 @@ bool trmtr_repoint(Bytes &b, const std::string &pal, const std::string &newpal, 
     return true;
 }
 
+// ---- a custom model (Z-A): the base model's folder copied as a new one (model_pc/<item>_<tag>/), its geometry imported
+// over the copy; the new look's .trmtr re-textured with the PNG (clothing materials: colour map the picture, the maps
+// painted for the base's uvs plain); the .ccdata a new file whose clothing part points at the new folder
+
+// the files of the model's folder a model needs: names found in the model's files (its meshes, buffers, skeleton,
+// materials, colour sets, their textures), followed until nothing new turns up
+std::vector<std::string> za_model_files(Game &g, const std::string &model, const std::string &trmmt) {
+    std::string dir = path_dir(model);
+    std::vector<std::string> out = {model, trmmt};
+    std::set<std::string> seen(out.begin(), out.end());
+    for (size_t q = 0; q < out.size(); q++) {
+        Bytes d;
+        std::string e2;
+        if (!read_orig(g, out[q], d, e2)) continue;
+        for (size_t a = 0; a + 4 < d.size(); a++) {
+            size_t b = a;
+            while (b < d.size() && (std::isalnum(d[b]) || d[b] == '_' || d[b] == '.' || d[b] == '/' || d[b] == '-')) b++;
+            if (b - a >= 6) {
+                std::string w((const char *)d.data() + a, b - a);
+                if (w.find('.') != std::string::npos && w.compare(0, 3, "../")) {
+                    std::string p = path_normalize(dir + w);
+                    if (p.compare(0, dir.size(), dir) == 0 && !seen.count(p) && g.find(fnv1a64(p)) >= 0) seen.insert(p), out.push_back(p);
+                }
+            }
+            a = b;
+        }
+    }
+    return out;
+}
+
+// the .trmtr's textures: (slot, path as written) -> new path, in every material
+bool trmtr_retex(Bytes &b, const std::map<std::pair<std::string, std::string>, std::string> &to, std::string &err) {
+    for (int pass = 0; pass < 256; pass++) {  // (one at a time: a set_string may move the buffer's end)
+        fb::Table r = fb::Table::root({b.data(), b.size()});
+        fb::Vec mats = r.vec(1);
+        bool done = true;
+        for (uint32_t i = 0; i < mats.count && mats.fits(4) && done; i++) {
+            fb::Vec tex = mats.table(i).vec(2);
+            for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
+                fb::Table tt = tex.table(t);
+                auto x = to.find({std::string(tt.string(0)), std::string(tt.string(1))});
+                if (x == to.end()) continue;
+                if (!fb::set_string(b, tt.pos + tt.field_off(1), x->second)) { err = "a texture can't be renamed"; return false; }
+                done = false;
+                break;
+            }
+        }
+        if (done) return true;
+    }
+    err = "too many textures to rename";
+    return false;
+}
+
+// the new look's .trmtr `tr` (in the new folder) on the PNG: its clothing materials (colour map in the model's own
+// folder) get new maps - the picture, flat normals, white occlusion, no layers - written beside it
+bool za_retexture(Game &g, Bytes &tr, const std::string &odir, const std::string &ndir, const std::string &prefix,
+                  const std::string &png_path, std::map<std::string, Bytes> &work, std::string &log, std::string &err) {
+    Bytes png;
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (!read_file(png_path, png) || !png_read(png, rgba, w, h, err)) { err = png_path + ": " + err; return false; }
+    static const struct { const char *slot, *suffix; uint8_t c[4]; } plain[] = {
+        {"NormalMap", "nrm", {128, 128, 255, 255}}, {"OcclusionMap", "ao", {255, 255, 255, 255}},
+        {"SpecularMaskMap", "spm", {64, 64, 64, 255}}, {"LayerMaskMap", "msk", {0, 0, 0, 0}}};
+    std::map<std::pair<std::string, std::string>, std::string> to;
+    fb::Table r = fb::Table::root({tr.data(), tr.size()});
+    fb::Vec mats = r.vec(1);
+    for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
+        fb::Vec tex = mats.table(i).vec(2);
+        std::map<std::string, std::string> slots;
+        for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) slots[std::string(tex.table(t).string(0))] = std::string(tex.table(t).string(1));
+        auto bc = slots.find("BaseColorMap");
+        if (bc == slots.end() || bc->second.compare(0, 3, "../") == 0 || bc->second.find('/') != std::string::npos) continue;  // (skin: shared)
+        auto make = [&](const std::string &slot, const std::string &old, const std::string &nn, const uint8_t *px, uint32_t pw, uint32_t ph) {
+            if (to.count({slot, old})) return true;
+            Bytes ob, nb;
+            Bntx bx;
+            if (!read_orig(g, path_normalize(odir + old), ob, err) || !bx.parse(ob, err) || !bx.replaced(0, px, pw, ph, nb, err)) return false;
+            work[ndir + nn] = std::move(nb);
+            to[{slot, old}] = nn;
+            log += "    " + slot + " " + old + " -> " + nn + "\n";
+            return true;
+        };
+        if (!make("BaseColorMap", bc->second, prefix + "_alb.bntx", rgba.data(), w, h)) return false;
+        for (const auto &pl : plain) {
+            auto x = slots.find(pl.slot);
+            if (x == slots.end() || x->second.compare(0, 3, "../") == 0) continue;
+            std::vector<uint8_t> px(16 * 16 * 4);
+            for (size_t k = 0; k < px.size(); k += 4) std::memcpy(&px[k], pl.c, 4);
+            if (!make(pl.slot, x->second, prefix + "_" + pl.suffix + ".bntx", px.data(), 16, 16)) return false;
+        }
+    }
+    if (to.empty()) { log += "    (no clothing colour map of the model's own to put the texture in)\n"; return true; }
+    return trmtr_retex(tr, to, err);
+}
+
+// the .ccdata part `part`'s model and colour-set paths moved from folder `from` to `to` (folder names)
+bool ccdata_repoint(Bytes &b, const std::string &part, const std::string &from, const std::string &to, std::string &err) {
+    for (int f : {2, 3}) {
+        fb::Table r = fb::Table::root({b.data(), b.size()});
+        fb::Vec parts = r.vec(0);
+        for (uint32_t i = 0; i < parts.count && parts.fits(4); i++) {
+            fb::Table p = parts.table(i);
+            if (std::string(p.string(0)) != part) continue;
+            std::string v(p.string(f));
+            size_t at = v.find("/" + from + "/");
+            if (at == std::string::npos) { err = "the part's path " + v + " isn't in " + from; return false; }
+            v.replace(at + 1, from.size(), to);
+            if (!fb::set_string(b, p.pos + p.field_off(f), v)) { err = "the part's path can't be changed"; return false; }
+            break;
+        }
+    }
+    return true;
+}
+
 // the palette with columns `cols[k]` coloured rgb[k] (lit rows as given, shaded rows darkened as that column's were)
 bool palette_recolour(const Bytes &in, const std::map<int, std::array<int, 3>> &cols, Bytes &out, std::string &err) {
     Bntx bx;
@@ -468,8 +586,21 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         for (const fb::NodeP &e : cml)
             if (nstr(*e, 0) == vname) ccd_rel = nstr(*e, 1), ccd_var = nstr(*e, 2);
         if (ccd_rel.empty()) { err = it.key + ": " + vname + " isn't in " + cm; return false; }
+        // (a custom model: a .ccdata of its own - sav_pc/<item>_<tag>/<item>_<tag>.ccdata - on a model folder of its own)
+        bool custom = !it.model.empty() || !it.texture.empty();
+        auto own = [&](const std::string &rel) {
+            std::string d = path_dir(rel), folder = d.substr(0, d.size() - 1), f = rel.substr(d.size());
+            size_t sl = folder.rfind('/');
+            std::string parent = sl == std::string::npos ? "" : folder.substr(0, sl + 1), name = folder.substr(sl + 1);
+            std::string stem = f.substr(0, f.rfind('.')), ext = f.substr(f.rfind('.'));
+            return parent + name + "_" + tag + "/" + stem + "_" + tag + ext;
+        };
+        ImportScene scene, scene_f;
+        if (!it.model.empty() && !load_import(it.model, scene, err)) { err = it.key + ": " + it.model + ": " + err; return false; }
+        if (!it.model_female.empty() && !load_import(it.model_female, scene_f, err)) { err = it.key + ": " + it.model_female + ": " + err; return false; }
+        std::string line_rel = custom ? own(ccd_rel) : ccd_rel;
         fb::NodeP line = fb::node();
-        line->string(0, new_var).string(1, ccd_rel).string(2, cc_var);
+        line->string(0, new_var).string(1, line_rel).string(2, cc_var);
         cml.push_back(line);
         // (the male body's own list - ik_chara/savm_pc/p1_<kind>/p1_<kind>.ccdatam, p1_ names and .ccdata: the game finds a
         // worn look by its name there; without the line a new look never loads)
@@ -483,7 +614,7 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
                 ccdatams[cm1] = root;
             }
             fb::NodeP l1 = fb::node();
-            l1->string(0, p1(new_var)).string(1, p1(ccd_rel)).string(2, cc_var);
+            l1->string(0, p1(new_var)).string(1, p1(line_rel)).string(2, cc_var);
             list0(ccdatams[cm1])->push_back(l1);
         }
         // each body's .ccdata / .trmmt / .trmtr / palette
@@ -500,12 +631,29 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
             std::string model, trmmt, old_var;
             std::map<std::string, int> opts;
             Bytes *cb = nullptr, *mb = nullptr;
-            if (!get(ccd, cb) || !ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err)) return false;
+            if (custom) {  // (the base's .ccdata copied as the item's own)
+                Bytes x;
+                if (!read_orig(g, ccd, x, err)) return false;
+                cb = &(work[own(ccd)] = std::move(x));
+            } else if (!get(ccd, cb)) return false;
+            if (!ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err)) return false;
             std::string mdir = path_dir(model), mstem = model.substr(mdir.size(), model.size() - mdir.size() - 6);
+            std::string odir = mdir;  // (the base's model folder; a custom model's files go to a folder of its own)
+            if (custom) {
+                std::string oname = mdir.substr(0, mdir.size() - 1);
+                oname = oname.substr(oname.rfind('/') + 1);
+                mdir = mdir.substr(0, mdir.size() - 1) + "_" + tag + "/";
+                if (!ccdata_repoint(*cb, K.code, oname, oname + "_" + tag, err)) { err = ccd + ": " + err; return false; }
+            }
             std::string trmtr_name = mstem + "_" + tag + ".trmtr", pal_name = mstem + "_" + tag + "_pal.bntx";
             std::string old_trmtr;
             std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> sets;
-            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
+            if (custom) {
+                Bytes x;
+                if (!read_orig(g, trmmt, x, err)) return false;
+                mb = &(work[mdir + trmmt.substr(odir.size())] = std::move(x));
+            } else if (!get(trmmt, mb)) return false;
+            if (!trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
             Bytes tr;
             if (!read_orig(g, old_trmtr, tr, err)) return false;
             std::vector<Material> mats;
@@ -552,6 +700,38 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
                 char ln[200];
                 std::snprintf(ln, sizeof ln, "  %s: %zu palette column(s), %d material(s)\n", ccd.substr(ccd.rfind('/') + 1).c_str(), cols.size(), changed);
                 r.log += ln;
+            }
+            if (custom) {
+                // the model's geometry (the body's own fit when given), then every other file of the base's folder copied
+                const ImportScene *sc = !it.model_female.empty() && ccd.find("/p2_") != std::string::npos ? &scene_f
+                                        : it.model.empty() ? nullptr : &scene;
+                std::map<std::string, Bytes> mine;  // (base-folder path -> new contents)
+                if (sc) {
+                    ImportOptions opt;
+                    ImportResult ir;
+                    if (!import_model(g, model, *sc, opt, ir, err)) { err = it.key + ": " + err; return false; }
+                    for (const std::string &n : ir.notes) r.log += "    " + n + "\n";
+                    for (auto &[path, bytes] : ir.files) {
+                        if (path.compare(0, odir.size(), odir) != 0) { r.log += "    (" + path + " left out: not in the model's folder)\n"; continue; }
+                        mine[path] = std::move(bytes);
+                    }
+                }
+                if (!it.texture.empty() && !za_retexture(g, tr, odir, mdir, mstem + "_" + tag, it.texture, work, r.log, err)) { err = it.key + ": " + err; return false; }
+                int copied = 0;
+                for (const std::string &f : za_model_files(g, model, trmmt)) {
+                    std::string np = mdir + f.substr(odir.size());
+                    if (work.count(np)) continue;  // (made above: the colour sets)
+                    auto m = mine.find(f);
+                    if (m != mine.end()) work[np] = std::move(m->second);
+                    else {
+                        Bytes x;
+                        if (!read_orig(g, f, x, err)) return false;
+                        work[np] = std::move(x);
+                    }
+                    copied++;
+                }
+                r.log += "  " + ccd.substr(ccd.rfind('/') + 1) + ": model " + mdir + " (" + std::to_string(copied) + " files, " +
+                         std::to_string(mine.size()) + " imported)\n";
             }
             work[mdir + trmtr_name] = std::move(tr);
         }
@@ -606,7 +786,6 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         char ln[300];
         std::snprintf(ln, sizeof ln, "%s: %s, %s id %u, in %d shop lineup(s)\n", it.key.c_str(), new_var.c_str(), K.slot, id, sold);
         r.log += ln;
-        if (!it.model.empty()) r.log += it.key + ": custom models are Arceus-only for now - the base's model is used\n";
     }
     // the rebuilt tables and every new / changed file into the mod
     std::stable_sort(items.begin(), items.end(), [](const fb::NodeP &a, const fb::NodeP &b) { return nnum(*a, 0) < nnum(*b, 0); });

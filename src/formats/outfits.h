@@ -36,6 +36,7 @@ struct OutfitItem {
     bool start = false;         // owned from the start (every save)
     std::string model;          // a custom model (.glb / .gltf / .obj, rigged to the player's skeleton): "" the base's
     std::string texture;        // a custom texture (PNG, its colour map) for the custom model
+    std::string model_female;   // (the female body's own fit of it: "" = the same file for both bodies)
 };
 
 struct OutfitSet {
