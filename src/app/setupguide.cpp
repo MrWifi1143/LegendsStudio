@@ -1,6 +1,7 @@
 #include "setupguide.h"
 
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -32,6 +33,7 @@ struct GameSetup {
     std::string oodle_err;
     int gen = 0;            // (a check's answer for an older choice is dropped)
     bool skip = false;      // "I don't have this game"
+    std::string nup;        // game files picked that are a .nup dump (the recomp sets those up: no RomFS to read yet)
 };
 
 std::mutex g_mu;  // (everything below: the scan and the checks answer from their threads)
@@ -42,6 +44,22 @@ std::atomic<bool> g_scanning{false};
 std::vector<std::string> g_extra;   // (folders the settings name: scanned too)
 int g_pending_kind = 0;             // (dialogs: 1/2 recomp folder, 3/4 AppImage, 5/6 game files; game = (kind-1)%2)
 std::string g_pending;
+
+// A .nup (the open single-file container for an unencrypted dump: github.com/a55uka/nup) picked as the game files, or a
+// folder holding one: the recomps set the game up from it (no prod.keys needed) - the editor reads what that writes.
+std::string find_nup(const std::string &p) {
+    auto is_nup = [](const fs::path &f) {
+        std::string e = f.extension().string();
+        for (char &c : e) c = (char)std::tolower((unsigned char)c);
+        return e == ".nup";
+    };
+    std::error_code ec;
+    if (fs::is_regular_file(p, ec)) return is_nup(p) ? p : "";
+    if (!fs::is_directory(p, ec)) return "";
+    for (const fs::directory_entry &e : fs::directory_iterator(p, ec))
+        if (e.is_regular_file(ec) && is_nup(e.path())) return e.path().string();
+    return "";
+}
 
 bool is_appimage(const std::string &p) {
     return p.size() > 9 && (p.compare(p.size() - 9, 9, ".AppImage") == 0 || p.compare(p.size() - 9, 9, ".appimage") == 0);
@@ -65,6 +83,7 @@ void check_oodle(int gi) {  // (g_mu held)
 void choose(int gi, const RecompInstall &r) {  // (g_mu held)
     g_gs[gi].inst = r;
     g_gs[gi].romfs = r.romfs;
+    if (!r.romfs.empty()) g_gs[gi].nup.clear();  // (its game files set up - from that .nup, say)
     check_oodle(gi);
 }
 
@@ -93,6 +112,14 @@ void SDLCALL dialog_cb(void *kind, const char *const *list, int) {
     g_pending = list[0];
 }
 
+void set_game_files(int gi, const std::string &p) {  // (g_mu held: a RomFS, the recomp's romfs.bin, or a .nup dump)
+    std::error_code ec;
+    std::string rf = resolve_romfs(p);
+    // (a .nup picked itself isn't mounted as a RomFS image; a folder: a RomFS in it first)
+    g_gs[gi].nup = fs::is_regular_file(p, ec) || romfs_game(rf) < 0 ? find_nup(p) : "";
+    g_gs[gi].romfs = g_gs[gi].nup.empty() ? rf : "";
+}
+
 void apply_pending() {  // (g_mu held: a folder or file the user picked)
     if (!g_pending_kind) return;
     int k = g_pending_kind, gi = (k - 1) % 2;
@@ -114,8 +141,7 @@ void apply_pending() {  // (g_mu held: a folder or file the user picked)
         r.exe = p, r.how = "Linux AppImage", r.game = gi;
         choose(gi, r);
     } else {  // game files
-        std::string rf = resolve_romfs(p);
-        s.romfs = rf;
+        set_game_files(gi, p);
         check_oodle(gi);
     }
 }
@@ -190,14 +216,17 @@ void game_section(int gi, SDL_Window *win) {
     // its game files
     int rg = romfs_game(s.romfs);
     bool files_ok = rg == gi;
-    std::string fl = s.romfs.empty() ? "Game files: not set up yet" : files_ok ? "Game files: found" : rg >= 0 ? "Game files: these are the other game's" : "Game files: not a Legends RomFS";
+    std::string fl = !s.nup.empty() ? "Game files: a .nup dump - the recomp sets it up"
+                     : s.romfs.empty() ? "Game files: not set up yet" : files_ok ? "Game files: found" : rg >= 0 ? "Game files: these are the other game's" : "Game files: not a Legends RomFS";
     ui_check(files_ok, fl.c_str());
-    detail(s.romfs.empty() ? "Start the recomp once and set the game up on its start screen from your own dump (it reads your .nsp / .xci "
-                             "with your prod.keys and writes extracted/ in its folder). Then Scan again."
-                           : shown(s.romfs) + (s.romfs.ends_with(".bin") ? "  (the recomp's RomFS image: read in place)" : ""));
+    detail(!s.nup.empty() ? shown(s.nup) + "\nA good dump: the recomp reads it (no prod.keys needed). Start the recomp, pick the folder with this .nup "
+                            "on its start screen (Game files), and it writes extracted/ in its folder for the editor. Then Scan again."
+           : s.romfs.empty() ? "Start the recomp once and set the game up on its start screen from your own dump (it reads your .nsp / .xci "
+                               "with your prod.keys, or a .nup without keys, and writes extracted/ in its folder). Then Scan again."
+                             : shown(s.romfs) + (s.romfs.ends_with(".bin") ? "  (the recomp's RomFS image: read in place)" : ""));
     ImGui::Indent(ImGui::GetTextLineHeight() + 8);
     if (ImGui::Button("Choose game files...")) SDL_ShowOpenFolderDialog(dialog_cb, (void *)(intptr_t)(5 + gi), win, s.romfs.empty() ? nullptr : s.romfs.c_str(), false);
-    ui_tip("A romfs folder you extracted yourself, or a folder with the recomp's romfs.bin (its extracted/)");
+    ui_tip("A romfs folder you extracted yourself, or a folder with the recomp's romfs.bin (its extracted/); a folder with a .nup is recognised too");
     ImGui::Unindent(ImGui::GetTextLineHeight() + 8);
     // Oodle
     const char *ol = s.oodle == 2 ? "Oodle decoder: OK (the recomp decodes the game's compressed files for the editor)"
@@ -235,9 +264,10 @@ void setup_guide_open(const Settings &st) {
             RecompInstall r = inspect_recomp(*roots[gi], *exes[gi]);
             if (r.root.empty()) r.root = *roots[gi], r.how = "not a recomp folder";
             g_gs[gi].inst = r;
-            g_gs[gi].romfs = romfs[gi]->empty() ? r.romfs : resolve_romfs(*romfs[gi]);
+            if (romfs[gi]->empty()) g_gs[gi].romfs = r.romfs;
+            else set_game_files(gi, *romfs[gi]);
             check_oodle(gi);
-        } else if (!romfs[gi]->empty()) g_gs[gi].romfs = resolve_romfs(*romfs[gi]);
+        } else if (!romfs[gi]->empty()) set_game_files(gi, *romfs[gi]);
     }
     scan();
 }
@@ -271,7 +301,8 @@ bool setup_guide_window(Settings &st, SDL_Window *win) {
         link_button("Releases on GitLab", kGitLab);
         ImGui::Unindent();
         ImGui::TextWrapped("2. Your own dumps of the games, from your Switch: Z-A (the base game and the 2.0.2 update) and / or Arceus "
-                           "(the base game and the 1.1.1 update), as .nsp or .xci, with your console's prod.keys (Lockpick_RCM). "
+                           "(the base game and the 1.1.1 update), as .nsp or .xci with your console's prod.keys (Lockpick_RCM), or as one .nup "
+                           "(base game, update and DLC in one unencrypted file: no keys needed). "
                            "Nothing from the games comes with the recomps or this editor.");
         ImGui::TextWrapped("3. Start each recomp once and set the game up on its start screen from those dumps. Then Scan again here.");
         ImGui::Spacing();
