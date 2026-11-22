@@ -2545,6 +2545,7 @@ int main(int argc, char **argv) {
         std::printf("%s added to %s\n", argv[a + 3], argv[a + 2]);
     } else if (cmd == "msg" && argc - a > 2) {  // msg <file.dat>: its lines
         g.names().add(argv[a + 2]);
+        g.names().add(std::string(argv[a + 2]).substr(0, std::strlen(argv[a + 2]) - 4) + ".tbl");  // (named: the mod's copy read, not the game's)
         g.refresh_names();
         std::string p = argv[a + 2];
         int fi = g.find(fnv1a64(p)), ti = g.find(fnv1a64(p.substr(0, p.size() - 4) + ".tbl"));

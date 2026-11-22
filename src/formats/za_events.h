@@ -104,6 +104,7 @@ public:
     bool save(Game &g, std::string &err);
 
 private:
+    void learn_trigger_names(Game &g);  // (trigger files named from the quests and the game's path patterns)
     void parse_triggers(const std::string &path);
     void parse_phases(const std::string &path, bool dlc);
     void parse_quests(const std::string &path);
