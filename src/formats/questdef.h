@@ -30,6 +30,7 @@ struct QuestStep {
     std::string when = "night";  // (time, Z-A: "night" / "day")
     float seconds = 60;          // (wait)
     std::vector<std::string> lines, missing;  // (said when it is done / when the player lacks what's asked)
+    std::string marker, marker_map = "t1";    // (Z-A native: a game object the map's guidance points at - npc_..., pos_...; "" none)
 };
 
 struct QuestReward { int id = 0, n = 1; std::string name; };
@@ -49,7 +50,9 @@ struct QuestDef {
     int story = 0;               // (needs the story this far: Z-A SYS_WORK_PHASE, Arceus WPHA_STORY; 0 none)
     std::vector<std::string> after_quests;  // (needs these quests done)
     bool turn_in = true, auto_accept = false;
-    std::string native;          // (Arceus: the game's request list entry it shows as, "sub_901"; "" none)
+    std::string native;          // (Arceus: the game's request list entry it shows as, "sub_901"; Z-A: its side mission
+                                 //  entry, "sub_0231" - "auto" asks for one when saved; "" none)
+    int native_work = 0;         // (Z-A: the save's work it keeps its progress in, SYS_WORK_QUEST_<n>)
 };
 
 const std::vector<std::string> &quest_step_kinds();
@@ -65,5 +68,15 @@ bool quest_load(const std::string &lua_dir, const std::string &id, QuestDef &q, 
 bool quest_save(const std::string &lua_dir, const QuestDef &q, bool za, std::string &err);
 bool quest_remove(const std::string &lua_dir, const std::string &id, std::string &err);
 QuestDef quest_example(bool za, const float at[3], const std::string &area);  // (a small sample around a spot)
+std::string quest_step_objective(const QuestDef &q, const QuestStep &s);  // (the step's objective: its text, else the library's words)
+
+// Z-A native side missions (formats/za_questbin.cpp): the quest's own entry in ik_event/bin/quest/sub_quest.bin (Map > X >
+// Side), one stage per step, its texts (questlist_sub: title, description, a goal per step) and its client (namelist),
+// in every language, written into the open mod. q.native / native_work are set (a free spare work of the save: the
+// pool SYS_WORK_QUEST_204..256 but 250, 301..307, picked from the mod's name and the quest's id so two mods rarely
+// meet). false with err.
+class Game;
+bool za_native_save(Game &g, QuestDef &q, std::string &err);
+bool za_native_remove(Game &g, const std::string &id, std::string &err);  // (the entry out of the mod's list)
 
 }  // namespace ls
