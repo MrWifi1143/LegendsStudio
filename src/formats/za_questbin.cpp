@@ -261,12 +261,17 @@ std::string za_marker_zone(Game &g, const std::string &name, const std::array<fl
             if (!ze.set_zone_pos(g, i, 0, p.data())) { why = "can't move " + name; return ""; }
             return name;
         }
-    int like = -1;  // (a city zone with one place, there whatever the story: a variant with no condition)
-    for (size_t i = 0; i < zs.size() && like < 0; i++) {
-        const ZaZone &z = zs[i];
-        if (z.map != "t1" || z.places.size() != 1 || z.at_pos.empty() || !z.at_pos[0] || z.name.rfind("pos_", 0) != 0) continue;
-        if (z.when.empty() || z.when[0].name.empty() || z.when[0].op == 0) like = (int)i;
-    }
+    // (a city zone with one place, there whatever the story - a variant with no condition - of a shape the game's own
+    // side mission markers use: a sphere, else a box. The game marks it on the map and the minimap; its field marker
+    // never showed for these zones, 2026-11-22 - the library keeps its diamond there)
+    int like = -1;
+    for (const char *want : {"objtmp_pos_shpere", "objtmp_pos_sphere", "objtmp_pos_box"})
+        for (size_t i = 0; i < zs.size() && like < 0; i++) {
+            const ZaZone &z = zs[i];
+            if (z.map != "t1" || z.places.size() != 1 || z.at_pos.empty() || !z.at_pos[0] || z.name.rfind("pos_", 0) != 0 || z.shape != want) continue;
+            if (z.when.empty() || z.when[0].name.empty() || z.when[0].op == 0) like = (int)i;
+        }
+    if (like >= 0) std::fprintf(stderr, "[questbin] marker zone %s made from %s (%s)\n", name.c_str(), zs[(size_t)like].name.c_str(), zs[(size_t)like].shape.c_str());
     if (like < 0) { why = "no city zone to copy"; return ""; }
     if (ze.add_zone(g, (size_t)like, name, p.data(), err) < 0) { why = err; return ""; }
     return name;
