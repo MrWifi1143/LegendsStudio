@@ -21,8 +21,9 @@ color1 = 200 20 60          # Arceus: the item's three colour layers (empty: the
 shop = yes                  # sold where the base is sold
 lineup = FSYS_CLOTH_LINEUP_VALID_1   # (optional) sold under this lineup flag instead
 start = no                  # owned from the start (every save)
-model = /path/to/top.glb    # (optional, Arceus) a model of its own, rigged to the player's skeleton
-texture = /path/to/top.png  # (optional, Arceus) its colour map
+model = /path/to/top.glb    # (optional) a model of its own, rigged to the player's skeleton
+model_female = /path/to/top_f.glb  # (optional) the female body's own fit of it (else `model` for both)
+texture = /path/to/top.png  # (optional) its colour map
 ```
 
 ## Legends: Arceus (works, checked in the game)
@@ -41,7 +42,9 @@ texture = /path/to/top.png  # (optional, Arceus) its colour map
 * **A model of its own**: the base model's pack is copied as a new one
   (`bin/archive/chara/data/pc/<body>/model/<kind>/<new>.gfpak`), the custom geometry imported over it (weights by the
   player body's joint names - export a base item with File > Export to get a rigged starting point), the PNG as its
-  colour map. The table's colours still tint it: white keeps the texture as painted.
+  colour map (the material's layer mask cleared, normal map flat - they were painted for the base's uvs). The table's
+  colours still tint it: white keeps the texture as painted. A pack file nothing in the model names (an unused colour
+  variant's texture) is left out.
 * Checked: shop (name, colour, price, purchase, "Already purchased"), wardrobe (Change clothing), the player in the field
   (both bodies), save + restart, owned-from-start on a save that never bought them, a custom model posed in the field.
   Evidence in the workspace's testout/outfits.
@@ -65,7 +68,17 @@ texture = /path/to/top.png  # (optional, Arceus) its colour map
   0x7003d5a278, +0x20 an array of {id, flags} records, a range per kind) - the script adds {id, 0x11}.
 * Checked: a boutique sells it (name, colour, price, purchase, "All Collected"), the Outfit screen lists it, it renders
   on both bodies, save + restart keep it (a save with it worn loads), a start-owned hat shows in the Outfit screen.
-* Not done: custom models in Z-A (the base's model is used).
+* **A model of its own**: the look gets a `.ccdata` of its own (`ik_chara/sav_pc/<item>_ls<hash>/`) whose clothing
+  part names the item's own model, beside the base's in the base's folder: `<model>_ls<hash>.trmdl` with its own
+  `.trmsh` / `.trmbf` (every LOD; the custom geometry imported - each item is a part skeleton on the player body
+  `ik_chara/model_pc_base/model/p0_base.trskl`, File > Export of a base item gives a rigged starting point) and
+  `.trmmt`, sharing the base's skeleton and textures. With a texture, the look's own `.trmtr` puts the PNG on the
+  clothing materials (those whose colour map is in the model's folder - the skin's shared maps stay) with flat normal /
+  white occlusion / no layer maps beside it, each at the size of the map it replaces. Pick a base whose clothing
+  material has a colour map (`BaseColorMap`, most do).
+* The look is named like the game's own, `<the .ccdata's folder>_<its variant there>` -
+  `<item>_ls<hash>_ls<hash>_<options>`. Found on the way: a model in a folder of its own (`model_pc/<item>_ls<hash>/`, a full copy)
+  never loads - the loading screen stays up after its skeleton is read - while the same files beside the base's load.
 
 ## Several outfit mods at once
 
@@ -76,3 +89,22 @@ lists (`.ccdatam`), `.ccdata` variants, `.trmmt` variations and the shop lineups
 mods' items); Arceus `dressup_table_p1/p2.bin` (by name); the item names (message files, by label) in both. Checked in
 the game: two Z-A mods adding vests to the same base item - the later mod's vest is worn and both mods' items share a
 boutique; two Arceus mods' items side by side at the Clothier. Without that runtime the first mod's files win.
+
+## Clothes from other games (a converter, research tools)
+
+`tools/outfits/fo4/` turns a Fallout 4 outfit into a glb the builder imports (Python 3 + Blender, no add-ons):
+
+* `ba2x.py <file.ba2> <out dir>` - the archive's files (GNRL meshes, DX10 textures as .dds; Pillow reads those).
+* `nif4.py <file.nif>` - its shapes (BSTriShape / BSSubIndexTriShape: vertices, uvs, skin weights, bone binds, texture
+  set).
+* `blender -b --python fo4_to_legends.py -- <base.glb> <out.glb> <texture.png> <mesh name> <file.nif> [shape filter]`
+  - the base item exported from the game gives the player's joints; each FO4 bone segment is matched with the player's
+  (spine, arms, legs...; the outfit's own cloth bones go with the nearest), the vertices moved with the segments they
+  are skinned to (length per segment, one thickness scale, rotated from FO4's bind pose onto the player's) and their
+  weights put on the player's joints. Written as one mesh named like the base's main shape (the base's skin meshes
+  kept). `FIT_MESH=<base mesh>` instead fits a head piece to that mesh's bounds (`FIT_PAD`, `FIT_TOP`, `FIT_FWD`): game
+  heads are about twice FO4's.
+* `blender -b --python glbshot.py -- <in.glb> <out prefix>` - front / side / back renders to check a fit.
+
+Checked with a Fallout 4 duster + helmet on both games, both bodies. Converted third-party assets are for private use:
+don't publish them.

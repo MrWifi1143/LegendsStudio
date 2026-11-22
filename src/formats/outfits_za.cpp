@@ -8,6 +8,9 @@
 //   palette .bntx (new)     = the base's palette with the item's layer columns (BaseColorIndex1-4, as the base variant
 //                             resolves them) in the new colours - shaded row darkened as the original's is
 //   shop_dress_up_lineup    + its id in every lineup selling the base (force_condition)
+// A custom model (model / texture): the look gets a .ccdata of its own (sav_pc/<item>_<tag>/) naming its own .trmdl /
+// .trmsh / .trmbf / .trmmt, "<name>_<tag>.<ext>" beside the base's (the geometry imported; skeleton and textures
+// shared - a model folder of its own never loads), the look named <item>_<tag>_<variant>; the PNG on its .trmtr.
 // The game finds a worn look by its NAME (<item>_<.trmmt variation>_r<NN>_c<NN>, or _<NN>) in the body's .ccdatam
 // (ik_chara/savm_pc/p1_<kind>/ for the male body - not in the usual file lists - and p2_<kind>/ for the female, the kind's
 // own for unisex items), then reads the .ccdata variant and the .trmmt variation it names. Checked in the game: both
@@ -349,30 +352,48 @@ bool trmtr_repoint(Bytes &b, const std::string &pal, const std::string &newpal, 
 // over the copy; the new look's .trmtr re-textured with the PNG (clothing materials: colour map the picture, the maps
 // painted for the base's uvs plain); the .ccdata a new file whose clothing part points at the new folder
 
-// the files of the model's folder a model needs: names found in the model's files (its meshes, buffers, skeleton,
-// materials, colour sets, their textures), followed until nothing new turns up
-std::vector<std::string> za_model_files(Game &g, const std::string &model, const std::string &trmmt) {
-    std::string dir = path_dir(model);
-    std::vector<std::string> out = {model, trmmt};
-    std::set<std::string> seen(out.begin(), out.end());
-    for (size_t q = 0; q < out.size(); q++) {
-        Bytes d;
-        std::string e2;
-        if (!read_orig(g, out[q], d, e2)) continue;
-        for (size_t a = 0; a + 4 < d.size(); a++) {
-            size_t b = a;
-            while (b < d.size() && (std::isalnum(d[b]) || d[b] == '_' || d[b] == '.' || d[b] == '/' || d[b] == '-')) b++;
-            if (b - a >= 6) {
-                std::string w((const char *)d.data() + a, b - a);
-                if (w.find('.') != std::string::npos && w.compare(0, 3, "../")) {
-                    std::string p = path_normalize(dir + w);
-                    if (p.compare(0, dir.size(), dir) == 0 && !seen.count(p) && g.find(fnv1a64(p)) >= 0) seen.insert(p), out.push_back(p);
-                }
-            }
-            a = b;
+// every string of a FlatBuffer equal to a key renamed (no schema: an offset slot is any 4-aligned word pointing at a
+// length-prefixed, zero-ended string with that text); the names found come back
+std::set<std::string> fb_rename(Bytes &b, const std::map<std::string, std::string> &to) {
+    std::set<std::string> done;
+    for (int pass = 0; pass < 4096; pass++) {
+        bool hit = false;
+        for (size_t p = 4; p + 4 <= b.size() && !hit; p += 4) {
+            uint32_t o;
+            std::memcpy(&o, b.data() + p, 4);
+            size_t sp = p + o;
+            if (!o || sp + 4 > b.size()) continue;
+            uint32_t len;
+            std::memcpy(&len, b.data() + sp, 4);
+            if (len == 0 || len > 512 || sp + 4 + len >= b.size() || b[sp + 4 + len]) continue;
+            auto x = to.find(std::string((const char *)b.data() + sp + 4, len));
+            if (x == to.end()) continue;
+            fb::set_string(b, p, x->second);
+            done.insert(x->first), hit = true;
         }
+        if (!hit) break;
+    }
+    return done;
+}
+
+// names in a file ending in `ext` (file names: no folder)
+std::vector<std::string> names_with(const Bytes &d, const char *ext) {
+    std::vector<std::string> out;
+    size_t n = std::strlen(ext);
+    for (size_t a = 0; a + 4 < d.size(); a++) {
+        size_t b = a;
+        while (b < d.size() && (std::isalnum(d[b]) || d[b] == '_' || d[b] == '.' || d[b] == '-')) b++;
+        if (b - a > n && !std::memcmp(d.data() + b - n, ext, n)) {
+            std::string w((const char *)d.data() + a, b - a);
+            if (std::find(out.begin(), out.end(), w) == out.end()) out.push_back(w);
+        }
+        a = b;
     }
     return out;
+}
+std::string tagged(const std::string &file, const std::string &tag) {  // ("x.trmsh" -> "x_<tag>.trmsh")
+    size_t d = file.rfind('.');
+    return file.substr(0, d) + "_" + tag + file.substr(d);
 }
 
 // the .trmtr's textures: (slot, path as written) -> new path, in every material
@@ -422,7 +443,20 @@ bool za_retexture(Game &g, Bytes &tr, const std::string &odir, const std::string
             if (to.count({slot, old})) return true;
             Bytes ob, nb;
             Bntx bx;
-            if (!read_orig(g, path_normalize(odir + old), ob, err) || !bx.parse(ob, err) || !bx.replaced(0, px, pw, ph, nb, err)) return false;
+            if (!read_orig(g, path_normalize(odir + old), ob, err) || !bx.parse(ob, err) || bx.tex.empty()) return false;
+            // (kept at the original's size: the player's maps are built together)
+            uint32_t tw = bx.tex[0].width, th = bx.tex[0].height;
+            std::vector<uint8_t> sized((size_t)tw * th * 4);
+            for (uint32_t y = 0; y < th; y++)
+                for (uint32_t x = 0; x < tw; x++) {  // (box filter over the source pixels this one covers)
+                    uint32_t x0 = x * pw / tw, x1 = std::max(x0 + 1, (x + 1) * pw / tw), y0 = y * ph / th, y1 = std::max(y0 + 1, (y + 1) * ph / th);
+                    uint32_t acc[4] = {0, 0, 0, 0}, n = 0;
+                    for (uint32_t sy = y0; sy < y1 && sy < ph; sy++)
+                        for (uint32_t sx = x0; sx < x1 && sx < pw; sx++, n++)
+                            for (int c = 0; c < 4; c++) acc[c] += px[((size_t)sy * pw + sx) * 4 + c];
+                    for (int c = 0; c < 4; c++) sized[((size_t)y * tw + x) * 4 + c] = (uint8_t)(n ? acc[c] / n : 0);
+                }
+            if (!bx.replaced(0, sized.data(), tw, th, nb, err)) return false;
             work[ndir + nn] = std::move(nb);
             to[{slot, old}] = nn;
             log += "    " + slot + " " + old + " -> " + nn + "\n";
@@ -441,8 +475,8 @@ bool za_retexture(Game &g, Bytes &tr, const std::string &odir, const std::string
     return trmtr_retex(tr, to, err);
 }
 
-// the .ccdata part `part`'s model and colour-set paths moved from folder `from` to `to` (folder names)
-bool ccdata_repoint(Bytes &b, const std::string &part, const std::string &from, const std::string &to, std::string &err) {
+// the .ccdata part `part`'s model and colour-set files renamed (their folder kept)
+bool ccdata_rename(Bytes &b, const std::string &part, const std::string &tag, std::string &err) {
     for (int f : {2, 3}) {
         fb::Table r = fb::Table::root({b.data(), b.size()});
         fb::Vec parts = r.vec(0);
@@ -450,10 +484,8 @@ bool ccdata_repoint(Bytes &b, const std::string &part, const std::string &from, 
             fb::Table p = parts.table(i);
             if (std::string(p.string(0)) != part) continue;
             std::string v(p.string(f));
-            size_t at = v.find("/" + from + "/");
-            if (at == std::string::npos) { err = "the part's path " + v + " isn't in " + from; return false; }
-            v.replace(at + 1, from.size(), to);
-            if (!fb::set_string(b, p.pos + p.field_off(f), v)) { err = "the part's path can't be changed"; return false; }
+            if (v.rfind('.') == std::string::npos) { err = "the part's path " + v + " has no extension"; return false; }
+            if (!fb::set_string(b, p.pos + p.field_off(f), tagged(v, tag))) { err = "the part's path can't be changed"; return false; }
             break;
         }
     }
@@ -599,6 +631,8 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
         if (!it.model.empty() && !load_import(it.model, scene, err)) { err = it.key + ": " + it.model + ": " + err; return false; }
         if (!it.model_female.empty() && !load_import(it.model_female, scene_f, err)) { err = it.key + ": " + it.model_female + ": " + err; return false; }
         std::string line_rel = custom ? own(ccd_rel) : ccd_rel;
+        // (the look's name is <its .ccdata's folder>_<the variant there>: a custom model's folder has the tag too)
+        if (custom) new_var = item_part + "_" + tag + "_" + cc_var;
         fb::NodeP line = fb::node();
         line->string(0, new_var).string(1, line_rel).string(2, cc_var);
         cml.push_back(line);
@@ -638,20 +672,16 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
             } else if (!get(ccd, cb)) return false;
             if (!ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err)) return false;
             std::string mdir = path_dir(model), mstem = model.substr(mdir.size(), model.size() - mdir.size() - 6);
-            std::string odir = mdir;  // (the base's model folder; a custom model's files go to a folder of its own)
-            if (custom) {
-                std::string oname = mdir.substr(0, mdir.size() - 1);
-                oname = oname.substr(oname.rfind('/') + 1);
-                mdir = mdir.substr(0, mdir.size() - 1) + "_" + tag + "/";
-                if (!ccdata_repoint(*cb, K.code, oname, oname + "_" + tag, err)) { err = ccd + ": " + err; return false; }
-            }
+            // (a custom model: its own .trmdl / .trmsh / .trmbf / .trmmt beside the base's in its folder - "<name>_<tag>.<ext>" -
+            // sharing the skeleton and the textures; a model folder of its own never loads)
+            if (custom && !ccdata_rename(*cb, K.code, tag, err)) { err = ccd + ": " + err; return false; }
             std::string trmtr_name = mstem + "_" + tag + ".trmtr", pal_name = mstem + "_" + tag + "_pal.bntx";
             std::string old_trmtr;
             std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> sets;
             if (custom) {
                 Bytes x;
                 if (!read_orig(g, trmmt, x, err)) return false;
-                mb = &(work[mdir + trmmt.substr(odir.size())] = std::move(x));
+                mb = &(work[tagged(trmmt, tag)] = std::move(x));
             } else if (!get(trmmt, mb)) return false;
             if (!trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
             Bytes tr;
@@ -702,36 +732,53 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
                 r.log += ln;
             }
             if (custom) {
-                // the model's geometry (the body's own fit when given), then every other file of the base's folder copied
+                // the model's geometry (the body's own fit when given) into renamed copies of the .trmdl, its meshes and buffers
                 const ImportScene *sc = !it.model_female.empty() && ccd.find("/p2_") != std::string::npos ? &scene_f
                                         : it.model.empty() ? nullptr : &scene;
-                std::map<std::string, Bytes> mine;  // (base-folder path -> new contents)
+                std::map<std::string, Bytes> mine;  // (the base's path -> new contents)
                 if (sc) {
                     ImportOptions opt;
                     ImportResult ir;
                     if (!import_model(g, model, *sc, opt, ir, err)) { err = it.key + ": " + err; return false; }
                     for (const std::string &n : ir.notes) r.log += "    " + n + "\n";
                     for (auto &[path, bytes] : ir.files) {
-                        if (path.compare(0, odir.size(), odir) != 0) { r.log += "    (" + path + " left out: not in the model's folder)\n"; continue; }
+                        std::string ext = path.substr(path.rfind('.'));
+                        if (path_dir(path) != mdir || (ext != ".trmsh" && ext != ".trmbf" && ext != ".trmdl")) {
+                            r.log += "    (" + path + " left out: only the meshes are the item's own)\n";
+                            continue;
+                        }
                         mine[path] = std::move(bytes);
                     }
                 }
-                if (!it.texture.empty() && !za_retexture(g, tr, odir, mdir, mstem + "_" + tag, it.texture, work, r.log, err)) { err = it.key + ": " + err; return false; }
-                int copied = 0;
-                for (const std::string &f : za_model_files(g, model, trmmt)) {
-                    std::string np = mdir + f.substr(odir.size());
-                    if (work.count(np)) continue;  // (made above: the colour sets)
-                    auto m = mine.find(f);
-                    if (m != mine.end()) work[np] = std::move(m->second);
-                    else {
-                        Bytes x;
-                        if (!read_orig(g, f, x, err)) return false;
-                        work[np] = std::move(x);
+                if (!it.texture.empty() && !za_retexture(g, tr, mdir, mdir, mstem + "_" + tag, it.texture, work, r.log, err)) { err = it.key + ": " + err; return false; }
+                auto load = [&](const std::string &p, Bytes &out) {
+                    auto m = mine.find(p);
+                    if (m != mine.end()) { out = m->second; return true; }
+                    return read_orig(g, p, out, err);
+                };
+                Bytes mdl;
+                if (!load(model, mdl)) return false;
+                std::map<std::string, std::string> meshes;  // (.trmsh name -> its own)
+                for (const std::string &n : names_with(mdl, ".trmsh")) meshes[n] = tagged(n, tag);
+                fb_rename(mdl, meshes);
+                work[tagged(model, tag)] = std::move(mdl);
+                int n_files = 1;
+                for (auto &[ms, ms_new] : meshes) {
+                    Bytes sh;
+                    if (!load(mdir + ms, sh)) return false;
+                    std::map<std::string, std::string> bufs;
+                    for (const std::string &n : names_with(sh, ".trmbf")) bufs[n] = tagged(n, tag);
+                    fb_rename(sh, bufs);
+                    work[mdir + ms_new] = std::move(sh);
+                    for (auto &[bf, bf_new] : bufs) {
+                        Bytes bb;
+                        if (!load(mdir + bf, bb)) return false;
+                        work[mdir + bf_new] = std::move(bb);
                     }
-                    copied++;
+                    n_files += 1 + (int)bufs.size();
                 }
-                r.log += "  " + ccd.substr(ccd.rfind('/') + 1) + ": model " + mdir + " (" + std::to_string(copied) + " files, " +
-                         std::to_string(mine.size()) + " imported)\n";
+                r.log += "  " + ccd.substr(ccd.rfind('/') + 1) + ": model " + tagged(model, tag) + " (" + std::to_string(n_files) +
+                         " files, " + std::to_string(mine.size()) + " imported)\n";
             }
             work[mdir + trmtr_name] = std::move(tr);
         }
