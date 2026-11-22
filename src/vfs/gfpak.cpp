@@ -192,4 +192,39 @@ bool Gfpak::add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntr
     return true;
 }
 
+bool Gfpak::build(const Bytes &like, uint64_t folder, const std::vector<NewEntry> &files, Bytes &out, std::string &err) {
+    if (like.size() < 0x28 || std::memcmp(like.data(), "GFLXPACK", 8)) { err = "not a GFPAK"; return false; }
+    uint64_t lft = rd<uint64_t>(like.data(), like.size(), 0x18);
+    uint8_t lrec[2] = {like.size() > lft + 2 ? like[lft] : (uint8_t)0, like.size() > lft + 2 ? like[lft + 1] : (uint8_t)0};
+    int32_t nf = (int32_t)files.size(), nd = 1;
+    uint64_t h = 0x28 + 8, fo = h + (uint64_t)nf * 8, ft = fo + 0x10 + (uint64_t)nf * 0x10, d = (ft + (uint64_t)nf * 0x18 + 0xF) & ~0xFull;
+    out.assign(d, 0);
+    std::memcpy(out.data(), like.data(), 0x10);
+    std::memcpy(out.data() + 0x10, &nf, 4), std::memcpy(out.data() + 0x14, &nd, 4);
+    std::memcpy(out.data() + 0x18, &ft, 8), std::memcpy(out.data() + 0x20, &h, 8), std::memcpy(out.data() + 0x28, &fo, 8);
+    std::memcpy(out.data() + fo, &folder, 8), std::memcpy(out.data() + fo + 8, &nf, 4);
+    for (int32_t i = 0; i < nf; i++) {
+        const NewEntry &e = files[(size_t)i];
+        std::memcpy(out.data() + h + (size_t)i * 8, &e.path_hash, 8);
+        std::memcpy(out.data() + fo + 0x10 + (size_t)i * 0x10, &e.name_hash, 8);
+        std::memcpy(out.data() + fo + 0x10 + (size_t)i * 0x10 + 8, &i, 4);
+    }
+    for (int32_t i = 0; i < nf; i++) {
+        const NewEntry &e = files[(size_t)i];
+        Bytes c((size_t)LZ4_compressBound((int)e.data.size()));
+        int cn = LZ4_compress_default((const char *)e.data.data(), (char *)c.data(), (int)e.data.size(), (int)c.size());
+        if (cn <= 0) { err = "LZ4 compression failed"; return false; }
+        uint64_t at = (out.size() + 0xF) & ~0xFull;
+        out.resize(at + (size_t)cn, 0);
+        std::memcpy(out.data() + at, c.data(), (size_t)cn);
+        uint8_t r[0x18] = {};
+        r[0] = lrec[0], r[1] = lrec[1];
+        uint16_t ctype = 2;
+        int32_t size = (int32_t)e.data.size(), packed = cn;
+        std::memcpy(r + 2, &ctype, 2), std::memcpy(r + 4, &size, 4), std::memcpy(r + 8, &packed, 4), std::memcpy(r + 0x10, &at, 8);
+        std::memcpy(out.data() + ft + (size_t)i * 0x18, r, 0x18);
+    }
+    return true;
+}
+
 }  // namespace ls

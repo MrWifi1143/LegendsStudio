@@ -29,6 +29,9 @@ public:
     // data shifted after them, the new entries LZ4-compressed at the end
     struct NewEntry { uint64_t path_hash, name_hash; Bytes data; };
     static bool add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntry> &add, std::string &err);
+    // a new pack of one folder (folder: FNV-1a 64 of its path with the trailing '/') holding these files, LZ4 each;
+    // header and record flags as in `like` (a pack of the game's of the same kind)
+    static bool build(const Bytes &like, uint64_t folder, const std::vector<NewEntry> &files, Bytes &out, std::string &err);
 
 private:
     std::string path_;

@@ -1020,6 +1020,10 @@ RigFiles rig_files(Game &g, const std::string &trmdl, const std::string &skeleto
             if (std::find(rf.sets.begin(), rf.sets.end(), set) == rf.sets.end()) rf.sets.push_back(set);
         }
     }
+    // (Arceus player clothes, bin/chara/data/pc/<body>/model/<kind>/: the player's body - one skeleton for both bodies,
+    // the game ships only p2's, in bin/archive/chara/data/pc.gfpak)
+    if (rf.skeleton.empty() && g.kind() == GameKind::Arceus && trmdl.find("chara/data/pc/") != std::string::npos)
+        rf.skeleton = "bin/chara/data/pc/p2/model/base/p2_base0001_00_default/p2_base0001_00_default.trskl";
     if (rf.motions.empty()) rf.motions = own;
     if (!rf.part.empty()) {  // (the part's own set: beside it (Z-A), or its folder under motion/ instead of model/ (Arceus))
         std::string mot = dir;

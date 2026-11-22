@@ -1,6 +1,7 @@
 #include "outfits.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <cstdio>
 #include <fstream>
@@ -11,6 +12,11 @@
 #include "../fb/builder.h"
 #include "../fb/flatbuf.h"
 #include "../fb/raw.h"
+#include "../vfs/gfpak.h"
+#include "gltf.h"
+#include "importer.h"
+#include "material.h"
+#include "texture.h"
 #include "message.h"
 #include "npc.h"
 
@@ -95,13 +101,15 @@ const char *const kPlaNames = "bin/message/English/common/dressup_item_name.dat"
 
 struct PlaKind {
     const char *slot, *code;  // (the name's kind code: p1_<code>0003_...)
+    const char *folder;       // (its models' folder: bin/chara/data/pc/<body>/model/<folder>/)
     int model_field;          // (the table field naming its model)
     uint32_t block;           // (the save's unlock block: one u8 per index)
     uint32_t cap;             // (its size)
 };
 const PlaKind kPlaKinds[] = {
-    {"hat", "hdw", 31, 0x3ADB8A98, 200},     {"top", "tps", 32, 0x82D57F17, 200},   {"bottom", "btm", 33, 0x11B37EC9, 200},
-    {"overall", "drs", 34, 0x45851092, 100}, {"shoes", "ftw", 35, 0x636A5ABD, 200}, {"glasses", "eye", 30, 0x58AB6233, 100},
+    {"hat", "hdw", "hat", 31, 0x3ADB8A98, 200},         {"top", "tps", "tops", 32, 0x82D57F17, 200},
+    {"bottom", "btm", "bottoms", 33, 0x11B37EC9, 200},  {"overall", "drs", "dress", 34, 0x45851092, 100},
+    {"shoes", "ftw", "shoes", 35, 0x636A5ABD, 200},     {"glasses", "eye", "eyewear", 30, 0x58AB6233, 100},
 };
 const PlaKind *pla_kind_code(const std::string &variant) {  // ("p1_tps0003_00_kimono_purple" / "tps0003_...")
     std::string v = variant.size() > 3 && variant[0] == 'p' && variant[2] == '_' ? variant.substr(3) : variant;
@@ -196,6 +204,93 @@ std::string pla_text(Game &g, uint64_t label) {
     return i >= 0 ? m->lines[(size_t)i].text : "";
 }
 
+// A model of the item's own (Arceus): the base model's pack copied as a new model - bin/archive/chara/data/pc/<body>/
+// model/<folder>/<new>.gfpak, its files in <...>/<new>/ (the .trmdl renamed, the rest keep their names: the .trmdl names
+// them relative to itself) - with the custom geometry imported over the copy (formats/importer: weights by the body's
+// joint names) and, given, a PNG as its colour map. The pack's file names come back from its own files' contents.
+bool pla_custom_model(Game &g, const std::string &body, const PlaKind &k, const std::string &base_model, const std::string &new_model,
+                      const ImportScene *scene, const std::string &texture, std::string &pack_path, Bytes &pack_out, std::string &log,
+                      std::string &err) {
+    std::string mdir = "bin/chara/data/pc/" + body + "/model/" + k.folder + "/";
+    std::string src_pack = "bin/archive/chara/data/pc/" + body + "/model/" + k.folder + "/" + base_model + ".gfpak";
+    pack_path = "bin/archive/chara/data/pc/" + body + "/model/" + k.folder + "/" + new_model + ".gfpak";
+    Gfpak pk;
+    if (!pk.open(g.romfs() + "/" + src_pack, err)) { err = src_pack + ": " + err; return false; }
+    Bytes like;
+    if (!read_file(g.romfs() + "/" + src_pack, like)) { err = "can't read " + src_pack; return false; }
+    // its files: contents, and names found in them (and the model's own)
+    std::vector<Bytes> data(pk.entries().size());
+    std::map<uint64_t, std::string> names;
+    auto note = [&](const std::string &n) { names[fnv1a64(n)] = n; };
+    note(base_model + ".trmdl");
+    for (size_t i = 0; i < pk.entries().size(); i++) {
+        if (!pk.read(i, data[i], err)) return false;
+        const Bytes &d = data[i];
+        for (size_t a = 0; a + 6 < d.size(); a++) {  // (printable runs ending in a file extension)
+            size_t b = a;
+            while (b < d.size() && (std::isalnum(d[b]) || d[b] == '_' || d[b] == '.' || d[b] == '/' || d[b] == '-')) b++;
+            if (b - a >= 6) {
+                std::string w((const char *)d.data() + a, b - a);
+                size_t dot = w.rfind('.');
+                if (dot != std::string::npos && dot + 3 <= w.size()) note(w.substr(w.rfind('/') + 1));
+            }
+            a = b;
+        }
+    }
+    std::string old_dir = mdir + base_model + "/", new_dir = mdir + new_model + "/";
+    std::map<std::string, Bytes> files;  // (file name in the folder -> contents)
+    for (size_t i = 0; i < pk.entries().size(); i++) {
+        auto n = names.find(pk.entries()[i].name_hash);
+        if (n == names.end()) { err = src_pack + ": a file whose name isn't known (" + hex64(pk.entries()[i].name_hash) + ")"; return false; }
+        files[n->second] = std::move(data[i]);
+    }
+    std::string trmdl = base_model + ".trmdl";
+    if (!files.count(trmdl)) { err = src_pack + ": no " + trmdl; return false; }
+    if (scene) {  // the geometry imported over the base model's (its files written back by name)
+        ImportOptions opt;
+        opt.textures = texture.empty();
+        ImportResult ir;
+        if (!import_model(g, old_dir + trmdl, *scene, opt, ir, err)) return false;
+        for (const std::string &n : ir.notes) log += "    " + n + "\n";
+        for (auto &[path, bytes] : ir.files) {
+            std::string fn = path.substr(path.rfind('/') + 1);
+            if (path.compare(0, old_dir.size(), old_dir) != 0) { log += "    (" + path + " left out: not in the model's folder)\n"; continue; }
+            files[fn] = bytes;
+        }
+    }
+    if (!texture.empty()) {  // the PNG as every material's colour map (BaseColorMap) in the model's folder
+        Bytes png;
+        std::vector<uint8_t> rgba;
+        uint32_t w = 0, h = 0;
+        if (!read_file(texture, png) || !png_read(png, rgba, w, h, err)) { err = texture + ": " + err; return false; }
+        std::set<std::string> done;
+        for (auto &[fn, bytes] : std::map<std::string, Bytes>(files)) {
+            if (fn.size() < 6 || fn.compare(fn.size() - 6, 6, ".trmtr")) continue;
+            std::vector<Material> mats;
+            if (!parse_materials(bytes, old_dir + fn, mats, err)) continue;
+            for (const Material &m : mats) {
+                auto t = m.textures.find("BaseColorMap");
+                if (t == m.textures.end() || t->second.compare(0, old_dir.size(), old_dir) || done.count(t->second)) continue;
+                std::string tn = t->second.substr(old_dir.size());
+                auto f = files.find(tn);
+                if (f == files.end()) continue;
+                Bntx bx;
+                Bytes nb;
+                if (!bx.parse(f->second, err) || !bx.replaced(0, rgba.data(), w, h, nb, err)) return false;
+                f->second = std::move(nb), done.insert(t->second);
+                log += "    colour map " + tn + " <- " + texture + "\n";
+            }
+        }
+        if (done.empty()) log += "    (no colour map of the model's own to put the texture in)\n";
+    }
+    std::vector<Gfpak::NewEntry> ents;
+    for (auto &[fn, bytes] : files) {
+        std::string n = fn == trmdl ? new_model + ".trmdl" : fn;
+        ents.push_back({fnv1a64(new_dir + n), fnv1a64(n), bytes});
+    }
+    return Gfpak::build(like, fnv1a64(new_dir), ents, pack_out, err);
+}
+
 bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err) {
     for (const char *t : kPlaTables) g.names().add(t);
     for (const std::string &lang : languages(g.kind())) g.names().add("bin/message/" + lang + "/common/dressup_item_name.dat");
@@ -235,6 +330,9 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
         std::string name_label = "ls_" + hex8((uint32_t)h) + "_name", color_label = "ls_" + hex8((uint32_t)h) + "_color";
         OutfitBuilt ob;
         ob.key = it.key, ob.index = idx, ob.save_block = k->block;
+        ImportScene scene;
+        bool custom = !it.model.empty() || !it.texture.empty();
+        if (!it.model.empty() && !load_import(it.model, scene, err)) { err = it.key + ": " + it.model + ": " + err; return false; }
         for (int b = 0; b < 2; b++) {
             const fb::WNode &src = *(*t[b].entries)[bi[b]];
             fb::NodeP e = std::make_shared<fb::WNode>(src);
@@ -243,6 +341,20 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
             size_t cut = 0;
             for (int us = 0; us < 4 && cut != std::string::npos; us++) cut = bn.find('_', cut + 1);
             std::string nm = (cut == std::string::npos ? bn : bn.substr(0, cut)) + "_" + tag;
+            if (custom) {  // (its own model: "p1_tps0003_00_ls1234abcd", the item that model + "_original")
+                std::string bm = node_str(src, k->model_field);
+                size_t c2 = 0;
+                for (int us = 0; us < 3 && c2 != std::string::npos; us++) c2 = bm.find('_', c2 + 1);
+                std::string newm = (c2 == std::string::npos ? bm : bm.substr(0, c2)) + "_" + tag, pp;
+                nm = newm + "_original";
+                Bytes pack;
+                r.log += "  " + std::string(b ? "p2" : "p1") + " model " + newm + " (from " + bm + ")\n";
+                if (!pla_custom_model(g, b ? "p2" : "p1", *k, bm, newm, it.model.empty() ? nullptr : &scene, it.texture, pp, pack, r.log, err))
+                    { err = it.key + ": " + err; return false; }
+                if (!write_file(g.mod() + "/" + pp, pack.data(), pack.size())) { err = "can't write " + pp; return false; }
+                r.files.push_back(pp);
+                set_str(*e, k->model_field, newm);
+            }
             set_str(*e, 0, nm);
             ob.names[b] = nm, ob.hash[b] = fnv1a64(nm);
             set_num(*e, 8, idx, 4);
@@ -260,7 +372,6 @@ bool pla_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err)
         if (!it.name.empty()) pla_name_line(g, name_label, it.name);
         if (!it.color_name.empty()) pla_name_line(g, color_label, it.color_name);
         if (it.start) grants.push_back({k->block, idx});
-        if (!it.model.empty()) r.log += it.key + ": custom models - see outfit_custom_model (not in this build step)\n";
         char line[256];
         std::snprintf(line, sizeof line, "%s: %s / %s, %s index %u\n", it.key.c_str(), ob.names[0].c_str(), ob.names[1].c_str(), k->slot, idx);
         r.log += line;
