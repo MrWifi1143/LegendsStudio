@@ -1,4 +1,8 @@
 #include "za_questbin.h"
+#include "za_events.h"
+
+#include <array>
+#include <cstdio>
 
 #include "../fb/builder.h"
 #include "../fb/flatbuf.h"
@@ -229,6 +233,46 @@ std::string wrap(const std::string &t, size_t width) {  // (the list's descripti
 
 }  // namespace
 
+namespace {
+// where a step's game marker goes (a place of the quest's own: a go step's spot, a collect step's first, a character the
+// quest makes) - false: none (a catch, a wait, a character of the game's or another script's)
+bool za_step_place(const QuestDef &q, const QuestStep &s, std::array<float, 3> &p) {
+    if (s.kind == "go") { p = s.pos; return true; }
+    if (s.kind == "collect") { if (s.spots.empty()) return false; p = s.spots[0]; return true; }
+    if (s.kind == "talk" || s.kind == "show" || s.kind == "item" || s.kind == "battle") {
+        if (s.npc.empty() || s.npc == "giver") { if (q.giver_existing) return false; p = q.giver.pos; return true; }
+        for (const QuestNpc &n : q.npcs) if (n.name == s.npc) { if (n.existing) return false; p = n.pos; return true; }
+    }
+    return false;
+}
+// a trigger-less zone of the quest's own at p (the game's guidance points at placed objects only: npc_ / pos_ / mj_),
+// made from a city zone that is always there - moved there when it exists already. Its name, "" when none could be made
+std::string za_marker_zone(Game &g, const std::string &name, const std::array<float, 3> &p, std::string &why) {
+    ZaEvents &ze = za_events();
+    std::string err;
+    if (g.find(fnv1a64(ZaEvents::zones_path())) >= 0 && g.files()[(size_t)g.find(fnv1a64(ZaEvents::zones_path()))].path.empty()) {
+        g.names().add(ZaEvents::zones_path());  // (its path known: a mod file is written by its path)
+        g.refresh_names();
+    }
+    if (!ze.loaded() && !ze.load(g, err)) { why = err; return ""; }
+    const std::vector<ZaZone> &zs = ze.zones(g);
+    for (size_t i = 0; i < zs.size(); i++)
+        if (zs[i].name == name) {
+            if (!ze.set_zone_pos(g, i, 0, p.data())) { why = "can't move " + name; return ""; }
+            return name;
+        }
+    int like = -1;  // (a city zone with one place, there whatever the story: a variant with no condition)
+    for (size_t i = 0; i < zs.size() && like < 0; i++) {
+        const ZaZone &z = zs[i];
+        if (z.map != "t1" || z.places.size() != 1 || z.at_pos.empty() || !z.at_pos[0] || z.name.rfind("pos_", 0) != 0) continue;
+        if (z.when.empty() || z.when[0].name.empty() || z.when[0].op == 0) like = (int)i;
+    }
+    if (like < 0) { why = "no city zone to copy"; return ""; }
+    if (ze.add_zone(g, (size_t)like, name, p.data(), err) < 0) { why = err; return ""; }
+    return name;
+}
+}  // namespace
+
 bool za_native_save(Game &g, QuestDef &q, std::string &err) {
     if (g.mod().empty()) { err = "open a mod first"; return false; }
     std::vector<ZqQuest> qs;
@@ -272,14 +316,33 @@ bool za_native_save(Game &g, QuestDef &q, std::string &err) {
     // stages: 1 (not taken: not listed), 10 x step (its goal and, when the step names a game object, the map's marker),
     // the hand-in, 255 done. A stage's "done" is a work value the library never sets: the game doesn't move it on.
     auto never = [&]() { return one(cond("work_condition", 1, {wname, "9999"})); };
+    // each stage's game marker: the step's own Map marker (a game object named in the builder), else a zone of the
+    // quest's own at the step's place (pos_lzq_<NNN>_<progress>) - the game's guidance then leads there (field and
+    // map) and the library leaves its diamond out for that stage (native.guide)
+    q.native_guide.clear();
+    bool zones_made = false;
+    auto marker_of = [&](uint32_t v, const QuestStep *st, std::string &map) -> std::string {
+        map = "t1";
+        if (st && !st->marker.empty()) { map = st->marker_map.empty() ? "t1" : st->marker_map; return st->marker; }
+        std::array<float, 3> at{};
+        bool has = st ? za_step_place(q, *st, at) : !q.giver_existing;
+        if (!st && has) at = q.giver.pos;
+        if (!has) return "";
+        std::string why, zn = za_marker_zone(g, "pos_lzq_" + n3 + "_" + std::to_string(v), at, why);
+        if (zn.empty()) std::fprintf(stderr, "[questbin] no marker zone for stage %u: %s\n", v, why.c_str());
+        else zones_made = true;
+        return zn;
+    };
     auto stage = [&](uint32_t v, const std::string &label, const QuestStep *st) {
         ZqStage s;
         s.progress = v, s.outline = outline, s.done = never();
         ZqPurpose p;
         p.label = label;
-        if (st && !st->marker.empty()) {
+        std::string mmap, mk = v > 1 ? marker_of(v, st, mmap) : "";
+        if (!mk.empty()) {
+            q.native_guide.push_back((int)v);
             ZqMarker m;
-            m.map = st->marker_map.empty() ? "t1" : st->marker_map, m.target = st->marker;
+            m.map = mmap, m.target = mk;
             ZqCond f;
             f.name = "force_condition";
             m.when = one(f);
@@ -311,6 +374,7 @@ bool za_native_save(Game &g, QuestDef &q, std::string &err) {
         ss.push_back(done);
     }
     z.stages = ss;
+    if (zones_made && !za_events().save(g, err)) return false;  // (the zones: placement_data_0.trscn into the mod)
     bool put = false;
     for (ZqQuest &x : qs) if (x.id && *x.id == id) x = z, put = true;
     if (!put) qs.push_back(z);

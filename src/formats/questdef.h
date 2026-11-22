@@ -55,6 +55,8 @@ struct QuestDef {
     int native_work = 0;         // (Z-A: the save's work it keeps its progress in, SYS_WORK_QUEST_<n>)
     bool native_events = false;  // (Arceus: its banner events ev_lzq_<native>_start / _end made - questnative.h)
     bool native_rewards = false; // (Arceus: every reward is the request's own - the game gives them at quest_end)
+    std::vector<int> native_guide;  // (the stages the game's own guidance marks - their progress values: the library's
+                                    //  diamond is left out for them; Z-A za_questbin.cpp)
 };
 
 const std::vector<std::string> &quest_step_kinds();

@@ -98,6 +98,11 @@ std::string quest_to_json(const QuestDef &q) {
     if (q.native_work) o += ",\n  \"native_work\": " + jnum(q.native_work);
     if (q.native_events) o += ",\n  \"native_events\": true";
     if (q.native_rewards) o += ",\n  \"native_rewards\": true";
+    if (!q.native_guide.empty()) {
+        o += ",\n  \"native_guide\": [";
+        for (size_t i = 0; i < q.native_guide.size(); i++) o += (i ? ", " : "") + jnum(q.native_guide[i]);
+        o += "]";
+    }
     o += "\n}\n";
     return o;
 }
@@ -160,6 +165,8 @@ bool quest_from_json(const std::string &text, QuestDef &q, std::string &err) {
     q.native_work = j["native_work"].integer(0);
     q.native_events = j["native_events"].b;
     q.native_rewards = j["native_rewards"].b;
+    q.native_guide.clear();
+    if (j.has("native_guide")) for (size_t i = 0; i < j["native_guide"].size(); i++) q.native_guide.push_back((int)j["native_guide"][i].integer(0));
     return true;
 }
 
@@ -268,8 +275,12 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
              "},  -- (the game's own request - Missions & Requests, its tracker, banners and markers: questnative.h)\n";
     }
     if (za && q.native.rfind("sub_", 0) == 0 && q.native_work > 0)
+    {
+        std::string gd;
+        for (size_t i = 0; i < q.native_guide.size(); i++) gd += (i ? ", " : "") + lnum(q.native_guide[i]);
         o += "  native = {id = " + lstr(q.native) + ", work = " + lstr("SYS_WORK_QUEST_" + std::to_string(q.native_work)) +
-             ", events = true},  -- (the game's own side mission entry: Map > X > Side - za_questbin.cpp)\n";
+             ", events = true" + (gd.empty() ? "" : ", guide = {" + gd + "}") + "},  -- (the game's own side mission entry: Map > X > Side - za_questbin.cpp)\n";
+    }
     o += "}\n";
     return o;
 }
