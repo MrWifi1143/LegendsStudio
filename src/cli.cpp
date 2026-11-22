@@ -30,6 +30,7 @@
 #include "formats/material.h"
 #include "formats/level.h"
 #include "formats/foliage.h"
+#include "formats/outfits.h"
 #include "formats/gltf.h"
 #include "formats/importer.h"
 #include "formats/message.h"
@@ -517,6 +518,20 @@ int main(int argc, char **argv) {
                 for (size_t k = 0; k < 16 && k < d.size(); k++) std::snprintf(head + k * 2, 3, "%02x", d[k]);
             std::printf("%016llx %9u %s %s name %016llx folder %016llx\n", (unsigned long long)e.path_hash, e.size, head, nm.empty() ? "-" : nm.c_str(), (unsigned long long)e.name_hash, (unsigned long long)e.folder_hash);
         }
+    } else if (cmd == "outfits" && argc - a > 2) {  // outfits bases [slot] | --mod <dir> outfits build <outfits.ini> | outfits roundtrip: the Outfit Builder (formats/outfits.h)
+        std::string what = argv[a + 2];
+        if (what == "bases") {
+            for (const OutfitBase &b : outfit_bases(g, argc - a > 3 ? argv[a + 3] : ""))
+                std::printf("%-8s %-40s %-28s %-20s %6d  %d,%d,%d %d,%d,%d %d,%d,%d\n", b.slot.c_str(), b.variant.c_str(), b.name.c_str(), b.color.c_str(), b.price,
+                            b.rgb[0][0], b.rgb[0][1], b.rgb[0][2], b.rgb[1][0], b.rgb[1][1], b.rgb[1][2], b.rgb[2][0], b.rgb[2][1], b.rgb[2][2]);
+        } else if (what == "build" && argc - a > 3) {
+            OutfitSet set;
+            OutfitResult r;
+            if (!set.load(argv[a + 3], err) || !outfit_build(g, set, r, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s", r.log.c_str());
+            for (const std::string &f : r.files) std::printf("wrote %s\n", f.c_str());
+            if (g.kind() == GameKind::ZA && !g.update_mod_trpfd(err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        } else { std::fprintf(stderr, "outfits bases [slot] | build <outfits.ini>\n"); return 2; }
     } else if (cmd == "foliage" && argc - a > 2) {  // --mod <dir> foliage <Arceus area | all> [trees x1.5] [seed] [outskirts 0..1]: more trees (formats/foliage.h)
         FoliageOpts fo;
         if (argc - a > 3) fo.trees = (float)std::atof(argv[a + 3]);

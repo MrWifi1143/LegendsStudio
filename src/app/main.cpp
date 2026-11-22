@@ -51,6 +51,7 @@
 #include "eventpanel.h"
 #include "zaeventpanel.h"
 #include "questpanel.h"
+#include "outfitpanel.h"
 #include "play.h"
 #include "formats/events.h"
 #include "formats/message.h"
@@ -120,6 +121,7 @@ struct App {
     int type_filter = 0;            // Files: 0 all, else one FileKind
     bool show_home = true;
     bool show_controls = false;
+    bool show_outfits = false;  // (Tools > Outfit Builder)
     std::string focus_window;  // (--focus: a panel brought to the front once the layout is up)
     int focus_frames = 0;
 };
@@ -861,6 +863,8 @@ void menu_bar(SDL_Window *win) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Tools", g.game != nullptr && !g.busy)) {
+        if (ImGui::MenuItem("Outfit Builder...")) g.show_outfits = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("New player clothes for the mod: recoloured game items or your own models, in the wardrobe and the shops.");
         if (ImGui::MenuItem("Load hash list...")) {
             static const SDL_DialogFileFilter flt[] = {{"Hash lists", "txt"}, {"All files", "*"}};
             SDL_ShowOpenFileDialog(list_cb, nullptr, win, flt, 2, nullptr, false);
@@ -2183,6 +2187,7 @@ int main(int argc, char **argv) {
     if (std::getenv("LS_TEST_SCRIPTEDIT") && g.game) events_test_scriptedit(*g.game);  // ("<script>|<method>|<lua file>")
     if (std::getenv("LS_TEST_EVADD") && g.game) events_test_add(*g.game);
     if (std::getenv("LS_TEST_QUEST") && g.game) quests_test(*g.game, g.lv);
+    if (std::getenv("LS_TEST_OUTFITS") && g.game) outfits_test(*g.game), g.show_outfits = true;
     if (std::getenv("LS_TEST_ZAVALUE") && g.game) za_events_test_value(*g.game);  // ("<event>|<statement>|<value #>|<value>")
     if (std::getenv("LS_TEST_ZACODE") && g.game) za_events_test_code(*g.game);
     if (std::getenv("LS_TEST_ZANEW") && g.game) za_events_test_new(*g.game);
@@ -2426,6 +2431,7 @@ int main(int argc, char **argv) {
                 EventsAsk ea;
                 events_window(*g.game, g.lv, ea);
                 quests_window(*g.game, g.lv);
+                outfits_window(*g.game, &g.show_outfits);
                 if (!ea.open_area.empty()) {
                     if (!g.lv.is_open() || g.lv.level()->scene_path != ea.open_area) open_level(ea.open_area);
                     g.lv.show_events(true);

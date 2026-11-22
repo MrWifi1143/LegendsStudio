@@ -1,0 +1,545 @@
+// The Outfit Builder's Legends: Z-A side (formats/outfits.h). A new item made from a game item:
+//   dress_up_data.bin       + an entry (own id, own variant name, price, colour labels) - rebuilt losslessly
+//   dress_up_group_data.bin + its own group (its shown name) when it has a name of its own
+//   <kind>.ccdatam          + its variant name -> the base's .ccdata, a variant of its own there
+//   .ccdata (each body)     + that variant: the base variant's options, the clothing part on a material variation of its own
+//   .trmmt                  + that variation: a copy of the base's, on a .trmtr of its own
+//   .trmtr (new file)       = the base's, its palette (ColorTableMap) a new file
+//   palette .bntx (new)     = the base's palette with the item's layer columns (BaseColorIndex1-4, as the base variant
+//                             resolves them) in the new colours - shaded row darkened as the original's is
+//   shop_dress_up_lineup    + its id in every lineup selling the base (force_condition)
+// Player clothes colour the albedo by palette columns (IkCharacter shader, ColorTableMap 64x4: 32 columns of 2 texels,
+// rows 0-1 lit, 2-3 shaded; BaseColorIndexN picks layer N's column, the .trmmt option lists move it per variant).
+#include "outfits.h"
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <set>
+
+#include "../fb/builder.h"
+#include "../fb/flatbuf.h"
+#include "../fb/grow.h"
+#include "../fb/raw.h"
+#include "material.h"
+#include "message.h"
+#include "model.h"
+#include "npc.h"
+#include "texture.h"
+
+namespace ls {
+
+namespace {
+
+const char *const kData = "world/exl/dress_up_data/dress_up_data/dress_up_data.bin";
+const char *const kGroups = "world/exl/dress_up_data/dress_up_group_data/dress_up_group_data.bin";
+const char *const kLineups = "world/exl/shop/shop_dress_up_lineup/shop_dress_up_lineup.bin";
+const char *const kNames = "ik_message/dat/English/common/dressup_item_name.dat";
+
+struct ZaKind {
+    const char *slot, *code, *ccdatam;  // (slot, the variant's kind code, its .ccdatam folder)
+    bool body;                           // (shaped to the body: p1_ / p2_ variants, a .ccdata per body)
+    uint32_t block;                      // (the save's owned list: {u32 id, u32 flags})
+};
+const ZaKind kKinds[10] = {
+    {"top", "upb", "p2_upb", true, 0xD4BCE690},     {"bottom", "lwb", "p2_lwb", true, 0x4DCB6EBC},
+    {"overall", "drs", "p2_drs", true, 0x324F26DD}, {"hat", "hdw", "hdw", false, 0x293B1722},
+    {"glasses", "eyw", "eyw", false, 0xF4439BD4},   {"gloves", "glv", "glv", false, 0x502EA6C8},
+    {"legwear", "lgw", "lgw", false, 0x6019F261},   {"shoes", "ftw", "ftw", false, 0x954C8BAB},
+    {"bag", "bag", "bag", false, 0x08638763},       {"accessory", "acc", "acc", false, 0xFA089054},
+};
+
+fb::RawShape data_shape() {
+    fb::RawShape e;
+    e.str(1).str(3).str(6).str(7).str(11);
+    return fb::RawShape().tabs(0, e);
+}
+fb::RawShape groups_shape() {
+    fb::RawShape e;
+    e.str(0).str(2);
+    return fb::RawShape().tabs(0, e);
+}
+fb::RawShape ccdatam_shape() {
+    fb::RawShape e;
+    e.str(0).str(1).str(2);
+    return fb::RawShape().tabs(0, e);
+}
+fb::RawShape lineup_shape() {
+    fb::RawShape cond;
+    cond.str(0).strs(2);
+    fb::RawShape l2, l1, item, lineup;
+    l2.tabs(0, cond);
+    l1.tabs(0, l2);
+    item.tabs(1, l1);
+    lineup.str(0).tabs(1, item);
+    return fb::RawShape().tabs(0, lineup);
+}
+
+std::vector<fb::NodeP> *list0(fb::NodeP &root) {
+    for (fb::Field &f : root->fields)
+        if (f.id == 0 && f.kind == fb::Field::Tables) return &f.tables;
+    return nullptr;
+}
+std::string nstr(const fb::WNode &n, int id) {
+    for (const fb::Field &f : n.fields)
+        if (f.id == id && f.kind == fb::Field::String) return f.str;
+    return "";
+}
+uint64_t nnum(const fb::WNode &n, int id) {
+    for (const fb::Field &f : n.fields)
+        if (f.id == id && f.kind == fb::Field::Scalar) {
+            uint64_t v = 0;
+            std::memcpy(&v, f.raw.data(), std::min<size_t>(8, f.raw.size()));
+            if (f.raw.size() < 8) v &= (1ull << (8 * f.raw.size())) - 1;
+            return v;
+        }
+    return 0;
+}
+void snum(fb::WNode &n, int id, uint64_t v, size_t size) {
+    fb::Field f;
+    f.kind = fb::Field::Scalar, f.id = id, f.align = size;
+    f.raw.resize(size);
+    std::memcpy(f.raw.data(), &v, size);
+    fb::raw_set(n, std::move(f));
+}
+void sstr(fb::WNode &n, int id, const std::string &s) {
+    fb::Field f;
+    f.kind = fb::Field::String, f.id = id, f.str = s;
+    fb::raw_set(n, std::move(f));
+}
+
+bool read_orig(Game &g, const std::string &path, Bytes &b, std::string &err) {
+    int fi = g.find(fnv1a64(path));
+    if (fi < 0) { err = "no " + path; return false; }
+    return g.read_original(g.files()[(size_t)fi], b, err);
+}
+bool read_any(Game &g, const std::string &path, Bytes &b, std::string &err) {  // (the mod's copy when it has one)
+    int fi = g.find(fnv1a64(path));
+    if (fi < 0) { err = "no " + path; return false; }
+    return g.read(g.files()[(size_t)fi], b, err);
+}
+bool read_root(Game &g, const char *path, const fb::RawShape &sh, fb::NodeP &root, std::string &err) {
+    Bytes b;
+    if (!read_orig(g, path, b, err)) return false;
+    fb::Table r = fb::Table::root({b.data(), b.size()});
+    if (!r.ok) { err = std::string(path) + ": not a table"; return false; }
+    root = fb::raw_read(r, sh);
+    if (!list0(root)) { err = std::string(path) + ": no list"; return false; }
+    return true;
+}
+
+std::string hex8(uint32_t v) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%08x", v);
+    return b;
+}
+
+void name_line(Game &g, const std::string &label, const std::string &text) {
+    for (const std::string &lang : languages(g.kind())) {
+        std::string p = lang == "English" ? kNames : message_in(g, kNames, lang);
+        if (p.empty()) continue;
+        MsgFile *m = messages().get(g, p);
+        if (!m) continue;
+        int i = m->find(label);
+        if (i >= 0) messages().set(p, (size_t)i, text);
+        else messages().add_line(g, p, label, text);
+    }
+}
+std::string text_of(Game &g, const std::string &label) {
+    MsgFile *m = messages().get(g, kNames);
+    int i = m ? m->find(label) : -1;
+    return i >= 0 ? m->lines[(size_t)i].text : "";
+}
+
+// ---- one body's files for an item: the .ccdata variant, the .trmmt variation, the .trmtr + palette
+struct BodyFiles {
+    std::string ccdata, ccvariant;  // (game paths; the base's variant in it)
+};
+
+// the .ccdata's variant `from` copied as `to`, its part `part` on material variation `variation`; the part's model,
+// .trmmt and the variation it used before come back
+bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, const std::string &to, const std::string &part,
+                const std::string &variation, std::string &model, std::string &trmmt, std::string &old_var,
+                std::map<std::string, int> &options, std::string &err) {
+    fb::Table r = fb::Table::root({b.data(), b.size()});
+    std::string dir = path_dir(path);
+    fb::Vec parts = r.vec(0);
+    for (uint32_t i = 0; i < parts.count && parts.fits(4); i++) {
+        fb::Table p = parts.table(i);
+        if (std::string(p.string(0)) != part) continue;
+        model = path_normalize(dir + std::string(p.string(2))), trmmt = path_normalize(dir + std::string(p.string(3)));
+        old_var = std::string(p.string(5));
+    }
+    if (model.empty() || trmmt.empty()) { err = path + ": no part \"" + part + "\" with a model and colour sets"; return false; }
+    fb::Vec vars = r.vec(3);
+    int at = -1;
+    for (uint32_t i = 0; i < vars.count && vars.fits(4); i++)
+        if (std::string(vars.table(i).string(0)) == from) at = (int)i;
+    if (at < 0) { err = path + ": no variant " + from; return false; }
+    fb::Table v = vars.table((uint32_t)at);
+    fb::NodeP nv = fb::node();
+    nv->string(0, to);
+    std::vector<fb::NodeP> nps;
+    fb::Vec vp = v.vec(1);
+    for (uint32_t k = 0; k < vp.count && vp.fits(4); k++) {
+        fb::Table pt = vp.table(k);
+        fb::NodeP np = fb::node();
+        std::string pn(pt.string(0)), pv(pt.string(1));
+        np->string(0, pn);
+        if (pn == part) {
+            if (!pv.empty()) old_var = pv;
+            pv = variation;
+        }
+        np->string(1, pv);
+        std::vector<fb::NodeP> os;
+        fb::Vec ov = pt.vec(2);
+        for (uint32_t q = 0; q < ov.count && ov.fits(4); q++) {
+            fb::Table o = ov.table(q);
+            fb::NodeP on = fb::node();
+            on->string(0, std::string(o.string(0)));
+            int val = o.scalar<int32_t>(1);
+            if (val) on->u32(1, (uint32_t)val);
+            if (pn == part) options[std::string(o.string(0))] = val;
+            os.push_back(on);
+        }
+        np->tables(2, os);
+        nps.push_back(np);
+    }
+    nv->tables(1, nps);
+    fb::WNode mini;
+    mini.tables(0, {nv});
+    Bytes extra = fb::build(mini), o2;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 3, {}, fb::GrowShape{}, o2, made, err, &extra)) return false;
+    b = std::move(o2);
+    return true;
+}
+
+// the .trmmt's variation `from` copied as `to`, on .trmtr `trmtr` (a name in the model's folder); the base's .trmtr
+// and its colour sets (set -> material -> int parameter -> per-option values) come back
+bool trmmt_add(Bytes &b, const std::string &path, const std::string &from, const std::string &to, const std::string &trmtr,
+               std::string &old_trmtr, std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> &sets,
+               std::string &err) {
+    Bytes out;
+    fb::Table r = fb::Table::root({b.data(), b.size()});
+    fb::Vec vars = r.vec(2);
+    int at = -1;
+    for (uint32_t i = 0; i < vars.count && vars.fits(4); i++)
+        if (std::string(vars.table(i).string(0)) == from) at = (int)i;
+    if (at < 0 && vars.count == 1) at = 0;
+    if (at < 0) { err = path + ": no variation " + from; return false; }
+    fb::Table v = vars.table((uint32_t)at);
+    fb::Vec tl = v.vec(1);
+    if (!tl.count) { err = path + ": variation " + from + " names no .trmtr"; return false; }
+    old_trmtr = path_normalize(path_dir(path) + std::string(tl.string(0)));
+    fb::Vec ss = v.vec(3);
+    for (uint32_t s = 0; s < ss.count && ss.fits(4); s++) {
+        fb::Table st = ss.table(s);
+        fb::Vec ms = st.table(10).vec(1);
+        for (uint32_t m = 0; m < ms.count && ms.fits(4); m++) {
+            fb::Table mt = ms.table(m);
+            fb::Vec ints = mt.vec(4);
+            for (uint32_t k = 0; k < ints.count && ints.fits(4); k++) {
+                fb::Table it = ints.table(k);
+                fb::Vec vals = it.vec(1);
+                std::vector<int> vv;
+                for (uint32_t q = 0; q < vals.count && vals.fits(4); q++) vv.push_back(vals.scalar<int32_t>(q));
+                sets[std::string(st.string(0))][std::string(mt.string(0))][std::string(it.string(0))] = vv;
+            }
+        }
+    }
+    fb::GrowShape sh;
+    sh.strs = {0};
+    fb::GrowShape lst;
+    lst.list = true, lst.strings = true;
+    sh.deep[1] = lst;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 2, {(uint32_t)at}, sh, out, made, err)) return false;
+    fb::Table c = fb::Table::root({out.data(), out.size()}).vec(2).table(vars.count);
+    if (!c.ok || !c.field_off(0) || !c.field_off(1)) { err = "the copied variation can't be read"; return false; }
+    size_t name_slot = c.pos + c.field_off(0);
+    size_t list = c.pos + c.field_off(1);
+    list += rd<uint32_t>(out.data(), out.size(), list);
+    size_t first = list + 4;
+    // (set_string may append: the later slot first, the other read again after)
+    if (!fb::set_string(out, first, trmtr)) { err = "the copy's .trmtr can't be named"; return false; }
+    if (!fb::set_string(out, name_slot, to)) { err = "the copy can't be named"; return false; }
+    b = std::move(out);
+    return true;
+}
+
+// the .trmtr with every ColorTableMap texture that is `pal` (its path as written) pointing at `newpal` instead
+bool trmtr_repoint(Bytes &b, const std::string &pal, const std::string &newpal, int &changed, std::string &err) {
+    changed = 0;
+    for (int pass = 0; pass < 64; pass++) {  // (one at a time: a set_string may move the buffer's end)
+        fb::Table r = fb::Table::root({b.data(), b.size()});
+        fb::Vec mats = r.vec(1);
+        bool done = true;
+        for (uint32_t i = 0; i < mats.count && mats.fits(4) && done; i++) {
+            fb::Vec tex = mats.table(i).vec(2);
+            for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
+                fb::Table tt = tex.table(t);
+                if (std::string(tt.string(0)) != "ColorTableMap" || std::string(tt.string(1)) != pal) continue;
+                if (!fb::set_string(b, tt.pos + tt.field_off(1), newpal)) { err = "the palette can't be renamed"; return false; }
+                changed++, done = false;
+                break;
+            }
+        }
+        if (done) return true;
+    }
+    return true;
+}
+
+// the palette with columns `cols[k]` coloured rgb[k] (lit rows as given, shaded rows darkened as that column's were)
+bool palette_recolour(const Bytes &in, const std::map<int, std::array<int, 3>> &cols, Bytes &out, std::string &err) {
+    Bntx bx;
+    if (!bx.parse(in, err)) return false;
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    if (!bx.rgba(0, 0, px, w, h, err)) return false;
+    if (w < 32 || h < 2) { err = "an unexpected palette size"; return false; }
+    for (auto &[col, rgb] : cols) {
+        uint32_t x0 = (uint32_t)(col - 1) * w / 32, x1 = (uint32_t)col * w / 32;
+        if (col < 1 || x1 > w) continue;
+        for (int c = 0; c < 3; c++) {
+            float lit = px[(x0 + 0 * w) * 4 + c], dark = px[(x0 + (h - 1) * w) * 4 + c];
+            float ratio = lit > 4 ? std::clamp(dark / lit, 0.2f, 1.0f) : 0.65f;
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = x0; x < x1; x++)
+                    px[(y * w + x) * 4 + c] = (uint8_t)(y < h / 2 ? rgb[c] : std::clamp(rgb[c] * ratio, 0.0f, 255.0f));
+        }
+    }
+    return bx.replaced(0, px.data(), w, h, out, err);
+}
+
+}  // namespace
+
+std::vector<OutfitBase> za_outfit_bases(Game &g, const std::string &slot) {
+    std::vector<OutfitBase> out;
+    fb::NodeP root, groups;
+    std::string err;
+    if (!read_root(g, kData, data_shape(), root, err) || !read_root(g, kGroups, groups_shape(), groups, err)) return out;
+    std::map<std::string, std::string> gname;
+    for (const fb::NodeP &e : *list0(groups)) gname[nstr(*e, 0)] = nstr(*e, 2);
+    for (const fb::NodeP &e : *list0(root)) {
+        uint32_t k = (uint32_t)nnum(*e, 2);
+        if (k >= 10 || (!slot.empty() && slot != kKinds[k].slot)) continue;
+        OutfitBase b;
+        b.variant = nstr(*e, 3), b.slot = kKinds[k].slot;
+        b.name = text_of(g, gname[nstr(*e, 1)]), b.color = text_of(g, nstr(*e, 6));
+        std::string c2 = text_of(g, nstr(*e, 7));
+        if (!c2.empty() && c2 != b.color) b.color += " / " + c2;
+        b.price = (int)nnum(*e, 9);
+        out.push_back(b);
+    }
+    return out;
+}
+
+bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string &err) {
+    for (const std::string &lang : languages(g.kind())) g.names().add(std::string("ik_message/dat/") + lang + "/common/dressup_item_name.dat");
+    g.refresh_names();
+    fb::NodeP data, groups, lineups;
+    if (!read_root(g, kData, data_shape(), data, err) || !read_root(g, kGroups, groups_shape(), groups, err) ||
+        !read_root(g, kLineups, lineup_shape(), lineups, err))
+        return false;
+    std::vector<fb::NodeP> &items = *list0(data), &grps = *list0(groups), &lus = *list0(lineups);
+    std::set<uint32_t> ids;
+    std::map<std::string, size_t> by_variant;
+    for (size_t i = 0; i < items.size(); i++) ids.insert((uint32_t)nnum(*items[i], 0)), by_variant[nstr(*items[i], 3)] = i;
+    uint32_t next_group = 0;
+    for (const fb::NodeP &e : grps) next_group = std::max(next_group, (uint32_t)nnum(*e, 1) + 1);
+    std::map<std::string, fb::NodeP> ccdatams;                       // (.ccdatam path -> its rebuilt root)
+    std::map<std::string, Bytes> work;  // (every new / changed file: several items may change one .ccdata / .trmmt)
+    auto get = [&](const std::string &p, Bytes *&b) {
+        auto w = work.find(p);
+        if (w == work.end()) {
+            Bytes x;
+            if (!read_orig(g, p, x, err)) return false;
+            w = work.emplace(p, std::move(x)).first;
+        }
+        b = &w->second;
+        return true;
+    };
+    std::set<std::string> keys;
+    for (const OutfitItem &it : set.items) {
+        if (it.key.empty() || !keys.insert(it.key).second) { err = "item \"" + it.key + "\": a key (unique) is needed"; return false; }
+        // the base: its table entry (a body-shaped one by its female name, as the table has them)
+        std::string base = it.base;
+        if (base.size() > 3 && base[0] == 'p' && base[2] == '_') base = base.substr(3);
+        auto bi = by_variant.find("p2_" + base);
+        if (bi == by_variant.end()) bi = by_variant.find("p0_" + base);
+        if (bi == by_variant.end()) { err = it.key + ": no item " + it.base + " in the clothing table"; return false; }
+        const fb::WNode &src = *items[bi->second];
+        uint32_t kind = (uint32_t)nnum(src, 2);
+        if (kind >= 10) { err = it.key + ": an unknown kind"; return false; }
+        const ZaKind &K = kKinds[kind];
+        if (!it.slot.empty() && it.slot != K.slot) { err = it.key + ": " + it.base + " isn't a " + it.slot + " item"; return false; }
+        std::string vname = nstr(src, 3);  // ("p2_upb0000_00_blousonshirt_normal_r00_c00")
+        uint64_t h = fnv1a64(set.mod + "/" + it.key);
+        std::string tag = "ls" + hex8((uint32_t)h);
+        // its id: the kind's millions, then a group number past the game's (90-99), a look and a colour from its hash
+        uint32_t id = 0;
+        for (uint32_t n = 0; n < 100000 && (!id || ids.count(id)); n++) {
+            uint32_t x = (uint32_t)(h >> 8) + n * 7919u;
+            id = (kind + 1) * 1000000u + (90 + x % 10) * 10000u + (1 + (x / 10) % 99) * 100u + 1 + (x / 1000) % 99;
+        }
+        ids.insert(id);
+        // its variant name: the base's item part + its own tag ("p2_upb0000_00_blousonshirt" + "_ls1234abcd")
+        size_t cut = 0;
+        for (int us = 0; us < 4 && cut != std::string::npos; us++) cut = vname.find('_', cut + 1);
+        std::string item_part = cut == std::string::npos ? vname : vname.substr(0, cut);
+        std::string new_var = item_part + "_" + tag;
+        // the .ccdatam line of the base: its .ccdata and the variant in it
+        std::string cm = std::string("ik_chara/savm_pc/") + K.ccdatam + "/" + K.ccdatam + ".ccdatam";
+        if (!ccdatams.count(cm)) {
+            fb::NodeP root;
+            if (!read_root(g, cm.c_str(), ccdatam_shape(), root, err)) return false;
+            ccdatams[cm] = root;
+        }
+        std::vector<fb::NodeP> &cml = *list0(ccdatams[cm]);
+        std::string ccd_rel, ccd_var;
+        for (const fb::NodeP &e : cml)
+            if (nstr(*e, 0) == vname) ccd_rel = nstr(*e, 1), ccd_var = nstr(*e, 2);
+        if (ccd_rel.empty()) { err = it.key + ": " + vname + " isn't in " + cm; return false; }
+        fb::NodeP line = fb::node();
+        line->string(0, new_var).string(1, ccd_rel).string(2, tag);
+        cml.push_back(line);
+        // each body's .ccdata / .trmmt / .trmtr / palette
+        std::map<int, std::array<int, 3>> want;  // (layer 1-4 -> colour)
+        for (int c = 0; c < 4; c++)
+            if (it.rgb[c][0] >= 0) want[c + 1] = {it.rgb[c][0], it.rgb[c][1], it.rgb[c][2]};
+        std::vector<std::string> bodies = {path_normalize(path_dir(cm) + ccd_rel)};
+        if (K.body && bodies[0].find("/p2_") != std::string::npos) {
+            std::string p1 = bodies[0];
+            for (size_t q; (q = p1.find("p2_")) != std::string::npos;) p1.replace(q, 3, "p1_");
+            if (g.find(fnv1a64(p1)) >= 0) bodies.push_back(p1);
+        }
+        for (const std::string &ccd : bodies) {
+            std::string model, trmmt, old_var;
+            std::map<std::string, int> opts;
+            Bytes *cb = nullptr, *mb = nullptr;
+            if (!get(ccd, cb) || !ccdata_add(*cb, ccd, ccd_var, tag, K.code, tag, model, trmmt, old_var, opts, err)) return false;
+            std::string mdir = path_dir(model), mstem = model.substr(mdir.size(), model.size() - mdir.size() - 6);
+            std::string trmtr_name = mstem + "_" + tag + ".trmtr", pal_name = mstem + "_" + tag + "_pal.bntx";
+            std::string old_trmtr;
+            std::map<std::string, std::map<std::string, std::map<std::string, std::vector<int>>>> sets;
+            if (!get(trmmt, mb) || !trmmt_add(*mb, trmmt, old_var, tag, trmtr_name, old_trmtr, sets, err)) return false;
+            Bytes tr;
+            if (!read_orig(g, old_trmtr, tr, err)) return false;
+            std::vector<Material> mats;
+            if (!parse_materials(tr, old_trmtr, mats, err)) return false;
+            // the palette of the clothing's own materials (not the skin's) and the columns its layers use
+            std::string pal_path;
+            std::map<int, std::array<int, 3>> cols;
+            for (const Material &m : mats) {
+                auto t = m.textures.find("ColorTableMap");
+                if (t == m.textures.end() || t->second.find("skin") != std::string::npos || m.name.find("skin") != std::string::npos) continue;
+                if (pal_path.empty()) pal_path = t->second;
+                if (t->second != pal_path) continue;
+                for (auto &[layer, rgb] : want) {
+                    std::string pn = "BaseColorIndex" + std::to_string(layer);
+                    int idx = m.integer(pn, 0);
+                    for (auto &[sname, smats] : sets) {  // (the base variant's options move the index)
+                        auto o = opts.find(sname);
+                        auto sm = smats.find(m.name);
+                        if (o == opts.end() || sm == smats.end()) continue;
+                        auto pv = sm->second.find(pn);
+                        if (pv != sm->second.end() && o->second >= 0 && o->second < (int)pv->second.size()) idx = pv->second[(size_t)o->second];
+                    }
+                    if (idx > 0) cols[idx] = rgb;
+                }
+            }
+            if (!want.empty() && pal_path.empty()) { err = it.key + ": " + model + " has no palette colours to change"; return false; }
+            if (!want.empty()) {
+                // the .trmtr's own spelling of the palette path (relative to it)
+                std::string pal_rel;
+                fb::Table tr_root = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec ms = tr_root.vec(1);
+                for (uint32_t i = 0; i < ms.count && ms.fits(4) && pal_rel.empty(); i++) {
+                    fb::Vec tx = ms.table(i).vec(2);
+                    for (uint32_t t = 0; t < tx.count && tx.fits(4); t++)
+                        if (std::string(tx.table(t).string(0)) == "ColorTableMap" &&
+                            path_normalize(path_dir(old_trmtr) + std::string(tx.table(t).string(1))) == pal_path)
+                            pal_rel = std::string(tx.table(t).string(1));
+                }
+                int changed = 0;
+                if (!trmtr_repoint(tr, pal_rel, pal_name, changed, err)) return false;
+                Bytes pb, np;
+                if (!read_any(g, pal_path, pb, err) || !palette_recolour(pb, cols, np, err)) return false;
+                work[mdir + pal_name] = std::move(np);
+                char ln[200];
+                std::snprintf(ln, sizeof ln, "  %s: %zu palette column(s), %d material(s)\n", ccd.substr(ccd.rfind('/') + 1).c_str(), cols.size(), changed);
+                r.log += ln;
+            }
+            work[mdir + trmtr_name] = std::move(tr);
+        }
+        // its table entry
+        fb::NodeP e = std::make_shared<fb::WNode>(src);
+        snum(*e, 0, id, 4);
+        sstr(*e, 3, new_var);
+        if (it.price >= 0) snum(*e, 9, (uint32_t)it.price, 4);
+        snum(*e, 10, 9000 + (uint32_t)(h % 900), 4);  // (sorted after the game's)
+        if (!it.color_name.empty()) {
+            std::string cl = "ls_" + hex8((uint32_t)h) + "_color";
+            name_line(g, cl, it.color_name);
+            sstr(*e, 6, cl), sstr(*e, 7, "dressup_item_color_null");
+        }
+        if (!it.name.empty()) {  // (a name of its own: a group of its own)
+            std::string gn = std::string(K.code) + "_" + tag, gl = "ls_" + hex8((uint32_t)h) + "_name";
+            name_line(g, gl, it.name);
+            fb::NodeP gr = fb::node();
+            gr->string(0, gn).u32(1, next_group++).string(2, gl);
+            grps.push_back(gr);
+            sstr(*e, 1, gn);
+            snum(*e, 8, 1, 1);  // (its group's own representative)
+        } else {
+            fb::raw_erase(*e, 8);
+        }
+        items.push_back(e);
+        // sold where the base is (or in the named lineup)
+        int sold = 0;
+        uint32_t base_id = (uint32_t)nnum(src, 0);
+        if (it.shop)
+            for (const fb::NodeP &lu : lus) {
+                std::vector<fb::NodeP> *li = nullptr;
+                for (fb::Field &f : lu->fields)
+                    if (f.id == 1 && f.kind == fb::Field::Tables) li = &f.tables;
+                if (!li) continue;
+                bool has = it.lineup.empty() ? false : nstr(*lu, 0) == it.lineup;
+                for (const fb::NodeP &x : *li) has |= it.lineup.empty() && (uint32_t)nnum(*x, 0) == base_id;
+                if (!has) continue;
+                fb::NodeP cond = fb::node(), l2 = fb::node(), l1 = fb::node(), ent = fb::node();
+                cond->string(0, "force_condition");
+                l2->tables(0, {cond});
+                l1->tables(0, {l2});
+                ent->u32(0, id).tables(1, {l1});
+                li->push_back(ent);
+                sold++;
+            }
+        OutfitBuilt ob;
+        ob.key = it.key, ob.index = id, ob.save_block = K.block;
+        ob.names[0] = K.body ? "p1" + new_var.substr(2) : new_var, ob.names[1] = new_var;
+        ob.hash[0] = fnv1a64(ob.names[0]), ob.hash[1] = fnv1a64(ob.names[1]);
+        r.built.push_back(ob);
+        char ln[300];
+        std::snprintf(ln, sizeof ln, "%s: %s, %s id %u, in %d shop lineup(s)\n", it.key.c_str(), new_var.c_str(), K.slot, id, sold);
+        r.log += ln;
+        if (!it.model.empty()) r.log += it.key + ": custom models are Arceus-only for now - the base's model is used\n";
+    }
+    // the rebuilt tables and every new / changed file into the mod
+    work[kData] = fb::build(*data);
+    work[kGroups] = fb::build(*groups);
+    work[kLineups] = fb::build(*lineups);
+    for (auto &[p, root] : ccdatams) work[p] = fb::build(*root);
+    for (auto &[p, b] : work) g.names().add(p);
+    for (const std::string &lang : languages(g.kind())) g.names().add(std::string("ik_message/dat/") + lang + "/common/dressup_item_name.dat");
+    g.refresh_names();
+    for (auto &[p, b] : work) {
+        if (!g.put_mod_file(p, p, b, err)) return false;
+        r.files.push_back(p);
+    }
+    if (!messages().save(g, err)) return false;
+    return g.update_mod_trpfd(err);
+}
+
+}  // namespace ls
