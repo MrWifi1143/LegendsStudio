@@ -200,11 +200,11 @@ int QuestData::add(Game &g, int like, const std::string &name, uint32_t number, 
     // its texts: lines of its own (copies of the one it was made from), so changing them leaves that one as it was
     std::string tf = q.text_file();
     auto line = [&](const std::string &label, const std::string &text) -> uint64_t {
-        return messages().add_line(g, tf, label, text) ? quest_hash(label) : 0;
+        return put_line(g, tf, label, text) ? quest_hash(label) : 0;
     };
     if (uint64_t h = line("msg_questlist_questname_" + name, title)) put64(b, q.at_title, h);
     std::string desc = description(g, from);
-    messages().add_line(g, "bin/message/English/script/quest_borad.dat", "quest_desc_" + name, desc.empty() ? title : desc);
+    put_line(g, "bin/message/English/script/quest_borad.dat", "quest_desc_" + name, desc.empty() ? title : desc);
     for (size_t k = 0; k < q.stages.size(); k++) {
         QuestStage &s = q.stages[k];
         std::string key = name + "_" + std::to_string(k);
@@ -261,6 +261,99 @@ bool QuestData::remove(Game &g, const Quest &q, std::string &err) {
 void QuestData::restore(Game &g, int f, const Bytes &b) {
     bytes_[f] = b, dirty_[f] = true;
     parse(g, f);
+}
+
+bool QuestData::put_line(Game &g, const std::string &path, const std::string &label, const std::string &text) {
+    MsgFile *m = messages().get(g, path);
+    if (!m) return false;
+    int i = m->find(label);
+    return i >= 0 ? messages().set(path, (size_t)i, text) : messages().add_line(g, path, label, text);
+}
+
+int QuestData::find(const std::string &name) const {
+    for (size_t i = 0; i < quests_.size(); i++) if (quests_[i].name == name) return (int)i;
+    return -1;
+}
+
+fb::Table QuestData::entry_table(const Quest &q) const {
+    const Bytes &b = bytes_[file_index(q)];
+    return fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(q.entry);
+}
+
+bool QuestData::set_rows(Game &g, const std::string &name, const std::vector<uint32_t> &values, std::string &err) {
+    int k = find(name);
+    if (k < 0) { err = "no request " + name; return false; }
+    if (values.empty()) { err = "no rows"; return false; }
+    int f = file_index(quests_[(size_t)k]);
+    // each list: the copies of its template row added, then its old rows after row 0 taken out
+    fb::GrowShape act, cond, tab;
+    act.deep[1].list = true, act.deep[1].strings = true;
+    cond.strs = {2, 3, 4};
+    struct L { int field, like; const fb::GrowShape *sh; };
+    const L lists[] = {{6, 0, &act}, {7, 1, &cond}, {9, 0, &tab}, {10, 0, &cond}, {11, 1, &tab}, {12, 0, &tab}};
+    for (const L &l : lists) {
+        const Quest &q = quests_[(size_t)find(name)];
+        fb::Vec v = entry_table(q).vec(l.field);
+        if (!v || v.count <= (uint32_t)l.like) { err = "row list " + std::to_string(l.field) + " too short"; return false; }
+        uint32_t had = v.count;
+        Bytes out;
+        std::vector<size_t> made;
+        if (values.size() > 1 &&
+            !fb::grow_at(bytes_[f], {fb::Step{0, (int)q.entry}}, l.field, std::vector<uint32_t>(values.size() - 1, (uint32_t)l.like), *l.sh, out, made, err))
+            return false;
+        if (values.size() > 1) bytes_[f] = std::move(out);
+        for (uint32_t r = had - 1; r >= 1; r--)
+            if (!fb::remove_at(bytes_[f], {fb::Step{0, (int)q.entry}}, l.field, r, err)) return false;
+        parse(g, f);
+    }
+    // the values: a list of their own at the file's end (offsets point forward), the field pointed at it
+    const Quest &q = quests_[(size_t)find(name)];
+    fb::Table t = entry_table(q);
+    uint16_t fo = t.field_off(8);
+    if (!fo) { err = "no values list"; return false; }
+    Bytes &b = bytes_[f];
+    size_t slot = t.pos + fo;
+    while (b.size() % 4) b.push_back(0);
+    size_t at = b.size();
+    uint32_t n = (uint32_t)values.size(), rel = (uint32_t)(at - slot);
+    b.resize(at + 4 + 4 * n);
+    std::memcpy(b.data() + at, &n, 4);
+    std::memcpy(b.data() + at + 4, values.data(), 4 * n);
+    std::memcpy(b.data() + slot, &rel, 4);
+    dirty_[f] = true;
+    parse(g, f);
+    return true;
+}
+
+bool QuestData::set_row_label(Quest &q, size_t row, bool outline, uint64_t h) {
+    fb::Vec v = entry_table(q).vec(outline ? 9 : 11);
+    if (!v || row >= v.count) return false;
+    fb::Table x = v.table((uint32_t)row);
+    uint16_t fo = x.field_off(0);
+    if (!fo) return false;
+    Bytes &b = bytes_[file_index(q)];
+    put64(b, x.pos + fo, h);
+    if (row < q.stages.size()) (outline ? q.stages[row].outline : q.stages[row].objective) = h;
+    dirty_[file_index(q)] = true;
+    return true;
+}
+
+bool QuestData::set_reward(Quest &q, size_t row, uint64_t kind, const std::vector<std::string> &args) {
+    fb::Vec v = entry_table(q).vec(6);
+    if (!v || row >= v.count) return false;
+    fb::Table x = v.table((uint32_t)row);
+    fb::Vec a = x.vec(1);
+    uint16_t fo = x.field_off(0);
+    if (!fo || !a || args.size() > a.count) return false;
+    Bytes &b = bytes_[file_index(q)];
+    put64(b, x.pos + fo, kind);
+    size_t list = a.pos;  // (its strings' slots; the count just before)
+    for (size_t i = 0; i < args.size(); i++) if (!fb::set_string(b, list + 4 * i, args[i])) return false;
+    uint32_t n = (uint32_t)std::max<size_t>(1, args.size());
+    if (args.empty()) fb::set_string(b, list, "");
+    std::memcpy(b.data() + list - 4, &n, 4);
+    dirty_[file_index(q)] = true;
+    return true;
 }
 
 QuestData &quest_data() {

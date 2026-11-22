@@ -39,6 +39,7 @@
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
+#include "formats/questnative.h"
 #include "formats/quests.h"
 #include "formats/questdef.h"
 #include "formats/terrain.h"
@@ -1835,16 +1836,18 @@ int main(int argc, char **argv) {
         }
         if (cmd == "quests") {
             for (const Quest &q : qd.quests()) {
-                if (argc - a > 2 && q.name != argv[a + 2]) continue;
+                bool all = argc - a > 2 && std::string(argv[a + 2]) == "all";  // (quests all: every one in full)
+                if (argc - a > 2 && !all && q.name != argv[a + 2]) continue;
                 std::printf("%-10s #%-4u %-40s client %s\n", q.name.c_str(), q.number, qd.text(g, q, q.title).c_str(), qd.text(g, q, q.client, true).c_str());
                 if (argc - a <= 2) continue;
                 std::printf("  %s\n", qd.description(g, q).c_str());
                 for (const QuestStage &st : q.stages)
-                    std::printf("  stage %3u: %s | outline: %.60s | marker %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
-                                event_data().name(st.marker).c_str());
+                    std::printf("  stage %3u: %s | outline: %.60s | marker %s in %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
+                                event_data().name(st.marker).c_str(), event_data().name(st.marker_area).c_str());
                 for (const QuestStage &st : q.stages)
                     for (const EvAction &r : st.rewards) {
-                        std::printf("  stage %3u then %s", st.value, EventData::action_kind(r.kind));
+                        const char *kn = EventData::action_kind(r.kind);
+                        std::printf("  stage %3u then %s", st.value, *kn ? kn : ("#" + hex64(r.kind)).c_str());
                         for (const std::string &x : r.args) std::printf(" %s", x.c_str());
                         std::printf("\n");
                     }
@@ -1883,6 +1886,19 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "questnative" && argc - a > 3) {  // --mod <dir> questnative <quest.json> <mod lua dir>: Arceus, the game's own request
+        // for it (questnative.h: stages, texts, rewards, marker zones, banner events) made into the mod, the quest saved
+        std::ifstream f(argv[a + 2], std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        QuestDef q;
+        if (!f || !quest_from_json(ss.str(), q, err)) { std::fprintf(stderr, "%s\n", err.empty() ? "can't read it" : err.c_str()); return 1; }
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        std::string rep;
+        if (!quest_make_native(g, q, err, &rep)) { std::fprintf(stderr, "not made: %s\n%s", err.c_str(), rep.c_str()); return 1; }
+        if (!quest_save(argv[a + 3], q, false, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%ssaved %s/quests/%s.lua (+ .json)\n", rep.c_str(), argv[a + 3], q.id.c_str());
     } else if (cmd == "questgen" && argc - a > 2) {  // questgen <quest.json> [za|pla] [<mod lua dir>]: the Lua the Quest Builder writes for it (with a lua dir: saved there)
         std::string text;
         std::ifstream f(argv[a + 2], std::ios::binary);

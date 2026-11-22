@@ -11,6 +11,7 @@
 #include "../formats/message.h"
 #include "../formats/pokemon.h"
 #include "../formats/questdef.h"
+#include "../formats/questnative.h"
 #include "../formats/quests.h"
 #include "scriptpanel.h"
 #include "ui.h"
@@ -146,48 +147,14 @@ void open_quest(Builder &b, const std::string &id, LevelView &lv) {
     mark(b, lv);
 }
 
-// Arceus: the game's request list entry (a copy of sub_001 under a free sub_9NN name: the Quests panel's New request),
-// its title, description and objective the quest's; the quest sets its progress (10 on, 255 done)
-bool make_native(Game &g, QuestDef &q, std::string &err) {
-    QuestData &qd = quest_data();
-    if (!qd.load(g, err)) return false;
-    auto &qs = qd.quests();
-    int like = -1;
-    for (size_t i = 0; i < qs.size(); i++) if (qs[i].name == "sub_001") like = (int)i;
-    if (like < 0) { err = "no sub_001 to copy"; return false; }
-    std::string name;
-    for (unsigned n = 901; n < 1000 && name.empty(); n++) {
-        char nn[16];
-        std::snprintf(nn, sizeof nn, "sub_%03u", n);
-        if (std::none_of(qs.begin(), qs.end(), [&](const Quest &x) { return x.name == nn; })) name = nn;
-    }
-    uint32_t num = 0;
-    for (const Quest &x : qs) if (!x.main() && x.number >= num) num = x.number + 1;
-    int k = qd.add(g, like, name, num, q.title, err);
-    if (k < 0) return false;
-    Quest &nq = qd.quests()[(size_t)k];
-    std::string obj = q.steps.empty() ? q.description : (q.steps[0].text.empty() ? q.description : q.steps[0].text);
-    for (size_t s = 0; s < nq.stages.size(); s++) {
-        if (nq.stages[s].value > 1 && nq.stages[s].value < 255 && nq.stages[s].objective) qd.set_text(g, nq, nq.stages[s].objective, obj);
-        if (nq.stages[s].outline && nq.stages[s].outline != 0xcbf29ce484222645ull) qd.set_text(g, nq, nq.stages[s].outline, q.description.empty() ? q.title : q.description);
-        qd.set_marker(nq, s, "", "");
-        for (size_t i = 0; i < nq.stages[s].rewards.size(); i++)  // (the copied request's own reward: none - the quest gives its own)
-            if (nq.stages[s].rewards[i].args.size() >= 2) qd.set_reward_arg(nq, s, i, 1, "0");
-    }
-    if (!q.giver.name.empty()) qd.set_client(g, nq, q.giver.name);
-    MsgFile *m = messages().get(g, "bin/message/English/script/quest_borad.dat");
-    int li = m ? m->find("quest_desc_" + name) : -1;
-    if (li >= 0) messages().set("bin/message/English/script/quest_borad.dat", (size_t)li, q.description.empty() ? q.title : q.description);
-    if (!qd.save(g, err) || !messages().save(g, err)) return false;
-    q.native = name;
-    return true;
-}
+// Arceus: the game's own request for it (formats/questnative.h): made anew each time it is saved, under the same name
+bool make_native(Game &g, QuestDef &q, std::string &err) { return quest_make_native(g, q, err); }
 
 bool save(Builder &b, Game &g, LevelView &lv) {
     bool za = g.kind() == GameKind::ZA;
     std::string err;
     if (b.q.id != b.id && !b.id.empty() && !b.q.id.empty()) quest_remove(b.dir, b.id, err);  // (renamed)
-    if (!za && b.want_native && b.q.native.empty()) {
+    if (!za && b.want_native) {  // (made anew: its stages, texts, markers and rewards follow the quest)
         if (!make_native(g, b.q, err)) b.status = "Not listed in the request list: " + err + " - ";
         else b.status = "Listed in the game's request list as " + b.q.native + " - ";
     } else b.status.clear();
@@ -540,9 +507,11 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
     }
     if (!za && ImGui::CollapsingHeader("The game's request list")) {
         ch |= ImGui::Checkbox("Also list it in the game's own requests (the Arc Phone)", &b.want_native);
-        ImGui::SetItemTooltip("A request list entry of its own (a copy of sub_001, its title, description and objective the quest's),\n"
-                              "made when saved; the quest sets its progress as it goes (on: 10, done: 255).\n"
-                              "The game's requests open after the story's first chapters (phase 12000).");
+        ImGui::SetItemTooltip("One of the game's own requests (made anew each time it's saved): in Missions & Requests with one\n"
+                              "objective per step, the game's tracker on the field, its Request / COMPLETE banners, its guidance\n"
+                              "markers (the giver, each step's character or place) and its rewards box (the items are given by the\n"
+                              "game, Pokemon and money by the quest). Needs the quest's area set for the markers.\n"
+                              "The Missions & Requests list opens after the story's first chapters (phase 12000).");
         if (!q.native.empty()) ImGui::TextDisabled("Listed as %s", q.native.c_str());
     }
     if (ch) mark(b, lv);

@@ -251,7 +251,9 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
     }
     if (!q.turn_in) o += "  turn_in = false,\n";
     if (q.auto_accept) o += "  auto_accept = true,\n";
-    if (!q.native.empty() && !za) o += "  native = " + lstr(q.native) + ",  -- (the game's own request list entry: the Arc Phone shows it)\n";
+    if (!q.native.empty() && !za) {  // (the game's own request: Missions & Requests, its HUD tracker, banners, markers)
+        o += "  native = {id = " + lstr(q.native) + "},  -- (the game's own request - Missions & Requests, its tracker and markers: questnative.h)\n";
+    }
     o += "}\n";
     return o;
 }

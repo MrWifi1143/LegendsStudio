@@ -51,11 +51,20 @@ Recomp: Legends Lua plugin  ──built in──>   lib/quest.lua  (the quest li
   money (Arceus: `Misc():AddGold`; Z-A: no command found yet).
 * **What it needs first**: a story value (Z-A `SYS_WORK_PHASE`, Arceus `WPHA_STORY`), other quests done; no Accept
   window (taken at once).
-* **Arceus: the game's request list** (optional): a `quest_list` entry of its own is made like the Quests panel's New
-  request (a copy of sub_001 named sub_9NN, the quest's title, description and objective), and the quest sets its
-  progress as it goes (10 when accepted, 255 when done) through the game's own
-  `GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(name), v)`. Z-A would need its mission list found
-  (native code) - not done.
+* **Arceus: the game's own request** (optional, `formats/questnative.h`, CLI `--mod <romfs dir> questnative <quest.json>
+  <lua dir>`): made anew each time the quest is saved, under the same `sub_9NN` name - a copy of sub_001 with one stage
+  per step (progress 1 offered, 10 x step, 10 x (steps + 1) handed back, 255 done), each stage's objective (the step's
+  text, else the library's wording, wrapped at 44), the description wrapped at 58 (its outline and the request board;
+  the Pokémon and money rewards said after it, "Also: Eevee (Lv. 5), 500 money."), the client, the **rewards box** (the
+  items as the game's `item_add` rewards - the game's `quest_end` gives them), and a **guidance marker** per stage (a
+  trigger zone with no trigger, `pos_<area>_new_N`, at the giver / the step's character / the place / the first spot;
+  needs the quest's area). The library moves it with the game's own trigger actions (`quest_start TRUE`,
+  `quest_progress_set`, `quest_end` through `AppCommand.ExecuteEventCommand`): Missions & Requests, the field tracker
+  (shown as each objective comes), the map panel and the field markers (once the request is guided) are the game's.
+  Rows: the request's per-stage lists are made as long as needed (`QuestData::set_rows`: copies of empty template rows,
+  then the copied request's other rows taken out). Not (yet): the game's Request / COMPLETE banners (they crashed the game
+  run from a mod's own event) and Pokémon / money rows in the box (a text row with a label of ours crashed the list).
+  Z-A has its own (its sub_quest.bin).
 * **Save** writes the three files; a running game reloads its scripts within half a second. **Play here** saves and
   starts the game with the mod, the player put in front of the giver. The level view marks the giver, the
   characters, each place (with its radius) and each spot.
