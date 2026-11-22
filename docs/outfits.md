@@ -1,7 +1,7 @@
 # Outfit Builder
 
 New player clothes for a mod, made from the game's own items: recoloured, renamed, priced, sold where the base item is
-sold (or in a lineup of your choice), owned from the start if you like, and - in Arceus - with a model of your own.
+sold (or in a lineup of your choice), owned from the start if you like, and with a model of your own (both games).
 Nothing is replaced: the items are added next to the game's.
 
 **Tools > Outfit Builder** (or `legends-studio-cli <romfs> --mod mods/<mod>/romfs outfits build mods/<mod>/outfits.ini`).
