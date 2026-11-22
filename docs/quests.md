@@ -48,14 +48,28 @@ Recomp: Legends Lua plugin  ──built in──>   lib/quest.lua  (the quest li
 
 * **Characters**: the quest's own (made while it is on), picked as a step's "who".
 * **Rewards**: items (Z-A shows the game's own "You obtained..." window), Pokémon (into the first empty box slot),
-  money (Arceus: `Misc():AddGold`; Z-A: no command found yet).
+  money (Arceus: `Misc():AddGold`; Z-A: the player's money in place, the runtime's `game.work("money")`).
 * **What it needs first**: a story value (Z-A `SYS_WORK_PHASE`, Arceus `WPHA_STORY`), other quests done; no Accept
   window (taken at once).
 * **Arceus: the game's request list** (optional): a `quest_list` entry of its own is made like the Quests panel's New
   request (a copy of sub_001 named sub_9NN, the quest's title, description and objective), and the quest sets its
   progress as it goes (10 when accepted, 255 when done) through the game's own
-  `GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(name), v)`. Z-A would need its mission list found
-  (native code) - not done.
+  `GetQuestListManager():GetQuestList():SetProgress(FnvHash64.new(name), v)`.
+* **Z-A: the game's side missions** (optional, "The game's side missions"): the quest gets an entry of its own in
+  `ik_event/bin/quest/sub_quest.bin` (Map > X > Side), written anew with every save (`formats/za_questbin.cpp`):
+  * id `sub_0NNN` and its progress in the save's spare work `SYS_WORK_QUEST_NNN` - the pool 204..256 (but 250, a dev
+    trigger's) and 301..307, works the save has already and no quest of the game uses; picked from the mod's name and
+    the quest's id (so two mods rarely pick the same one; the runtime logs it when they do) and kept on later saves;
+  * its number in the list (NNN), title, description (wrapped for the list's box), client (a `common/namelist` line
+    labelled `sub_NNN`, the entry's msg field), rewards shown (money, items), opened from phase 30600 (the story's side
+    missions) or the quest's own story value;
+  * one stage per step: 10 x step with its goal (`msg_subquest_purpose_NNN_<10 x step>`: the step's objective, or the
+    library's words), 10 x (steps + 1) "Return to <giver>" when it's handed in, 255 done; a stage's "done" condition
+    is a value the library never sets, so the game never moves it on by itself; a step's **Map marker** (a game
+    object: `npc_...`, `pos_...`, `mj_...`) gives that stage the map's guidance marker;
+  * the texts in every language's `questlist_sub` / `namelist` (the quest's own words in all of them).
+  The library sets the work as the quest goes and shows the game's SIDE MISSION / COMPLETE banners (lua-api.md
+  "Quests"). CLI: `questgen <json> za <lua dir>` with `--mod <romfs>` and `"native": "auto"` (or `true`) in the JSON.
 * **Save** writes the three files; a running game reloads its scripts within half a second. **Play here** saves and
   starts the game with the mod, the player put in front of the giver. The level view marks the giver, the
   characters, each place (with its radius) and each spot.
@@ -87,7 +101,12 @@ list entry keeps the native look where it is cheap.
 
 ## Limits (2026-11-19)
 
-* Z-A: no bag count reader (item steps trust the player), no money command, no battles from a script.
+* Z-A: no battles from a script. (Bag counts and money: the runtime's `game.work("item:<id>")` / `game.work("money")`,
+  2026-11-22.)
+* Z-A native side missions: the game's guidance points only at objects of its own placement data, so the quest's own
+  characters and places have no map marker (the library's diamond stays); no field objective text (the game shows
+  none for side missions); the work pool holds 59 quests over all mods; completed mod side missions count in the
+  list's "n/m" completed - and so possibly for the story's "complete three side missions" goal.
 * Arceus: no clock reader (no time step), no own-text message window (the overlay box stands in).
 * The map: neither game's map shows the quest's marker (the tracker's marker is drawn over the game).
 * Z-A: a quest character made with the nearest townsperson's look (its own model's station gone, e.g. at night) once

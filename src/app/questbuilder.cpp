@@ -12,6 +12,7 @@
 #include "../formats/pokemon.h"
 #include "../formats/questdef.h"
 #include "../formats/quests.h"
+#include "../formats/za_questbin.h"
 #include "scriptpanel.h"
 #include "ui.h"
 
@@ -192,6 +193,14 @@ bool save(Builder &b, Game &g, LevelView &lv) {
         else b.status = "Listed in the game's request list as " + b.q.native + " - ";
     } else b.status.clear();
     if (!za && !b.want_native) b.q.native.clear();
+    if (za && b.want_native) {  // (Z-A: its side mission entry, written anew with every save: steps and texts follow)
+        if (b.q.native.empty()) b.q.native = "auto";
+        if (!za_native_save(g, b.q, err)) b.status = "Not in the side missions: " + err + " - ", b.q.native.clear();
+        else b.status = "Side mission " + b.q.native + " (SYS_WORK_QUEST_" + std::to_string(b.q.native_work) + ") - ";
+    }
+    if (za && !b.want_native && !b.q.native.empty()) {  // (taken off the list)
+        if (za_native_remove(g, b.q.native, err)) b.q.native.clear(), b.q.native_work = 0;
+    }
     if (!quest_save(b.dir, b.q, za, err)) { b.status += err; return false; }
     b.id = b.q.id, b.saved = quest_to_json(b.q);
     b.ids = quest_ids(b.dir);
@@ -282,7 +291,6 @@ bool step_editor(Game &g, QuestDef &q, QuestStep &s, LevelView &lv, bool za) {
         ImGui::SetNextItemWidth(120);
         ch |= ImGui::InputInt("How many", &s.count);
         ch |= ImGui::Checkbox("Taken from the bag", &s.take);
-        if (za) ImGui::TextDisabled("Z-A: the bag's counts can't be read yet - the character takes the player's word");
     }
     if (s.kind == "battle") {
         ch |= edit_str("Encounter", s.encounter, 200);
@@ -295,6 +303,11 @@ bool step_editor(Game &g, QuestDef &q, QuestStep &s, LevelView &lv, bool za) {
     }
     if (s.kind == "wait") { ImGui::SetNextItemWidth(120); ch |= ImGui::DragFloat("Seconds", &s.seconds, 1, 1, 36000, "%.0f"); }
     if (s.kind == "collect" || s.kind == "catch" || s.kind == "show" || s.kind == "item" || s.kind == "battle") ch |= edit_str("What (in words)", s.what, 260);
+    if (za && B().want_native) {
+        ch |= edit_str("Map marker", s.marker, 260);
+        ImGui::SetItemTooltip("Side missions: a game object the map's guidance points at while this step is on - a station\n"
+                              "NPC (npc_sub03_0003), a place (pos_...), a door (mj_...). Empty: none (the quest's own diamond).");
+    }
     bool npc_kind = s.kind == "talk" || s.kind == "show" || s.kind == "item" || s.kind == "battle";
     ch |= edit_lines(npc_kind ? "What they say when it's done" : "Shown when it's done", s.lines, nullptr);
     if (s.kind == "show" || s.kind == "item") ch |= edit_lines("What they say when it's missing", s.missing, nullptr);
@@ -380,6 +393,7 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         ImGui::Text("Delete the quest %s from the mod?", b.id.c_str());
         if (ImGui::Button("Delete it")) {
             std::string err;
+            if (za && !b.q.native.empty()) za_native_remove(g, b.q.native, err);  // (its side mission entry too)
             quest_remove(b.dir, b.id, err);
             b.status = "Deleted " + b.id;
             b.id.clear(), b.ids = quest_ids(b.dir);
@@ -526,7 +540,8 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         if (del >= 0) q.pokemon.erase(q.pokemon.begin() + del), ch = true;
         if (ImGui::SmallButton("+ Pokemon")) q.pokemon.push_back({25, 10, false, "Pikachu"}), ch = true;
         ImGui::SetItemTooltip("Into the first empty box slot");
-        if (!za) { ImGui::SetNextItemWidth(140); ch |= ImGui::InputInt("Money", &q.money); }
+        ImGui::SetNextItemWidth(140);
+        ch |= ImGui::InputInt("Money", &q.money);
     }
     if (ImGui::CollapsingHeader("What it needs first")) {
         ImGui::SetNextItemWidth(140);
@@ -537,6 +552,14 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         if (edit_lines("Quests done first (their ids)", v, nullptr)) q.after_quests = v, ch = true;
         (void)after;
         ch |= ImGui::Checkbox("Taken without asking (no Accept window)", &q.auto_accept);
+    }
+    if (za && ImGui::CollapsingHeader("The game's side missions")) {
+        ch |= ImGui::Checkbox("Also list it in the game's side missions (Map > X > Side)", &b.want_native);
+        ImGui::SetItemTooltip("An entry of its own in the game's side mission list (ik_event/bin/quest/sub_quest.bin), written\n"
+                              "when saved: its title, description, client, rewards and one goal per step, in every language.\n"
+                              "The quest keeps its progress in a spare work of the save (10 per step, 255 done) and shows\n"
+                              "the game's own accepted / complete banners. Listed once taken.");
+        if (!q.native.empty() && q.native != "auto") ImGui::TextDisabled("Listed as %s, progress in SYS_WORK_QUEST_%d", q.native.c_str(), q.native_work);
     }
     if (!za && ImGui::CollapsingHeader("The game's request list")) {
         ch |= ImGui::Checkbox("Also list it in the game's own requests (the Arc Phone)", &b.want_native);
@@ -576,6 +599,7 @@ void quest_builder_test(Game &g, LevelView &lv, const std::string &lua_dir) {
             n.pos = {p[0] + 4, p[1], p[2] + 4};
             b.q.npcs.push_back(n);
         } else if (w == "native") b.want_native = true;
+    else if (w == "marker" && !b.q.steps.empty()) b.q.steps.back().marker = arg;
         else if (w == "play" && b.play) {  // (Play here, in front of the giver: LS_PLAY_DRY logs what would start)
             std::array<float, 3> at = b.q.giver.pos;
             float yr = b.q.giver.yaw * 3.14159265f / 180.0f;

@@ -23,7 +23,7 @@ const char *quest_step_help(const std::string &k) {
     if (k == "collect") return "Find things at spots: walk over each one (they sparkle when near)";
     if (k == "catch") return "Catch a species: more of it in the party and the boxes than when the step began";
     if (k == "show") return "Show a character a species: talk to them with it in the party";
-    if (k == "item") return "Bring a character items: talk to them with enough in the bag (taken). Arceus counts the bag; Z-A takes the player's word";
+    if (k == "item") return "Bring a character items: talk to them with enough in the bag (taken; both games count the bag)";
     if (k == "battle") return "Battle (Arceus): talking to the character starts a wild battle (an event encounter); done when it ends and wasn't lost";
     if (k == "time") return "Wait for night or day (Z-A: the game's own day / night)";
     if (k == "wait") return "Wait some seconds of play";
@@ -80,6 +80,7 @@ std::string quest_to_json(const QuestDef &q) {
         if (!s.what.empty()) o += ", \"what\": " + jstr(s.what);
         o += ", \"lines\": " + jlines(s.lines);
         if (!s.missing.empty()) o += ", \"missing\": " + jlines(s.missing);
+        if (!s.marker.empty()) o += ", \"marker\": " + jstr(s.marker) + ", \"marker_map\": " + jstr(s.marker_map);
         o += "}";
     }
     o += q.steps.empty() ? "],\n" : "\n  ],\n";
@@ -93,7 +94,7 @@ std::string quest_to_json(const QuestDef &q) {
     o += "], \"money\": " + jnum(q.money) + "},\n";
     o += "  \"requires\": {\"story\": " + jnum(q.story) + ", \"quests\": " + jlines(q.after_quests) + "},\n";
     o += std::string("  \"turn_in\": ") + (q.turn_in ? "true" : "false") + ",\n  \"auto_accept\": " + (q.auto_accept ? "true" : "false") + ",\n";
-    o += "  \"native\": " + jstr(q.native) + "\n}\n";
+    o += "  \"native\": " + jstr(q.native) + (q.native_work ? ",\n  \"native_work\": " + jnum(q.native_work) : std::string()) + "\n}\n";
     return o;
 }
 
@@ -136,6 +137,8 @@ bool quest_from_json(const std::string &text, QuestDef &q, std::string &err) {
         if (s.has("when")) st.when = s["when"].string();
         st.seconds = (float)s["seconds"].number(60);
         rd_lines(s["lines"], st.lines), rd_lines(s["missing"], st.missing);
+        st.marker = s["marker"].string();
+        if (s.has("marker_map") && !s["marker_map"].string().empty()) st.marker_map = s["marker_map"].string();
         q.steps.push_back(st);
     }
     const Json &r = j["rewards"];
@@ -149,7 +152,8 @@ bool quest_from_json(const std::string &text, QuestDef &q, std::string &err) {
     rd_lines(j["requires"]["quests"], q.after_quests);
     q.turn_in = !j.has("turn_in") || j["turn_in"].b;
     q.auto_accept = j["auto_accept"].b;
-    q.native = j["native"].string();
+    q.native = j["native"].type == Json::Str ? j["native"].string() : (j["native"].b ? "auto" : "");
+    q.native_work = j["native_work"].integer(0);
     return true;
 }
 
@@ -240,7 +244,7 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
                      (q.pokemon[i].shiny ? ", shiny = true" : "") + (q.pokemon[i].name.empty() ? "" : ", name = " + lstr(q.pokemon[i].name)) + "}";
             o += "}", any = true;
         }
-        if (q.money > 0 && !za) o += std::string(any ? ", " : "") + "money = " + lnum(q.money);
+        if (q.money > 0) o += std::string(any ? ", " : "") + "money = " + lnum(q.money);
         o += "},\n";
     }
     if (q.story > 0 || !q.after_quests.empty()) {
@@ -252,8 +256,34 @@ std::string quest_to_lua(const QuestDef &q, bool za) {
     if (!q.turn_in) o += "  turn_in = false,\n";
     if (q.auto_accept) o += "  auto_accept = true,\n";
     if (!q.native.empty() && !za) o += "  native = " + lstr(q.native) + ",  -- (the game's own request list entry: the Arc Phone shows it)\n";
+    if (za && q.native.rfind("sub_", 0) == 0 && q.native_work > 0)
+        o += "  native = {id = " + lstr(q.native) + ", work = " + lstr("SYS_WORK_QUEST_" + std::to_string(q.native_work)) +
+             "},  -- (the game's own side mission entry: Map > X > Side)\n";
     o += "}\n";
     return o;
+}
+
+std::string quest_step_objective(const QuestDef &q, const QuestStep &s) {  // (lib/quest.lua's K.<kind>.text, the same words)
+    if (!s.text.empty()) return s.text;
+    auto who = [&]() -> std::string {
+        if (s.npc.empty() || s.npc == "giver") return q.giver.name.empty() ? "them" : q.giver.name;
+        return s.npc;
+    };
+    auto what = [&](const std::string &d) { return s.what.empty() ? d : s.what; };
+    char b[256];
+    if (s.kind == "talk") return "Talk to " + who();
+    if (s.kind == "go") return s.place.empty() ? "Go to the marked place" : "Go to " + s.place;
+    if (s.kind == "collect") return "Find " + what("the items");
+    if (s.kind == "catch") {
+        std::string n = s.count > 1 ? std::to_string(s.count) + " x " : "";
+        return "Catch " + n + what("#" + std::to_string(s.species));
+    }
+    if (s.kind == "show") return "Show " + who() + " " + what("#" + std::to_string(s.species));
+    if (s.kind == "item") { std::snprintf(b, sizeof b, "Bring %s %d %s", who().c_str(), std::max(1, s.count), what("of item " + std::to_string(s.item)).c_str()); return b; }
+    if (s.kind == "battle") return s.what.empty() ? "Battle with " + who() : "Defeat " + s.what;
+    if (s.kind == "time") return s.when == "day" ? "Wait until it is day" : "Wait until night";
+    if (s.kind == "wait") return "Wait a while";
+    return "...";
 }
 
 std::string quests_loader(const std::vector<std::string> &ids) {
@@ -291,7 +321,6 @@ std::string quest_check(const QuestDef &q, bool za) {
             if (!found) bad(n + "no character named " + s.npc);
         }
     }
-    if (q.money > 0 && za) bad("Money: Z-A has no money command found yet (left out)");
     return e;
 }
 

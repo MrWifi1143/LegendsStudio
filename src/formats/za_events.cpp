@@ -161,6 +161,11 @@ bool ZaEvents::load(Game &g, std::string &err) {
     *this = ZaEvents();
     loaded_ = true;
     const std::string tp = "ik_event/bin/trigger/";
+    for (const char *q : {"main", "sub", "dlc", "momiji"}) {  // (the quests first: their ids name their triggers' files)
+        std::string p = std::string("ik_event/bin/quest/") + q + "_quest.bin";
+        if (read_path(g, p, bytes_[p])) parse_quests(p);
+    }
+    learn_trigger_names(g);
     std::vector<std::string> files;
     for (const FileRef &f : g.files())
         if (f.path.rfind(tp, 0) == 0 && f.path.size() > 4 && f.path.compare(f.path.size() - 4, 4, ".bin") == 0) files.push_back(f.path);
@@ -171,12 +176,39 @@ bool ZaEvents::load(Game &g, std::string &err) {
         std::string p = d ? "ik_event/bin/phase/dlc_phase.bin" : "ik_event/bin/phase/phase.bin";
         if (read_path(g, p, bytes_[p])) parse_phases(p, d);
     }
-    for (const char *q : {"main", "sub", "dlc", "momiji"}) {
-        std::string p = std::string("ik_event/bin/quest/") + q + "_quest.bin";
-        if (read_path(g, p, bytes_[p])) parse_quests(p);
-    }
     index_runs();
     return true;
+}
+
+// The trigger files no list of names has (the game builds their paths: "ik_event/bin/trigger/sub/trigger_%s" with a
+// quest's id, "main/trigger_main_%02d", "dlc/trigger_dlc_%02d", "<kind>/trigger_<kind>_<n>"): each guess whose hash is
+// a file of the game's (or of the mod's: a new quest's own) is learnt.
+void ZaEvents::learn_trigger_names(Game &g) {
+    const std::string tp = "ik_event/bin/trigger/";
+    size_t learnt = 0;
+    auto try_add = [&](const std::string &p) {
+        uint64_t h = fnv1a64(p);
+        if (g.has_hash(h) && !g.names().find(h)) g.names().add(p), learnt++;
+    };
+    for (const ZaQuest &q : quests_) {
+        if (q.id.empty()) continue;
+        try_add(tp + "sub/trigger_" + q.id + ".bin");
+        try_add(tp + "dlc/trigger_" + q.id + ".bin");
+        try_add(tp + "main/trigger_" + q.id + ".bin");
+    }
+    char b[96];
+    for (int n = 0; n < 100; n++) {
+        std::snprintf(b, sizeof b, "main/trigger_main_%02d.bin", n), try_add(tp + b);
+        std::snprintf(b, sizeof b, "dlc/trigger_dlc_%02d.bin", n), try_add(tp + b);
+    }
+    for (const char *k : {"trainer_battle", "wild_battle", "boss_battle", "last_battle"})
+        for (int n = 0; n < 1000; n++)
+            for (const char *f : {"%s/trigger_%s_%d.bin", "%s/trigger_%s_%02d.bin", "%s/trigger_%s_%03d.bin", "%s/trigger_%s_%04d.bin"}) {
+                std::snprintf(b, sizeof b, f, k, k, n);
+                try_add(tp + b);
+            }
+    for (const char *a : {"t1", "t2", "t3", "t4", "t1_last_battle", "zone", "a01", "a02", "a03", "a04", "a05", "d01", "d02"}) try_add(tp + "map/trigger_map_" + a + ".bin");
+    if (learnt) g.refresh_names();
 }
 
 void ZaEvents::parse_triggers(const std::string &p) {

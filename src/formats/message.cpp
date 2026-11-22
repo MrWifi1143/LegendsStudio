@@ -180,7 +180,15 @@ MsgFile *MsgStore::get(Game &g, const std::string &path) {
     auto it = files_.find(path);
     if (it == files_.end()) {
         Entry e;
-        int fi = g.find(fnv1a64(path)), ti = g.find(fnv1a64(path.substr(0, path.size() - 4) + ".tbl"));
+        std::string tp = path.substr(0, path.size() - 4) + ".tbl";
+        int fi = g.find(fnv1a64(path)), ti = g.find(fnv1a64(tp));
+        // (both names known before reading: Game::read takes the mod's copy by path, and a .tbl without its name was
+        // read from the game - a second msgadd then lost the first one's label)
+        if ((fi >= 0 && g.files()[(size_t)fi].path.empty()) || (ti >= 0 && g.files()[(size_t)ti].path.empty())) {
+            g.names().add(path), g.names().add(tp);
+            g.refresh_names();
+            fi = g.find(fnv1a64(path)), ti = g.find(fnv1a64(tp));
+        }
         Bytes d, t;
         std::string err;
         if (fi >= 0 && g.read(g.files()[fi], d, err)) {
