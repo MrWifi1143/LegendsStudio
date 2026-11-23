@@ -124,6 +124,12 @@ void Game::set_mod(const std::string &mod_romfs) {
             std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
             if (!ec && rel.find(".gfpak") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
         }
+    if (kind_ == GameKind::ZA && !mod_.empty() && fs::is_directory(mod_, ec))  // (Z-A: files only the mod has - a new quest's trigger file...)
+        for (auto it = fs::recursive_directory_iterator(mod_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
+            if (!ec && rel.rfind("arc/", 0) != 0 && rel.find(".bpatch") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
+        }
     if (!mod_.empty())
         for (size_t c = 0; c < containers_.size(); c++) index_mod_pack((int)c);
     refresh_names();

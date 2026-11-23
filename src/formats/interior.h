@@ -22,6 +22,9 @@ struct InteriorModel {
     std::string trmdl;                                  // the new model's path
     std::string log;
 };
+struct ImportScene;
+// a model file for a room: .glb / .gltf / .obj, or .fbx / .dae / .3ds / .blend through Blender (when installed)
+bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &err);
 // (lightmap_level: unused - kept for a later white / baked light map of the model's own)
 bool za_interior_model(Game &g, const std::string &base_trmdl, const std::string &glb, const std::string &tag,
                        InteriorModel &out, std::string &err, int lightmap_level = 255);
@@ -37,6 +40,29 @@ struct InteriorDoor {
     std::string open_cmd = "MJ_T1_1A_OPEN", close_cmd = "MJ_T1_1A_CLOSE";  // (world/exl/audio/bgm_command names)
     bool entrance = true;          // its tag InteractDoor#IsEntrance=1 (into a building) / 0 (the way out)
     float exit_point[3] = {0, 0, 2.0f};  // where the player is put coming through it (its own frame: +z in front)
+    std::string model;             // a door to see there (a map change door is only a trigger): a .trmdl placed at its feet,
+                                   // turned by its yaw - the game's door props (za_door_models)
+    float model_back = 0;          // (metres the model sits behind the door's spot, into the wall)
+};
+// the game's door models worth placing with a door (path, what it is)
+const std::vector<std::pair<std::string, std::string>> &za_door_models();
+struct InteriorProp {
+    std::string model;               // any static .trmdl (field/model/...: the game's props, or one of the mod's own)
+    float pos[3] = {0, 0, 0}, yaw = 0, scale = 1;  // (its own origin there; yaw in degrees)
+    bool solid = false;              // a solid box around it (its bounds, turned by yaw)
+};
+struct InteriorNpc {                 // a person standing in the map (a copy of a Quasartico visitor's spawner, always there)
+    float pos[3] = {0, 0, 0}, yaw = 0;
+    std::string look = "npc_main_t1_i003_001";  // an npc_asset_data id (NpcData::assets(): npc_schoolkids_f_02 ...)
+    std::vector<std::string> lines;  // what they say when talked to (one window each)
+};
+struct InteriorItem {                // an item ball lying in the map (the game's own: picked up once, kept in the save)
+    float pos[3] = {0, 0, 0}, yaw = 0;
+    int item = 1;                    // the item's number (1 Master Ball, 4 Poke Ball, 17 Potion ...)
+};
+struct InteriorPokemon {             // wild Pokemon appearing at a spot (the game's own spawner: a copy of one of the sewers')
+    float pos[3] = {0, 0, 0}, yaw = 0;
+    int species = 25, form = 0, min_level = 5, max_level = 5, count = 1;
 };
 struct InteriorSpec {
     std::string map;               // new area name ("t1_lzfg")
@@ -48,11 +74,76 @@ struct InteriorSpec {
     // a mesh collision of its own (a .trcol path, formats/havokcol.h - colbuild): on the model object, as the game's
     // interiors have theirs (layer 1, what the player stands on, and layer 18 "allchrcol", every character); boxes may be empty
     std::string mesh_col;
+    std::vector<InteriorDoor> doors;         // more doors in the map (to other maps: room A <-> room B)
+    std::vector<InteriorProp> props;         // models placed in the map
+    std::string imap;                        // an AI influence map to use: a game interior's ("t1_i003": its imap scene by reference)
+    std::vector<InteriorNpc> npcs;           // people (their spawner objects here; za_room_build writes their table rows and lines)
+    std::vector<InteriorItem> items;         // item balls (their spawner objects here; za_room_build writes their rows)
+    std::vector<InteriorPokemon> pokemon;    // wild Pokemon spawners (objects here; za_room_build writes their rows)
+    bool navmesh = false;                    // a navigation mesh over navmesh_lo..hi (x, z) at navmesh_y: people and Pokemon walk
+    float navmesh_lo[2] = {0, 0}, navmesh_hi[2] = {0, 0}, navmesh_y = 0;
 };
+// (the spawner object names a map's npcs get: "spawner_lz_<map>_<i>", their NPC ids "npc_lz_<map>_<i>")
+std::string za_npc_object(const std::string &map, size_t i);
+std::string za_item_object(const std::string &map, size_t i);
+std::string za_pokemon_object(const std::string &map, size_t i);  // ("spn_lz_<map>_<i>")  // ("itb_lz_<map>_<i>")
 bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<std::string, Bytes>> &files, std::string &log, std::string &err);
 // a door added to a map's door scene (a copy of one of its doors, `copy_of`): the scene's new bytes
 bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy_of, const InteriorDoor &d, Bytes &out, std::string &log,
                  std::string &err);
+
+// A map's row (world/ik_data/field/area/field_scene_area/field_scene_area_array.bin), made or changed: a copy of `copy_of`'s row
+// when the map has none yet (renamed, its scene path set), then each setting (key, value) - in words:
+//   name=<text>         its place name (PLACENAME_<map> in every language's place_name.dat; shown on its doors and on arrival)
+//   music=<bgm>         the row's bgm (A_T1_I001 ...; "none" = silence) - `interiorarea - list music` lists the game's
+//   ambience=<sound>    soundEffect (A_T1_I003 ...)
+//   weather=main|room|snowy|desert  the weather table: main = Lumiose's changing weather, room = none (indoors), snowy / desert
+//   time=clock|interior|night|<env light>  the light: clock = the sun by the time of day (lightFile_p1 ""), interior = a
+//                       building's constant light (env_interior_24h), night = Lumiose by night (env_t1_tower_bousou2, the last battle's), or any
+//                       light/env/<name> set
+//   light=<env light>   lightFile_p2: the room's own light on top of p1 ("" none)
+//   outdoor=1|0         Town (areaType 2, field shadows, not a room) / Room (areaType 4, room shadows)
+//   ride=1|0, balls=1|0, partner=1|0, safe=1|0   can ride / can throw balls / can send out the partner / a safe area
+//   start=x,y,z,yaw     its default start (a map change without a door)
+//   <areaInfo field>=<value>  any other field of the row as it is
+// Writes the table (and the place names) into the mod.
+bool za_area_settings(Game &g, const std::string &map, const std::string &copy_of, const std::vector<std::pair<std::string, std::string>> &kv,
+                      std::string &log, std::string &err);
+// the values the game's own rows use for a setting (music, ambience, time, light, weather): "value (rows...)" lines
+std::vector<std::string> za_area_values(Game &g, const std::string &what, std::string &err);
+
+// A whole room from one description (the Room Builder's file, docs/interiors.md "Room files"): its model (a glTF / GLB
+// imported as interiormodel does, or a .trmdl the game or the mod has), its settings (za_area_settings), its scenes with
+// collision boxes, props and doors (za_interior_scenes), the doors into it in other maps (za_add_door) and maps.ini - all
+// into the mod. `dir`: where the file's relative paths start. log: what was made.
+struct Json;
+bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err);
+
+// A walkable floor's navigation mesh (Z-A .trnm: Havok hkaiNavMesh in a tagfile container): the game's one-face arena navmesh
+// (t1_battle1's: a convex 29-gon) with its vertices moved onto a rounded rectangle lo..hi (x, z) at height y - and every
+// position the file keeps with them (its bounds, the search tree's domain, the cluster graph's centre) - so the single face
+// and its tree stay valid. Obstacles inside aren't cut out.
+bool za_navmesh_rect(Game &g, const float lo[2], const float hi[2], float y, Bytes &out, std::string &err);
+
+// A minimap picture of a map, seen from above (orthographic, north = -z up): its model's floor (triangles facing up, below
+// cut_y) shaded by height, solid boxes taller than 1.5 m as walls, lower ones as furniture, doors as marks. size x size RGBA;
+// lo/hi: the x, z the picture spans (square, a margin around the model).
+struct MinimapDoor { float x, z; };
+bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size,
+                float cut_y, std::vector<uint8_t> &rgba, float lo[2], float hi[2], std::string &err);
+
+// A light file (.trlgt: groups {0 name, 1 kind, 3 [float {0 name, 1 value}], 4 [vec4 {0 name, 1 x y z w}], 5 [text]} - a
+// directional light "dir_0", "DirectionalMain", "GILightCommon", "ProbeMain", "Fog", "Global", "Sky"...) - one value set:
+// group/param = values (1 for a float, 3-4 for a colour). A value the file leaves at its default (no field) gets a table of
+// its own at the file's end (FlatBuffers offsets point forward: the list's entry pointed there). A group "*" sets the
+// param in every group that has it. Returns how many were set.
+int za_light_set(Bytes &b, const std::string &group, const std::string &param, const std::vector<float> &v, std::string &err);
+// scaled: every float param named `param` (every group) multiplied by k; colours (vec4) named so multiplied by rgb
+int za_light_scale(Bytes &b, const std::string &param, const float k[3]);
+
+struct Model;
+bool za_minimap_of(const Model &md, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size, float cut_y,
+                   std::vector<uint8_t> &rgba, float lo[2], float hi[2]);  // (the same from a model in memory: the Room Builder's preview)
 
 // The map a door scene belongs to ("world/ik_scene/field/area/<map>/sub_scene/..." -> "<map>"; "" when not such a path)
 std::string za_door_map(const std::string &scene_path);

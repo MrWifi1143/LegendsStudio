@@ -21,6 +21,21 @@ the limits: `testout/interiors/RESEARCH.md` in the workspace (not in this repo).
    e.g. Lumiose's `world/ik_scene/field/area/t1/sub_scene/t1_gimmick/t1_map_change_gimmick_/t1_map_change_gimmick_0.trscn`
    (copy of `mj_t1_1a`, Hotel Z's door).
 
+5. `interiorarea <map> [copy=<map>] key=value...` - the map's settings in words (`interiorarea - list music|ambience|time|light|weather`
+   lists the values the game's own maps use):
+   - `name=<text>` the place name in every language (PLACENAME_<map>; on its doors and on arrival)
+   - `music=<bgm>` / `ambience=<sound>` (the row's bgm / soundEffect: A_T1_I001 ...; `none`)
+   - `weather=main|room|snowy|desert` (main = Lumiose's changing weather, room = none)
+   - `time=clock|interior|night|<light/env set>` (clock = the sun by the time of day; interior = env_interior_24h; night =
+     env_t1_tower_bousou2, Lumiose by night - checked in game)
+   - `light=<light/env set>` the room's own light on top (lightFile_p2)
+   - `outdoor=1|0`, `ride=1|0`, `balls=1|0`, `partner=1|0`, `safe=1|0`, `start=x,y,z,yaw`, or any areaInfo field as it is.
+
+Saves made inside a map: `interiordoor` writes the mod's `maps.ini` (`<map> = <outside map> x y z yaw`, where to stand
+outside the door). The runtime (ZARecomp `runtime/savefix.c`) remembers it, and a save made inside a map whose mod has been
+taken out loads there (else the save's last place in the game's own levels, else Lumiose's start). The save file itself is
+not changed.
+
 ### Mesh collision (Havok)
 
 The game's own rooms collide through `.trcol` files: Havok physics tagfiles holding an `hknpMeshShape` (Z-A Havok 2022.2,
@@ -41,6 +56,51 @@ pillar): the player stands on each slope at its height, climbs the stairs, and s
 
 Two mods' rows and doors are merged by the runtime (ZARecomp branch `interiors-za`, runtime/modmerge.c).
 `colscan [path part]` lists the collision components of the game's scenes (research).
+
+## Room files and the Room Builder
+
+`Tools > Room Builder` edits a room file, `mods/<mod>/rooms/<map>.json`, and builds it into the mod; the CLI builds the
+same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>` (`formats/interior.h` `za_room_build`).
+
+```json
+{
+  "map": "t1_lzcafe",                       // a new areaName - give it a prefix of your own
+  "model": "cafe.glb",                      // .glb / .gltf / .obj, .fbx / .dae / .3ds / .blend through Blender, or a .trmdl
+  "settings": {"copy": "t1_i003", "name": "Studio Cafe", "music": "A_T1_I001"},   // interiorarea's keys
+  "light": {"brightness": 1.3, "tint": [1, 0.92, 0.8], "set": {"p1:Global/AOEnable2": 1}},
+  "navmesh": true, "minimap": true, "sky": false,
+  "collision": "collision.json",            // or [{"min": [x, y, z], "max": [x, y, z]}, ...] (full-size solid boxes)
+  "exit": {"name": "mj_lzcafe_out", "pos": [0, 0, 4.45], "yaw": 180, "to_map": "t1_i001", "to_door": "mj_t1_i001_lzcafe",
+           "model": "field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl"},
+  "doors": [{"name": "...", "pos": [...], "yaw": 0, "to_map": "t1_lzroom2", "to_door": "...", "model": "..."}],
+  "entrances": [{"scene": "<a map's door scene>", "copy_of": "mj_t1_i001_1", "name": "mj_t1_i001_lzcafe",
+                 "pos": [-5.65, 0, -2.0], "yaw": 90, "model": "..."}],
+  "props": [{"model": "field/model/t1/t1_i/t1_i001/teapot.trmdl", "pos": [x, y, z], "yaw": 20, "scale": 1, "solid": false}],
+  "npcs": [{"pos": [x, y, z], "yaw": -90, "look": "npc_main_t1_i003_001", "lines": ["Welcome!", "A second window."]}],
+  "items": [{"pos": [x, y, z], "item": 17}],
+  "pokemon": [{"pos": [x, y, z], "species": 25, "level": 5, "count": 1}]
+}
+```
+
+- **Model**: any material names - each of up to 8 materials gets one of the base interior's (t1_i003) opaque slots and
+  its own textures (the glTF base colour picture, PNG). Light maps are turned off; the room's light lights it.
+- **Doors** are triggers; `model` places one of the game's door props at the door (`za_door_models`: Hotel Z's elevator
+  door, a plain interior door, the sewers' shutter, the passage gate wings). Entrances go into any map's door scene (other
+  maps' doors, the lobby of Hotel Z...); `doors` lead to other new rooms (both rooms list their side).
+- **Props** stand on `pos` by their bottom's middle; `solid` adds a box from their bounds.
+- **People**: copies of a Quasartico visitor's spawner (in `<map>_placement_npc_spawner`), always there, `look` from
+  npc_asset_data, `lines` said in the game's own window (every language).
+- **Item balls**: the game's own (picked up once, kept in the save); `item` is the item number.
+- **Wild Pokemon**: a spawner box with an encounter of its own (species, form, levels, how many).
+- **navmesh**: `true` fits the game's one-face arena navmesh to the floor (the widest low box, in from its walls); or
+  `{"min": [x, z], "max": [x, z], "y": 0}`. Obstacles inside aren't cut out.
+- **light**: the room's two light files copied and edited (`brightness` scales the lights' intensities, `tint` their
+  colours, `set` any value of the files: `group/param` or `p1:` / `p2:` for one file).
+- **minimap**: a picture of the room from above (`mods/<mod>/minimap/<map>.png`) and `lua/lz_minimap.lua`, which draws it in
+  the game's minimap circle while the player is in the room (Legends Lua `game.level()`, mod API 10).
+- The mod's `maps.ini` gets where to stand outside each room's door (saves made inside a room whose mod is gone load there).
+- Runtime merges (ZARecomp `runtime/modmerge.c`): the map rows, door scenes, place names, spawner / encounter / item ball /
+  transform tables and the people's talk, so several room mods work together.
 
 ## Arceus interiors
 
