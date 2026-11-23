@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <filesystem>
+#include <functional>
 #include <cstring>
 #include <map>
 #include <set>
@@ -13,6 +15,7 @@
 #include "../fb/doc.h"
 #include "../fb/reflection.h"
 #include "message.h"
+#include "npc.h"
 #include "gltf.h"
 #include "importer.h"
 #include "model.h"
@@ -103,11 +106,77 @@ bool set_option(Bytes &tr, uint32_t mi, const std::string &name, const std::stri
 
 }  // namespace
 
+// a model file: .glb / .gltf / .obj as Studio reads them; .fbx (and .dae, .3ds, .blend) through Blender, when it's installed,
+// converted to a GLB beside the system's temporary files first
+bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &err) {
+    std::string e = file.substr(file.rfind('.') + 1);
+    for (char &c : e) c = (char)std::tolower((unsigned char)c);
+    if (e != "fbx" && e != "dae" && e != "3ds" && e != "blend") return load_import(file, sc, err);
+    std::string tmp = (std::filesystem::temp_directory_path() / ("ls_import_" + std::to_string(std::hash<std::string>()(file)) + ".glb")).string();
+    std::string py = (std::filesystem::temp_directory_path() / "ls_to_glb.py").string();
+    {
+        std::ofstream f(py);
+        f << "import bpy, sys\na = sys.argv[sys.argv.index('--') + 1:]\nbpy.ops.wm.read_factory_settings(use_empty=True)\n"
+             "x = a[0].lower()\n"
+             "if x.endswith('.fbx'): bpy.ops.import_scene.fbx(filepath=a[0])\n"
+             "elif x.endswith('.dae'): bpy.ops.wm.collada_import(filepath=a[0])\n"
+             "elif x.endswith('.3ds'): bpy.ops.import_scene.max3ds(filepath=a[0])\n"
+             "else: bpy.ops.wm.open_mainfile(filepath=a[0])\n"
+             "bpy.ops.export_scene.gltf(filepath=a[1], export_format='GLB', export_image_format='AUTO')\n";
+    }
+    std::string cmd = "blender -b --python \"" + py + "\" -- \"" + file + "\" \"" + tmp + "\" > /dev/null 2>&1";
+#ifdef _WIN32
+    cmd = "blender.exe -b --python \"" + py + "\" -- \"" + file + "\" \"" + tmp + "\" > NUL 2>&1";
+#endif
+    if (std::system(cmd.c_str()) != 0 || !std::filesystem::exists(tmp)) {
+        err = file + ": ." + e + " files are read through Blender (blender on the PATH), which couldn't convert it - export a .glb from your 3D program instead";
+        return false;
+    }
+    bool ok = load_import(tmp, sc, err);
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+    return ok;
+}
+
 bool za_interior_model(Game &g, const std::string &base, const std::string &glb, const std::string &tag, InteriorModel &out,
                        std::string &err, int lightmap_level) {
     out = InteriorModel();
     ImportScene sc;
-    if (!load_import(glb, sc, err)) return false;
+    if (!load_fbx_or_import(glb, sc, err)) return false;
+    {  // materials named otherwise than the base's (any glTF / OBJ / FBX): each given one of the base's opaque slots, in order
+        Bytes mb;
+        std::vector<std::string> slots;
+        if (read_orig(g, base, mb, err))
+            for (const std::string &mt : names_with(mb, ".trmtr")) {
+                Bytes tr;
+                std::string e2;
+                if (!read_orig(g, path_dir(base) + mt, tr, e2)) continue;
+                fb::Table r = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec mats = r.vec(1);
+                for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
+                    std::string n(mats.table(i).string(0));
+                    bool alpha = n.find("_alp") != std::string::npos || n.find("glow") != std::string::npos || n.find("light") != std::string::npos || n.find("emi") != std::string::npos;
+                    if (!alpha && std::find(slots.begin(), slots.end(), n) == slots.end()) slots.push_back(n);
+                }
+            }
+        err.clear();
+        std::vector<std::string> mine;
+        for (const ImportPrim &p : sc.prims)
+            if (std::find(mine.begin(), mine.end(), p.material) == mine.end()) mine.push_back(p.material);
+        bool named = true;
+        for (const std::string &m : mine) named &= std::find(slots.begin(), slots.end(), m) != slots.end();
+        if (!named && !slots.empty()) {
+            if (mine.size() > slots.size()) {
+                err = glb + ": " + std::to_string(mine.size()) + " materials, the base model has " + std::to_string(slots.size()) +
+                      " to put them in - merge some (same texture) first";
+                return false;
+            }
+            std::map<std::string, std::string> to;
+            for (size_t i = 0; i < mine.size(); i++) to[mine[i]] = slots[i], out.log += "  material " + mine[i] + " -> " + slots[i] + "\n";
+            for (ImportPrim &p : sc.prims) p.material = to[p.material];
+            for (auto &mi : sc.rig.material_image) if (to.count(mi.first)) mi.first = to[mi.first];
+        }
+    }
     ImportOptions opt;
     ImportResult ir;
     if (!import_model(g, base, sc, opt, ir, err)) return false;
@@ -305,6 +374,67 @@ bool make_door(SceneNode &n, const InteriorDoor &d, std::string &err) {
 
 }  // namespace
 
+static const char *kTemplateArea0 = "world/ik_scene/field/area/t1_i003_/t1_i003_0.trscn";
+// a SceneObject with one model, placed (a copy of the template interior's model object)
+static bool model_object(Game &g, const std::string &name, const std::string &model, const float pos[3], float yaw, float scale, SceneNode &out,
+                         std::string &err) {
+    SceneTree t;
+    if (!read_scene(g, kTemplateArea0, t, err)) return false;
+    for (SceneNode &e : t.entries) {
+        fb::Table r = fb::Table::root(fb::Buf{e.data.data(), e.data.size()});
+        if (e.type != "trinity_SceneObject" || !r.ok || std::string(r.string(0)) != "t1_i003") continue;
+        out = e;
+        nested_set_string(out.data, 0, name);
+        out.id = fnv1a64("lz_model_" + name);
+        std::vector<SceneNode> kids;
+        for (SceneNode &k : out.kids)
+            if (k.type == "trinity_ModelComponent") {
+                nested_set_string(k.data, 0, model), nested_set_string(k.data, 1, name + "_ModelComponentT");
+                kids.push_back(k);
+            }
+        out.kids = std::move(kids);
+        float sc[3] = {scale, scale, scale}, rot[3] = {0, yaw * 3.14159265f / 180.f, 0};
+        if (!set_floats(out.data, {1, 0}, sc, 3) || !set_floats(out.data, {1, 1}, rot, 3) || !set_floats(out.data, {1, 2}, pos, 3)) {
+            err = "the model object has no transform";
+            return false;
+        }
+        return true;
+    }
+    err = "no model object in the template";
+    return false;
+}
+static bool door_model_object(Game &g, const InteriorDoor &d, SceneNode &out, std::string &err) {
+    float h = d.yaw * 3.14159265f / 180.f, p[3] = {d.pos[0] - d.model_back * std::sin(h), d.pos[1], d.pos[2] - d.model_back * std::cos(h)};
+    return model_object(g, d.name + "_model", d.model, p, d.yaw, 1, out, err);
+}
+
+const std::vector<std::pair<std::string, std::string>> &za_door_models() {
+    static const std::vector<std::pair<std::string, std::string>> v = {
+        {"field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl", "Hotel Z's elevator door (1.8 x 2.9 m, wood and glass)"},
+        {"field/model/t1/t1_i/t1_i011_door_close/t1_i011_door_close.trmdl", "a plain interior door (1.3 x 2.4 m; modelled in its room - placed by its middle)"},
+        {"field/model/t3/t3_door/t3_door_close/t3_door_close.trmdl", "the sewers' big shutter (10 x 10 m)"},
+        {"field/model/t1/t1_b/t1_b_passage_gate/t1_b_passage_gate_door_l.trmdl", "a passage gate's left wing"},
+        {"field/model/t1/t1_b/t1_b_passage_gate/t1_b_passage_gate_door_r.trmdl", "a passage gate's right wing"},
+    };
+    return v;
+}
+
+static const char *kNpcScene = "world/ik_scene/field/area/t1_i003/sub_scene/t1_i003_placement_npc_spawner_/t1_i003_placement_npc_spawner_0.trscn";
+static const char *kNpcObject = "spawner_npc_talk_t1_i003_0001_01";  // (a visitor standing in Quasartico's lobby who talks)
+std::string za_npc_object(const std::string &map, size_t i) { return "spawner_lz_" + map + "_" + std::to_string(i + 1); }
+static const char *kItemScene = "world/ik_scene/field/area/t1_i004b/sub_scene/t1_i004b_gimmick/t1_i004b_item_ball_spawner_/t1_i004b_item_ball_spawner_0.trscn";
+static const char *kItemObject = "itb_t1_i004b_01";
+static const char *kItemSpawners = "world/ik_data/field/item_ball/item_ball_spawner_data/item_ball_spawner_data/item_ball_spawner_data_array.bin";
+static const char *kNpcPlaces = "world/ik_data/field/spawner_transform_data/placement_npc_spawner_transform/placement_npc_spawner_transform/placement_npc_spawner_transform_array.bin";
+static const char *kItemPlaces = "world/ik_data/field/spawner_transform_data/itemball_spawner_transform/itemball_spawner_transform/itemball_spawner_transform_array.bin";
+static const char *kItemTables = "world/ik_data/field/item_ball/item_ball_item_data/item_ball_item_data/item_ball_item_data_array.bin";
+std::string za_item_object(const std::string &map, size_t i) { return "itb_lz_" + map + "_" + std::to_string(i + 1); }
+static const char *kPokeScene = "world/ik_scene/field/area/t2/sub_scene/t2_gimmick/t2_pokemon_spawner_/t2_pokemon_spawner_0.trscn";
+static const char *kPokeObject = "spn_d01_01_001";
+static const char *kPokeSpawners = "world/ik_data/field/pokemon_spawner/pokemon_spawner_data/pokemon_spawner_data_array.bin";
+static const char *kEncounts = "world/ik_data/field/pokemon/encount_data/encount_data/encount_data_array.bin";
+std::string za_pokemon_object(const std::string &map, size_t i) { return "spn_lz_" + map + "_" + std::to_string(i + 1); }
+
 static const char *kDoorScene = "world/ik_scene/field/area/t1/sub_scene/t1_gimmick/t1_map_change_gimmick_/t1_map_change_gimmick_0.trscn";
 static const char *kDoorTemplate = "mj_t1_1a";  // (Hotel Z's front door: its glue has every field)
 static const char *kBoxScene = "world/ik_scene/field/area/t1/sub_scene/t1_bk04_subq01_sa_replace01_/t1_bk04_subq01_sa_replace01_0.trscn";
@@ -325,6 +455,13 @@ bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy
     SceneNode n = *src;
     if (!make_door(n, d, err)) return false;
     t.entries.push_back(std::move(n));
+    for (size_t i = 0; i < t.entries.size(); i++)  // (its model made again too)
+        if (t.entries[i].id == fnv1a64("lz_model_" + d.name + "_model")) t.entries.erase(t.entries.begin() + (long)i--);
+    if (!d.model.empty()) {
+        SceneNode mo;
+        if (!door_model_object(g, d, mo, err)) return false;
+        t.entries.push_back(std::move(mo));
+    }
     out = t.write();
     char ln[256];
     std::snprintf(ln, sizeof ln, "  door %s at %.2f %.2f %.2f facing %.1f -> %s %s\n", d.name.c_str(), d.pos[0], d.pos[1], d.pos[2], d.yaw,
@@ -355,6 +492,76 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         if (!make_door(more, d, err)) return false;
         gim.entries.push_back(std::move(more));
     }
+    if (!s.npcs.empty()) {  // (people: copies of a Quasartico visitor's spawner object, in the door scene)
+        SceneTree ns;
+        if (!read_scene(g, kNpcScene, ns, err)) return false;
+        SceneNode *nsrc = find_named(ns.entries, "trinity_ObjectTemplate", kNpcObject);
+        if (!nsrc) { err = std::string("no ") + kNpcObject; return false; }
+        for (size_t i = 0; i < s.npcs.size(); i++) {
+            SceneNode n = *nsrc;
+            std::string nm = za_npc_object(s.map, i);
+            Bytes so = get_vec(n.data, {5});
+            float rot[3] = {0, s.npcs[i].yaw * 3.14159265f / 180.f, 0};
+            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
+                !set_floats(so, {1, 2}, s.npcs[i].pos, 3) || !set_vec(n.data, {5}, so)) {
+                err = "the person's spawner can't be placed";
+                return false;
+            }
+            {  // (its template's path is relative to the scene's folder: one level deeper here than in t1_i003's spawner scene)
+                fb::Table r = fb::Table::root(fb::Buf{n.data.data(), n.data.size()});
+                std::string tp(r.string(2));
+                if (tp.rfind("../", 0) == 0 && !nested_set_string(n.data, 2, "../" + tp)) { err = "the person's template path"; return false; }
+            }
+            n.id = fnv1a64("lz_npc_" + nm);
+            gim.entries.push_back(std::move(n));
+        }
+    }
+    if (!s.items.empty()) {  // (item balls: copies of one of Lumiose Jaune's interiors' spawner points)
+        SceneTree is;
+        if (!read_scene(g, kItemScene, is, err)) return false;
+        SceneNode *isrc = find_named(is.entries, "trinity_ObjectTemplate", kItemObject);
+        if (!isrc) { err = std::string("no ") + kItemObject; return false; }
+        for (size_t i = 0; i < s.items.size(); i++) {
+            SceneNode n = *isrc;
+            std::string nm = za_item_object(s.map, i);
+            Bytes so = get_vec(n.data, {5});
+            float rot[3] = {0, s.items[i].yaw * 3.14159265f / 180.f, 0};
+            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
+                !set_floats(so, {1, 2}, s.items[i].pos, 3) || !set_vec(n.data, {5}, so)) {
+                err = "the item ball can't be placed";
+                return false;
+            }
+            n.id = fnv1a64("lz_item_" + nm);
+            gim.entries.push_back(std::move(n));
+        }
+    }
+    if (!s.pokemon.empty()) {  // (wild Pokemon: copies of a sewers spawner box)
+        SceneTree ps;
+        if (!read_scene(g, kPokeScene, ps, err)) return false;
+        SceneNode *psrc = find_named(ps.entries, "trinity_ObjectTemplate", kPokeObject);
+        if (!psrc) { err = std::string("no ") + kPokeObject; return false; }
+        for (size_t i = 0; i < s.pokemon.size(); i++) {
+            SceneNode n = *psrc;
+            std::string nm = za_pokemon_object(s.map, i);
+            Bytes so = get_vec(n.data, {5});
+            float rot[3] = {0, s.pokemon[i].yaw * 3.14159265f / 180.f, 0};
+            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
+                !set_floats(so, {1, 2}, s.pokemon[i].pos, 3) || !set_vec(n.data, {5}, so)) {
+                err = "the Pokemon spawner can't be placed";
+                return false;
+            }
+            n.id = fnv1a64("lz_poke_" + nm);
+            gim.entries.push_back(std::move(n));
+        }
+    }
+    std::vector<InteriorDoor> all = s.doors;
+    all.push_back(ex);
+    for (const InteriorDoor &d : all)  // (the doors' models, beside them)
+        if (!d.model.empty()) {
+            SceneNode mo;
+            if (!door_model_object(g, d, mo, err)) return false;
+            gim.entries.push_back(std::move(mo));
+        }
     files.emplace_back(gim_path, gim.write());
     // ---- the area: the template's layout, its own content
     SceneTree t, boxes;
@@ -365,6 +572,14 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
     for (SceneNode &e : t.entries) {
         fb::Table r = fb::Table::root(fb::Buf{e.data.data(), e.data.size()});
         std::string nm = r.ok ? std::string(r.string(0)) : "";
+        bool texts = false;  // (the object that loads the message files its people's lines are in: kept - the room's people use them)
+        for (const SceneNode &k : e.kids) texts |= k.type == "pe_TextComponent";
+        if (e.type == "trinity_SceneObject" && texts && !s.npcs.empty()) {
+            SceneNode tx = e;
+            tx.id = fnv1a64("lz_texts_" + s.map);
+            es.push_back(std::move(tx));
+            continue;
+        }
         if (e.type == "trinity_SceneObject" && nm == "t1_i003") {  // (the model object: ours, without the template's collision meshes)
             SceneNode m = e;
             nested_set_string(m.data, 0, s.map);
@@ -422,6 +637,27 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                 return false;
             }
         es.push_back(std::move(o));
+    }
+    if (s.navmesh) {  // (its navigation mesh: a "navmesh" object as the arenas' resident scenes have, and the file)
+        SceneTree rs;
+        if (!read_scene(g, "world/ik_scene/field/area/t1/sub_scene/t1_battle1_resident_/t1_battle1_resident_0.trscn", rs, err)) return false;
+        SceneNode *nv = find_named(rs.entries, "trinity_SceneObject", "navmesh");
+        if (!nv) { err = "no navmesh object to copy"; return false; }
+        SceneNode o = *nv;
+        float zero[3] = {0, 0, 0};
+        set_floats(o.data, {1, 2}, zero, 3);
+        o.id = fnv1a64("lz_navmesh_" + s.map);
+        std::string path = "field/navmesh/navmesh/" + s.map + "_navmesh.trnm";
+        for (SceneNode &k : o.kids)
+            if (k.type == "trinity_NavmeshComponent") nested_set_string(k.data, 0, path), nested_set_string(k.data, 1, s.map + "_navmesh");
+        Bytes nm;
+        if (!za_navmesh_rect(g, s.navmesh_lo, s.navmesh_hi, s.navmesh_y, nm, err)) return false;
+        files.emplace_back(path, std::move(nm));
+        es.push_back(std::move(o));
+        char ln[160];
+        std::snprintf(ln, sizeof ln, "  navmesh %s: %.1f..%.1f x %.1f..%.1f z at %.2f\n", path.c_str(), s.navmesh_lo[0], s.navmesh_hi[0], s.navmesh_lo[1],
+                      s.navmesh_hi[1], s.navmesh_y);
+        log += ln;
     }
     SceneNode sub;
     sub.type = "SubScene", sub.has_type = true;
@@ -626,8 +862,51 @@ bool door_of(const Json &j, InteriorDoor &d, std::string &err) {
     if (j.has("open")) d.open_cmd = j["open"].string();
     if (j.has("close")) d.close_cmd = j["close"].string();
     if (j.has("exit_point")) vec3(j["exit_point"], d.exit_point);
+    d.model = j["model"].string(), d.model_back = (float)j["model_back"].number();
     return true;
 }
+}  // namespace
+
+namespace {
+// A "DB array" table ({values [{root [row {id ...}]}]}) read with its schema, edited, written into the mod
+struct DbTable {
+    fb::Schema sc;
+    fb::Doc doc;
+    int fi = -1;
+    bool load(Game &g, const std::string &path, std::string &err) {
+        g.names().add(path), g.names().add(path.substr(0, path.rfind('.')) + ".bfbs"), g.refresh_names();
+        fi = g.find(fnv1a64(path));
+        int si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
+        Bytes d, sb;
+        if (fi < 0 || si < 0 || !g.read(g.files()[(size_t)fi], d, err) || !g.read(g.files()[(size_t)si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) {
+            if (err.empty()) err = "no " + path;
+            return false;
+        }
+        return doc.read(sc, d.data(), d.size(), err);
+    }
+    std::string key = "id";
+    std::string find(const std::string &id) {  // ("values/<i>/root/<k>" of the row with that id; "" none)
+        for (size_t v = 0; doc.at("values/" + std::to_string(v)); v++)
+            for (size_t r = 0; doc.at("values/" + std::to_string(v) + "/root/" + std::to_string(r)); r++) {
+                std::string p = "values/" + std::to_string(v) + "/root/" + std::to_string(r);
+                if (doc.get_string(p + "/" + key) == id) return p;
+            }
+        return "";
+    }
+    std::string copy_row(const std::string &like, const std::string &id) {  // (a copy of `like` right after it, its id set; made again: the old one)
+        std::string p = find(id);
+        if (!p.empty()) return p;
+        std::string q = find(like);
+        if (q.empty()) return "";
+        size_t sl = q.rfind('/');
+        size_t k = (size_t)std::atoi(q.c_str() + sl + 1);
+        if (!doc.duplicate(q.substr(0, sl), k)) return "";
+        p = q.substr(0, sl) + "/" + std::to_string(k + 1);
+        doc.set_string(p + "/" + key, id);
+        return p;
+    }
+    bool save(Game &g, std::string &err) { Bytes out = doc.write(); return g.write_mod(g.files()[(size_t)fi], out, err); }
+};
 }  // namespace
 
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
@@ -699,6 +978,56 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         sp.props.push_back(p);
     }
     if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
+    if (room["navmesh"].type == Json::Obj) {  // ({"min": [x, z], "max": [x, z], "y": floor})
+        const Json &nj = room["navmesh"];
+        sp.navmesh = nj["min"].size() >= 2 && nj["max"].size() >= 2;
+        for (int k = 0; k < 2 && sp.navmesh; k++) sp.navmesh_lo[k] = (float)nj["min"][(size_t)k].number(), sp.navmesh_hi[k] = (float)nj["max"][(size_t)k].number();
+        sp.navmesh_y = (float)nj["y"].number();
+    } else if (room["navmesh"].b && !sp.boxes.empty()) {  // (true: the floor - the widest box with its top lowest - 0.8 m in from its walls)
+        size_t best = 0;
+        float area = -1;
+        for (size_t i = 0; i < sp.boxes.size(); i++) {
+            const auto &bx = sp.boxes[i];
+            float a = (bx[3] - bx[0]) * (bx[5] - bx[2]);
+            if (bx[4] <= sp.boxes[best][4] + 0.01f && a > area) area = a, best = i;
+        }
+        const auto &f = sp.boxes[best];
+        float lo[2] = {f[0], f[2]}, hi[2] = {f[3], f[5]};
+        for (const auto &bx : sp.boxes) {  // (walls: boxes standing on the floor along its edges pull the edge in)
+            if (&bx == &f || bx[1] > f[4] + 0.05f || bx[4] < f[4] + 1.5f) continue;
+            float w = bx[3] - bx[0], d = bx[5] - bx[2];
+            if (d > (hi[1] - lo[1]) * 0.6f && w < 1.5f) { if (bx[3] < (lo[0] + hi[0]) / 2) lo[0] = std::max(lo[0], bx[3]); else hi[0] = std::min(hi[0], bx[0]); }
+            if (w > (hi[0] - lo[0]) * 0.6f && d < 1.5f) { if (bx[5] < (lo[1] + hi[1]) / 2) lo[1] = std::max(lo[1], bx[5]); else hi[1] = std::min(hi[1], bx[2]); }
+        }
+        sp.navmesh = true;
+        sp.navmesh_lo[0] = lo[0] + 0.8f, sp.navmesh_lo[1] = lo[1] + 0.8f, sp.navmesh_hi[0] = hi[0] - 0.8f, sp.navmesh_hi[1] = hi[1] - 0.8f;
+        sp.navmesh_y = f[4];
+    }
+    for (size_t i = 0; i < room["pokemon"].size(); i++) {
+        const Json &pj = room["pokemon"][i];
+        InteriorPokemon p;
+        if (!vec3(pj["pos"], p.pos)) { err = "a Pokemon spawner needs pos"; return false; }
+        p.yaw = (float)pj["yaw"].number(), p.species = pj["species"].integer(25), p.form = pj["form"].integer(0);
+        p.min_level = pj["level"].integer(5), p.max_level = pj["max_level"].integer(p.min_level), p.count = pj["count"].integer(1);
+        sp.pokemon.push_back(p);
+    }
+    for (size_t i = 0; i < room["items"].size(); i++) {
+        const Json &ij = room["items"][i];
+        InteriorItem it;
+        if (!vec3(ij["pos"], it.pos)) { err = "an item needs pos"; return false; }
+        it.yaw = (float)ij["yaw"].number(), it.item = ij["item"].integer(1);
+        sp.items.push_back(it);
+    }
+    for (size_t i = 0; i < room["npcs"].size(); i++) {
+        const Json &nj = room["npcs"][i];
+        InteriorNpc n;
+        if (!vec3(nj["pos"], n.pos)) { err = "a person needs pos"; return false; }
+        n.yaw = (float)nj["yaw"].number();
+        if (nj.has("look")) n.look = nj["look"].string();
+        for (size_t k = 0; k < nj["lines"].size(); k++) n.lines.push_back(nj["lines"][k].string());
+        if (nj["say"].type == Json::Str) n.lines.push_back(nj["say"].string());
+        sp.npcs.push_back(n);
+    }
     // ---- settings (the row: a copy of t1_i003's - a room - unless it says otherwise)
     std::vector<std::pair<std::string, std::string>> kv = {{"fastTravelFlagId", ""}};
     std::string copy = "t1_i003";
@@ -716,12 +1045,170 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                       sp.exit.pos[2] + sp.exit.exit_point[2] * std::cos(h), sp.exit.yaw);
         kv.push_back({"start", b});
     }
+    // ---- its own light (the copied row's light files, edited: brightness, tint, any value) - light/env/<name>/<name>.trlgt
+    const Json &lj = room["light"];
+    if (lj.type == Json::Obj) {
+        for (int slot = 1; slot <= 2; slot++) {
+            std::string key = "p" + std::to_string(slot), base = lj.has(key) ? lj[key].string() : slot == 1 ? "env_interior_24h" : "env_t1_i003";
+            if (base.empty()) continue;
+            Bytes lb;
+            if (!read_orig(g, "light/env/" + base + "/" + base + ".trlgt", lb, err)) { err = "light " + base + ": " + err; return false; }
+            float br = (float)lj["brightness"].number(1), tint[3] = {1, 1, 1};
+            for (int k = 0; k < 3 && lj["tint"].size() >= 3; k++) tint[k] = (float)lj["tint"][(size_t)k].number(1);
+            float bk[3] = {br, br, br}, tk[3] = {tint[0] * br, tint[1] * br, tint[2] * br};
+            int n = 0;
+            for (const char *p : {"Intensity", "Intensity1", "LightMapIntensity", "LightMapIntensity1", "DiffuseProbeIntensity"}) n += za_light_scale(lb, p, bk);
+            for (const char *p : {"Color", "Color1", "LightMapColor", "DiffuseProbeColor"}) n += za_light_scale(lb, p, tint);
+            (void)tk;
+            for (const auto &[k, v] : lj["set"].obj) {  // ("group/param": value or [r, g, b(, a)]; "p1:" / "p2:" in front: that file only)
+                std::string kk = k;
+                if (kk.size() > 3 && kk[0] == 'p' && kk[2] == ':') { if (kk[1] - '0' != slot) continue; kk = kk.substr(3); }
+                size_t sl = kk.find('/');
+                std::vector<float> vals;
+                if (v.type == Json::Num) vals.push_back((float)v.num);
+                else for (size_t i = 0; i < v.size(); i++) vals.push_back((float)v[i].number());
+                std::string e2;
+                n += za_light_set(lb, sl == std::string::npos ? "*" : kk.substr(0, sl), sl == std::string::npos ? kk : kk.substr(sl + 1), vals, e2);
+            }
+            std::string own = "env_" + sp.map + "_" + key;
+            std::string path = "light/env/" + own + "/" + own + ".trlgt";
+            if (!g.put_mod_file(path, path, lb, err)) return false;
+            for (const std::string &tex : names_with(lb, ".bntx")) {  // (its probe pictures are named beside it: copied along)
+                Bytes tb;
+                std::string e2, from = "light/env/" + base + "/" + tex, to = "light/env/" + own + "/" + tex;
+                if (read_orig(g, from, tb, e2) && !g.put_mod_file(to, to, tb, err)) return false;
+            }
+            kv.push_back({slot == 1 ? "lightFile_p1" : "lightFile_p2", own});
+            log += "  light " + path + " (from " + base + ", " + std::to_string(n) + " values changed)\n";
+        }
+    }
     if (!za_area_settings(g, sp.map, copy, kv, log, err)) { err = "settings: " + err; return false; }
     // ---- scenes
     std::vector<std::pair<std::string, Bytes>> files;
     if (!za_interior_scenes(g, sp, files, log, err)) return false;
     for (auto &[path, data] : files)
         if (!g.put_mod_file(path, path, data, err)) { err = path + ": " + err; return false; }
+    // ---- its people: spawner rows (copies of the visitor's, always there) and their lines
+    if (!sp.npcs.empty()) {
+        NpcData &nd = npc_data();
+        DbTable ntf;
+        ntf.key = "Name";
+        if (!nd.load(g, err) || !ntf.load(g, kNpcPlaces, err)) return false;
+        NpcInfo *src = nd.by_object(kNpcObject);
+        if (!src) { err = std::string(kNpcObject) + " has no spawner row"; return false; }
+        NpcInfo proto = *src;
+        NpcTable &t = *nd.tables[(size_t)proto.table];
+        size_t slash = proto.path.rfind('/');
+        std::string vec = proto.path.substr(0, slash);
+        size_t idx = (size_t)std::atoi(proto.path.c_str() + slash + 1);
+        for (size_t i = 0; i < sp.npcs.size(); i++) {
+            std::string id = "npc_lz_" + sp.map + "_" + std::to_string(i + 1), obj = za_npc_object(sp.map, i);
+            int at = -1;  // (made again: its row from an earlier build found by id)
+            const fb::DVal *rows = t.doc.at(vec);
+            for (size_t r = 0; rows && r < rows->items.size(); r++)
+                if (t.doc.get_string(vec + "/" + std::to_string(r) + "/id") == id) at = (int)r;
+            if (at < 0) {
+                if (!t.doc.duplicate(vec, idx)) { err = "the person's spawner row can't be copied"; return false; }
+                rows = t.doc.at(vec);
+                at = (int)idx + 1;
+            }
+            std::string np = vec + "/" + std::to_string(at);
+            t.doc.set_string(np + "/id", id);
+            t.doc.set_string(np + "/assetId", sp.npcs[i].look);
+            for (int c = 0; t.doc.at(np + "/appearingConditionList/" + std::to_string(c)); c++) {
+                std::string cp = np + "/appearingConditionList/" + std::to_string(c);
+                for (int o = 0; t.doc.at(cp + "/spawnerObjectInfoList/" + std::to_string(o)); o++)
+                    t.doc.set_string(cp + "/spawnerObjectInfoList/" + std::to_string(o) + "/objectName", obj);
+                for (int e = 0; t.doc.at(cp + "/element/" + std::to_string(e)); e++)  // (always: the story's first phase on)
+                    for (int q = 0; t.doc.at(cp + "/element/" + std::to_string(e) + "/param/" + std::to_string(q)); q++) {
+                        std::string qp = cp + "/element/" + std::to_string(e) + "/param/" + std::to_string(q);
+                        if (t.doc.get_string(qp + "/condition") == "phase_condition")  // (op 6: >= - the data's 3 is <)
+                            t.doc.set_string(qp + "/param/0", "0"), t.doc.set_scalar(qp + "/op", "6");
+                    }
+            }
+            t.dirty = true;
+            NpcInfo n = proto;
+            n.id = id;
+            int ei = nd.talk_entry(id, false);
+            if (ei >= 0) nd.talk()->doc.remove("entries", (size_t)ei);  // (its lines made again)
+            for (size_t k = 0; k < sp.npcs[i].lines.size(); k++)
+                if (!nd.add_line(g, n, k ? 0 : -1, sp.npcs[i].lines[k], "ik_message/dat/English/script/npc_event.dat", err)) return false;
+            // (its place in the people's transform table too, as the game's own spawners have it)
+            std::string tp = ntf.copy_row(kNpcObject, obj);
+            if (tp.empty()) { err = "the person's transform row"; return false; }
+            const char *ax[3] = {"X", "Y", "Z"};
+            for (int k = 0; k < 3; k++) {
+                ntf.doc.set_scalar(tp + "/Position/" + ax[k], std::to_string(sp.npcs[i].pos[k]));
+                ntf.doc.set_scalar(tp + "/Rotation/" + ax[k], k == 1 ? std::to_string(sp.npcs[i].yaw) : "0");
+            }
+            log += "  person " + id + " (" + sp.npcs[i].look + ", " + std::to_string(sp.npcs[i].lines.size()) + " lines)\n";
+        }
+        if (!nd.save(g, err) || !messages().save(g, err) || !ntf.save(g, err)) return false;
+    }
+    // ---- its item balls: a spawner row each (a copy of the template's, always there), its table: the item's own one-item table
+    if (!sp.items.empty()) {
+        DbTable sps, tabs, tfs;
+        tfs.key = "Name";
+        if (!sps.load(g, kItemSpawners, err) || !tabs.load(g, kItemTables, err) || !tfs.load(g, kItemPlaces, err)) return false;
+        for (size_t i = 0; i < sp.items.size(); i++) {
+            std::string obj = za_item_object(sp.map, i), tid;
+            char want[16];
+            std::snprintf(want, sizeof want, "%d", sp.items[i].item);
+            for (size_t v = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v)); v++)  // (a table that gives just that item)
+                for (size_t r = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v) + "/root/" + std::to_string(r)); r++) {
+                    std::string p = "values/" + std::to_string(v) + "/root/" + std::to_string(r);
+                    const fb::DVal *l = tabs.doc.at(p + "/itemLotteryDataList");
+                    if (l && l->items.size() == 1 && tabs.doc.get_string(p + "/itemLotteryDataList/0/itemId") == want) tid = tabs.doc.get_string(p + "/id");
+                }
+            if (tid.empty()) {  // (none: one of its own, a copy of the Poke Ball's)
+                std::string p = tabs.copy_row("field_item_ball_0004", "field_item_ball_lz" + std::string(want));
+                if (p.empty() || !tabs.doc.set_string(p + "/itemLotteryDataList/0/itemId", want)) { err = "the item's table can't be made"; return false; }
+                tid = "field_item_ball_lz" + std::string(want);
+                if (!tabs.save(g, err)) return false;
+            }
+            std::string p = sps.copy_row("id_" + std::string(kItemObject), "id_" + obj);
+            if (p.empty()) { err = "the item ball's spawner row can't be copied"; return false; }
+            sps.doc.set_string(p + "/tableInfoList/0/tableId", tid);
+            sps.doc.set_string(p + "/appearanceSpawnerObjectInfoList/0/objectName", obj);
+            // (its place in the item balls' transform table too, as the game's own interiors have it)
+            std::string tp = tfs.copy_row(kItemObject, obj);
+            if (tp.empty()) { err = "the item ball's transform row"; return false; }
+            fb::DVal *pv = tfs.doc.at(tp + "/Position"), *rv = tfs.doc.at(tp + "/Rotation");
+            const char *ax[3] = {"X", "Y", "Z"};
+            for (int k = 0; k < 3; k++) {
+                tfs.doc.set_scalar(tp + "/Position/" + ax[k], std::to_string(sp.items[i].pos[k]));
+                tfs.doc.set_scalar(tp + "/Rotation/" + ax[k], k == 1 ? std::to_string(sp.items[i].yaw) : "0");
+            }
+            (void)pv, (void)rv;
+            log += "  item ball " + obj + ": item " + want + " (" + tid + ")\n";
+        }
+        if (!sps.save(g, err) || !tfs.save(g, err)) return false;
+    }
+    // ---- wild Pokemon: a spawner row each (a copy of the sewers', its Pokemon made here: createScenePath "./"), an encounter row each
+    if (!sp.pokemon.empty()) {
+        DbTable sps, ect;
+        if (!sps.load(g, kPokeSpawners, err) || !ect.load(g, kEncounts, err)) return false;
+        for (size_t i = 0; i < sp.pokemon.size(); i++) {
+            const InteriorPokemon &pk = sp.pokemon[i];
+            std::string obj = za_pokemon_object(sp.map, i), eid = "ect_lz_" + sp.map + "_" + std::to_string(i + 1);
+            std::string ep = ect.copy_row("ect_d01_01_z023", eid);
+            if (ep.empty()) { err = "the encounter row can't be made"; return false; }
+            bool ok = ect.doc.set_scalar(ep + "/devNo", std::to_string(pk.species)) && ect.doc.set_scalar(ep + "/formNo", std::to_string(pk.form)) &&
+                      ect.doc.set_scalar(ep + "/minLevel", std::to_string(pk.min_level)) && ect.doc.set_scalar(ep + "/maxLevel", std::to_string(pk.max_level)) &&
+                      ect.doc.set_scalar(ep + "/oyabunProbability", "0");
+            std::string p = sps.copy_row("id_" + std::string(kPokeObject), "id_" + obj);
+            if (!ok || p.empty()) { err = "the Pokemon spawner row can't be made"; return false; }
+            std::string a = p + "/appearanceSpawnerObjectInfoList/0/";
+            ok = sps.doc.set_string(a + "objectName", obj) && sps.doc.set_string(a + "createScenePath", "./") &&
+                 sps.doc.set_string(a + "dungeonName", "") && sps.doc.set_scalar(a + "appearanceInfo/minCount", std::to_string(pk.count)) &&
+                 sps.doc.set_scalar(a + "appearanceInfo/maxCount", std::to_string(pk.count)) &&
+                 sps.doc.set_string(p + "/encountDataInfoList/0/encountDataId", eid) &&
+                 sps.doc.set_scalar(p + "/encountDataInfoList/0/maxCount", std::to_string(pk.count));
+            if (!ok) { err = "the Pokemon spawner row's fields"; return false; }
+            log += "  wild " + obj + ": species " + std::to_string(pk.species) + " lv " + std::to_string(pk.min_level) + "-" + std::to_string(pk.max_level) + "\n";
+        }
+        if (!ect.save(g, err) || !sps.save(g, err)) return false;
+    }
     // ---- the doors into it, in other maps' door scenes (maps.ini: where to stand outside it)
     std::string mi = g.mod().empty() ? "" : g.mod() + "/../maps.ini";
     for (size_t i = 0; i < room["entrances"].size(); i++) {
@@ -730,6 +1217,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         d.name = ej["name"].string(), d.to_map = sp.map, d.to_door = ej.has("to_door") ? ej["to_door"].string() : sp.exit.name;
         if (!vec3(ej["pos"], d.pos) || d.name.empty() || ej["scene"].string().empty()) { err = "an entrance needs scene, name, pos"; return false; }
         d.yaw = (float)ej["yaw"].number();
+        d.model = ej["model"].string(), d.model_back = (float)ej["model_back"].number();
+        if (ej.has("exit_point")) vec3(ej["exit_point"], d.exit_point);
         if (ej.has("open")) d.open_cmd = ej["open"].string();
         if (ej.has("close")) d.close_cmd = ej["close"].string();
         std::string scene = ej["scene"].string(), like = ej.has("copy_of") ? ej["copy_of"].string() : "";
@@ -764,6 +1253,227 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     }
     if (!mi.empty()) log += "maps.ini: " + mi + "\n";
     return true;
+}
+
+namespace {
+// Z-A's navmesh container: [u32 n][n x {u32 name length, name, u32 size, a tagfile}] - the named tagfile's sections
+struct TagSec { size_t at = 0, end = 0; };
+uint32_t be32p(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+void tag_sections(const Bytes &b, size_t at, size_t end, std::map<std::string, TagSec> &out, int depth = 0) {
+    while (at + 8 <= end && depth < 8) {
+        uint32_t h = be32p(b.data() + at), size = h & 0x3fffffff;
+        if (size < 8 || at + size > end) break;
+        std::string tag((const char *)b.data() + at + 4, 4);
+        if (!out.count(tag)) out[tag] = TagSec{at + 8, at + size};
+        if (!(h >> 30)) tag_sections(b, at + 8, at + size, out, depth + 1);
+        at += size;
+    }
+}
+}  // namespace
+
+bool za_navmesh_rect(Game &g, const float lo[2], const float hi[2], float y, Bytes &b, std::string &err) {
+    static const char *kNav = "field/navmesh/navmesh/t1_battle1_navmesh.trnm";
+    if (!read_orig(g, kNav, b, err)) return false;
+    uint32_t n;
+    std::memcpy(&n, b.data(), 4);
+    size_t o = 4, rlc = 0, rlc_end = 0;
+    for (uint32_t i = 0; i < n && o + 8 < b.size(); i++) {
+        uint32_t l, sz;
+        std::memcpy(&l, b.data() + o, 4);
+        std::string nm((const char *)b.data() + o + 4, l);
+        std::memcpy(&sz, b.data() + o + 4 + l, 4);
+        if (nm == "RootLevelContainer") rlc = o + 8 + l, rlc_end = rlc + sz;
+        o += 8 + l + sz;
+    }
+    std::map<std::string, TagSec> s;
+    if (rlc) tag_sections(b, rlc, rlc_end, s);
+    if (!s.count("DATA") || !s.count("ITEM")) { err = "the template navmesh has no DATA / ITEM"; return false; }
+    size_t da = s["DATA"].at;
+    // its items, in the order the template has them (checked against the file: a navmesh, 1 face, 29 edges, 29 vertices,
+    // the cluster graph's one position, the static tree's Impl)
+    std::vector<std::array<uint32_t, 3>> it;
+    for (size_t p = s["ITEM"].at; p + 12 <= s["ITEM"].end; p += 12) {
+        std::array<uint32_t, 3> e;
+        std::memcpy(e.data(), b.data() + p, 12);
+        it.push_back(e);
+    }
+    if (it.size() < 23 || it[12][2] != 1 || it[13][2] != 29 || it[14][2] != 29 || it[18][2] != 1) { err = "the template navmesh isn't the one expected"; return false; }
+    size_t nav = da + it[3][1], verts = da + it[14][1], cpos = da + it[18][1], impl = da + it[22][1];
+    auto put = [&](size_t at, float x, float yy, float z) { float f[3] = {x, yy, z}; std::memcpy(b.data() + at, f, 12); };
+    float cx = (lo[0] + hi[0]) / 2, cz = (lo[1] + hi[1]) / 2, ax = (hi[0] - lo[0]) / 2, az = (hi[1] - lo[1]) / 2;
+    float mn[2] = {1e9f, 1e9f}, mx[2] = {-1e9f, -1e9f};
+    for (int k = 0; k < 29; k++) {  // (each vertex keeps its direction from the centre: on a superellipse |x|^6 + |z|^6 = 1, convex)
+        float v[3];
+        std::memcpy(v, b.data() + verts + 16 * k, 12);
+        float t = std::atan2(v[2], v[0]), c = std::cos(t), sn = std::sin(t);
+        float x = cx + ax * (c < 0 ? -1.f : 1.f) * std::pow(std::fabs(c), 1.f / 3.f);
+        float z = cz + az * (sn < 0 ? -1.f : 1.f) * std::pow(std::fabs(sn), 1.f / 3.f);
+        put(verts + 16 * k, x, y, z);
+        mn[0] = std::min(mn[0], x), mn[1] = std::min(mn[1], z), mx[0] = std::max(mx[0], x), mx[1] = std::max(mx[1], z);
+    }
+    put(nav + 48, mn[0], y - 0.1f, mn[1]), put(nav + 64, mx[0], y + 0.1f, mx[1]);  // (the navmesh's bounds)
+    put(impl + 16, mn[0], y, mn[1]), put(impl + 32, mx[0], y, mx[1]);            // (the tree's domain: its one leaf spans it)
+    put(cpos, cx, y, cz);                                                          // (the cluster graph's node)
+    return true;
+}
+
+bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size,
+                float cut_y, std::vector<uint8_t> &px, float lo[2], float hi[2], std::string &err) {
+    Model md;
+    if (!load_model(g, model, md, err)) return false;
+    float mn[2] = {md.lo[0], md.lo[2]}, mx[2] = {md.hi[0], md.hi[2]};
+    for (const auto &b : boxes)  // (the walls' outsides too, but not the floor slab's overhang beyond them)
+        if (b[4] - b[1] > 1.5f) mn[0] = std::min(mn[0], b[0]), mn[1] = std::min(mn[1], b[2]), mx[0] = std::max(mx[0], b[3]), mx[1] = std::max(mx[1], b[5]);
+    float c[2] = {(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2}, half = std::max(mx[0] - mn[0], mx[1] - mn[1]) / 2 + 1.0f;
+    lo[0] = c[0] - half, lo[1] = c[1] - half, hi[0] = c[0] + half, hi[1] = c[1] + half;
+    float k = size / (2 * half);
+    px.assign((size_t)size * size * 4, 0);
+    std::vector<float> top((size_t)size * size, -1e9f);
+    auto at = [&](float x, float z, float &u, float &v) { u = (x - lo[0]) * k, v = (z - lo[1]) * k; };
+    // the floor: triangles below the cut, the highest one wins (a rug over the floor), shaded by height
+    for (size_t t = 0; t + 2 < md.idx.size(); t += 3) {
+        float P[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int a = 0; a < 3; a++) P[i][a] = md.pos[md.idx[t + i] * 3 + a];
+        float e1[3] = {P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]}, e2[3] = {P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]};
+        float ny = e1[2] * e2[0] - e1[0] * e2[2], nl = std::sqrt(std::pow(e1[1] * e2[2] - e1[2] * e2[1], 2.f) + ny * ny + std::pow(e1[0] * e2[1] - e1[1] * e2[0], 2.f));
+        if (nl <= 0 || ny / nl < 0.7f || P[0][1] > cut_y || P[1][1] > cut_y || P[2][1] > cut_y) continue;
+        float U[3], V[3];
+        for (int i = 0; i < 3; i++) at(P[i][0], P[i][2], U[i], V[i]);
+        int x0 = std::max(0, (int)std::floor(std::min({U[0], U[1], U[2]}))), x1 = std::min(size - 1, (int)std::ceil(std::max({U[0], U[1], U[2]})));
+        int y0 = std::max(0, (int)std::floor(std::min({V[0], V[1], V[2]}))), y1 = std::min(size - 1, (int)std::ceil(std::max({V[0], V[1], V[2]})));
+        float d = (U[1] - U[0]) * (V[2] - V[0]) - (U[2] - U[0]) * (V[1] - V[0]);
+        if (std::fabs(d) < 1e-9f) continue;
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                float px_ = x + 0.5f, py = y + 0.5f;
+                float w1 = ((px_ - U[0]) * (V[2] - V[0]) - (U[2] - U[0]) * (py - V[0])) / d, w2 = ((U[1] - U[0]) * (py - V[0]) - (px_ - U[0]) * (V[1] - V[0])) / d;
+                if (w1 < 0 || w2 < 0 || w1 + w2 > 1) continue;
+                float h = P[0][1] + w1 * (P[1][1] - P[0][1]) + w2 * (P[2][1] - P[0][1]);
+                size_t i = (size_t)y * size + x;
+                if (h < top[i]) continue;
+                top[i] = h;
+                float l = std::min(1.f, std::max(0.f, h / 1.2f));  // (floor light, raised things a little darker)
+                uint8_t r = (uint8_t)(238 - 60 * l), gg = (uint8_t)(232 - 62 * l), b = (uint8_t)(214 - 60 * l);
+                px[i * 4] = r, px[i * 4 + 1] = gg, px[i * 4 + 2] = b, px[i * 4 + 3] = 255;
+            }
+    }
+    auto fill = [&](float x0, float z0, float x1, float z1, uint8_t r, uint8_t gg, uint8_t b) {
+        float u0, v0, u1, v1;
+        at(x0, z0, u0, v0), at(x1, z1, u1, v1);
+        for (int y = std::max(0, (int)v0); y < std::min(size, (int)std::ceil(v1)); y++)
+            for (int x = std::max(0, (int)u0); x < std::min(size, (int)std::ceil(u1)); x++) {
+                size_t i = ((size_t)y * size + x) * 4;
+                px[i] = r, px[i + 1] = gg, px[i + 2] = b, px[i + 3] = 255;
+            }
+    };
+    for (const auto &b : boxes) {  // (furniture first, walls over it)
+        if (b[4] - b[1] > 1.5f || b[4] <= 0.05f + b[1] || b[1] < -0.5f) continue;
+        fill(b[0], b[2], b[3], b[5], 150, 140, 125);
+    }
+    for (const auto &b : boxes)
+        if (b[4] - b[1] > 1.5f) fill(b[0], b[2], b[3], b[5], 70, 78, 96);
+    for (const MinimapDoor &d : doors) fill(d.x - 0.6f, d.z - 0.6f, d.x + 0.6f, d.z + 0.6f, 60, 170, 230);
+    return true;
+}
+
+namespace {
+uint32_t lrd32(const Bytes &b, size_t o) { uint32_t v = 0; if (o + 4 <= b.size()) std::memcpy(&v, b.data() + o, 4); return v; }
+size_t lfield(const Bytes &b, size_t t, int i) {  // (field i's position in table t; 0 absent)
+    if (t + 4 > b.size()) return 0;
+    int32_t so;
+    std::memcpy(&so, b.data() + t, 4);
+    size_t vt = (size_t)((int64_t)t - so);
+    uint16_t vs = 0, fo = 0;
+    if (vt + 4 > b.size()) return 0;
+    std::memcpy(&vs, b.data() + vt, 2);
+    if (4 + 2 * (size_t)i + 2 > vs) return 0;
+    std::memcpy(&fo, b.data() + vt + 4 + 2 * i, 2);
+    return fo ? t + fo : 0;
+}
+size_t lderef(const Bytes &b, size_t at) { return at ? at + lrd32(b, at) : 0; }
+std::string lstr(const Bytes &b, size_t at) {
+    size_t s = lderef(b, at);
+    uint32_t n = lrd32(b, s);
+    return s && s + 4 + n <= b.size() ? std::string((const char *)b.data() + s + 4, n) : "";
+}
+// every param entry of a light file: (group name, list field 3 floats / 4 colours, its vector slot, its table)
+struct LParam { std::string group, name; int kind; size_t slot, table; };
+std::vector<LParam> light_params(const Bytes &b) {
+    std::vector<LParam> out;
+    size_t root = lrd32(b, 0), gv = lderef(b, lfield(b, root, 1));
+    uint32_t ng = lrd32(b, gv);
+    for (uint32_t i = 0; gv && i < ng && i < 4096; i++) {
+        size_t gt = lderef(b, gv + 4 + 4 * (size_t)i);
+        std::string gn = lstr(b, lfield(b, gt, 0));
+        for (int kind : {3, 4}) {
+            size_t pv = lderef(b, lfield(b, gt, kind));
+            uint32_t np = lrd32(b, pv);
+            for (uint32_t k = 0; pv && k < np && k < 4096; k++) {
+                size_t slot = pv + 4 + 4 * (size_t)k, pt = lderef(b, slot);
+                out.push_back({gn, lstr(b, lfield(b, pt, 0)), kind, slot, pt});
+            }
+        }
+    }
+    return out;
+}
+// a param table of its own at the end: [vtable 3 fields][table: soffset, name offset, value][name string]
+void light_new_param(Bytes &b, const LParam &p, const std::vector<float> &v) {
+    while (b.size() % 4) b.push_back(0);
+    size_t vt = b.size(), vlen = p.kind == 4 ? 16 : 4;
+    uint16_t vtab[4] = {8, (uint16_t)(8 + vlen), 4, 8};  // (fields 0 name at +4, 1 value at +8)
+    b.insert(b.end(), (uint8_t *)vtab, (uint8_t *)vtab + 8);
+    size_t t = b.size();
+    int32_t so = (int32_t)(t - vt);
+    b.insert(b.end(), (uint8_t *)&so, (uint8_t *)&so + 4);
+    size_t name_slot = b.size();
+    b.resize(b.size() + 4 + vlen, 0);
+    for (size_t k = 0; k < vlen / 4; k++) {
+        float f = k < v.size() ? v[k] : (k == 3 ? 1.f : 0.f);
+        std::memcpy(b.data() + name_slot + 4 + 4 * k, &f, 4);
+    }
+    while (b.size() % 4) b.push_back(0);
+    size_t s = b.size();
+    uint32_t n = (uint32_t)p.name.size(), rel = (uint32_t)(s - name_slot);
+    std::memcpy(b.data() + name_slot, &rel, 4);
+    b.insert(b.end(), (uint8_t *)&n, (uint8_t *)&n + 4);
+    b.insert(b.end(), p.name.begin(), p.name.end());
+    b.push_back(0);
+    uint32_t to = (uint32_t)(t - p.slot);  // (the list's entry: forward to the new table)
+    std::memcpy(b.data() + p.slot, &to, 4);
+}
+}  // namespace
+
+int za_light_set(Bytes &b, const std::string &group, const std::string &param, const std::vector<float> &v, std::string &err) {
+    int n = 0;
+    for (const LParam &p : light_params(b)) {
+        if (p.name != param || (group != "*" && p.group != group)) continue;
+        size_t at = lfield(b, p.table, 1);
+        size_t want = p.kind == 4 ? 4 : 1;
+        if (at && at + 4 * want <= b.size()) {
+            for (size_t k = 0; k < want && k < v.size(); k++) std::memcpy(b.data() + at + 4 * k, &v[k], 4);
+        } else light_new_param(b, p, v);
+        n++;
+    }
+    if (!n) err = group + "/" + param + ": no such value in the light file";
+    return n;
+}
+
+int za_light_scale(Bytes &b, const std::string &param, const float k[3]) {
+    int n = 0;
+    for (const LParam &p : light_params(b)) {
+        if (p.name != param) continue;
+        size_t at = lfield(b, p.table, 1);
+        if (!at) continue;
+        for (int c = 0; c < (p.kind == 4 ? 3 : 1); c++) {
+            float f;
+            std::memcpy(&f, b.data() + at + 4 * c, 4);
+            f *= p.kind == 4 ? k[c] : k[0];
+            std::memcpy(b.data() + at + 4 * c, &f, 4);
+        }
+        n++;
+    }
+    return n;
 }
 
 }  // namespace ls
