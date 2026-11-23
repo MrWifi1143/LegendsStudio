@@ -92,19 +92,29 @@ boutique; two Arceus mods' items side by side at the Clothier. Without that runt
 
 ## Clothes from other games (a converter, research tools)
 
-`tools/outfits/fo4/` turns a Fallout 4 outfit into a glb the builder imports (Python 3 + Blender, no add-ons):
+`tools/outfits/fo4/` turns a Fallout 4 outfit into glbs the builder imports (Python 3 + Blender, no add-ons):
 
 * `ba2x.py <file.ba2> <out dir>` - the archive's files (GNRL meshes, DX10 textures as .dds; Pillow reads those).
 * `nif4.py <file.nif>` - its shapes (BSTriShape / BSSubIndexTriShape: vertices, uvs, skin weights, bone binds, texture
-  set).
-* `blender -b --python fo4_to_legends.py -- <base.glb> <out.glb> <texture.png> <mesh name> <file.nif> [shape filter]`
-  - the base item exported from the game gives the player's joints; each FO4 bone segment is matched with the player's
-  (spine, arms, legs...; the outfit's own cloth bones go with the nearest), the vertices moved with the segments they
-  are skinned to (length per segment, one thickness scale, rotated from FO4's bind pose onto the player's) and their
-  weights put on the player's joints. Written as one mesh named like the base's main shape (the base's skin meshes
-  kept). `FIT_MESH=<base mesh>` instead fits a head piece to that mesh's bounds (`FIT_PAD`, `FIT_TOP`, `FIT_FWD`): game
-  heads are about twice FO4's.
-* `blender -b --python glbshot.py -- <in.glb> <out prefix>` - front / side / back renders to check a fit.
+  set); `nif2glb.py` puts NIF shapes as they are into a glb (reference renders).
+* `fo4_to_legends.py <base.glb> <out.glb> <texture.png> <mesh name> <nif>[|<shape filter>][@<atlas tile>]...` - clothes on
+  the body: the base item exported from the game gives the player's joints; each FO4 bone segment (spine, arms, legs,
+  hand -> middle finger, each finger joint) is matched with the player's, the vertices moved with the segments they are
+  skinned to (length per segment, one thickness scale, hands their own from the knuckle spread; rotated from FO4's bind
+  pose onto the player's) and their weights put on the player's joints - fingers on the game's finger joints when it
+  has them (Z-A), else the hand (Arceus). Each NIF's shapes use their own skin space. `@0` / `@1` put two NIFs' uvs into
+  a 2-wide atlas (coat + gloves on one item). `DROP_FEET=1` leaves the outfit's shoes out (wear the game's),
+  `SKIN_NO_HANDS=1` drops the base's bare hands from its skin mesh (gloves instead), `HAND_THICK` scales hands.
+* `fo4_headgear.py <base hat.glb> <face.glb> <out.glb> <texture.png> <mesh name> <nif>...` - a helmet (+ its mask)
+  RIGIDLY on the head: one uniform scale from the game face's width (face model export), the goggle glass centred on
+  the game's eyes, every vertex on `head`. (Squeezing it into the base hat's bounds turns the face part sideways.)
+* `glbshot.py <a.glb>[,<b.glb>...] <out prefix>` - front / side / back renders (`GS_SCALE`, `GS_Z`, `GS_X`, `GS_HIDE`) to
+  compare a fit with the original before trying it in the game.
 
-Checked with a Fallout 4 duster + helmet on both games, both bodies. Converted third-party assets are for private use:
-don't publish them.
+Z-A notes: the bare hands are a gloves item (`p0_glv0000_00_barehands`): gloves go on as a gloves item built on the
+leather gloves, replacing the hands. Hair under a full helmet: the hair's colour sets pick one of four hair meshes from
+the hat's `type_hdw` option - `options = type_hdw=2` on the item picks the most compact (the `options` key sets any of
+the look's option values). Arceus has no gloves slot: gloves are part of the coat (atlas).
+
+Checked with a Fallout 4 duster, gloves and masked helmet on both games, both bodies. Converted third-party assets are
+for private use: don't publish them.

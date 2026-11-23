@@ -151,6 +151,7 @@ void item_editor(Game &g, OutfitItem &it) {
     text("Model file", it.model, ".glb / .gltf / .obj on the player's skeleton; empty: the base's model");
     text("Female fit", it.model_female, "the female body's own fit of the model (optional: else the same file for both)");
     text("Texture", it.texture, "PNG colour map for the custom model");
+    if (g.kind() == GameKind::ZA) text("Options", it.options, "the look's own option values, name=value ... (hide_hrs=1: hair hidden)");
 }
 
 }  // namespace

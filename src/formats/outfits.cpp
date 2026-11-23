@@ -62,6 +62,7 @@ bool OutfitSet::load(const std::string &ini, std::string &err) {
         else if (k == "model") it->model = v;
         else if (k == "texture") it->texture = v;
         else if (k == "model_female") it->model_female = v;
+        else if (k == "options") it->options = v;
         else if (k.size() == 6 && k.rfind("color", 0) == 0 && k[5] >= '1' && k[5] <= '4') {
             int c = k[5] - '1', r = -1, g = -1, b = -1;
             if (std::sscanf(v.c_str(), "%d %d %d", &r, &g, &b) == 3) it->rgb[c][0] = r, it->rgb[c][1] = g, it->rgb[c][2] = b;
@@ -87,6 +88,7 @@ bool OutfitSet::save(const std::string &ini, std::string &err) const {
         if (!it.model.empty()) o << "model = " << it.model << "\n";
         if (!it.texture.empty()) o << "texture = " << it.texture << "\n";
         if (!it.model_female.empty()) o << "model_female = " << it.model_female << "\n";
+        if (!it.options.empty()) o << "options = " << it.options << "\n";
     }
     std::string s = o.str();
     if (!write_file(ini, (const uint8_t *)s.data(), s.size())) { err = "can't write " + ini; return false; }

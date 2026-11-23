@@ -25,6 +25,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <sstream>
 
 #include "../fb/builder.h"
 #include "../fb/flatbuf.h"
@@ -214,7 +215,7 @@ struct BodyFiles {
 // .trmmt and the variation it used before come back
 bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, const std::string &to, const std::string &part,
                 const std::string &variation, std::string &model, std::string &trmmt, std::string &old_var,
-                std::map<std::string, int> &options, std::string &err) {
+                std::map<std::string, int> &options, std::string &err, const std::map<std::string, int> &own_opts = {}) {
     fb::Table r = fb::Table::root({b.data(), b.size()});
     std::string dir = path_dir(path);
     fb::Vec parts = r.vec(0);
@@ -246,16 +247,27 @@ bool ccdata_add(Bytes &b, const std::string &path, const std::string &from, cons
         }
         np->string(1, pv);
         std::vector<fb::NodeP> os;
+        std::set<std::string> seen;
         fb::Vec ov = pt.vec(2);
         for (uint32_t q = 0; q < ov.count && ov.fits(4); q++) {
             fb::Table o = ov.table(q);
             fb::NodeP on = fb::node();
-            on->string(0, std::string(o.string(0)));
+            std::string on_name(o.string(0));
+            on->string(0, on_name);
             int val = o.scalar<int32_t>(1);
+            if (pn == part && own_opts.count(on_name)) val = own_opts.at(on_name);  // (the item's own option values)
             if (val) on->u32(1, (uint32_t)val);
-            if (pn == part) options[std::string(o.string(0))] = val;
+            if (pn == part) options[on_name] = val, seen.insert(on_name);
             os.push_back(on);
         }
+        if (pn == part)
+            for (auto &[en, ev] : own_opts)
+                if (!seen.count(en)) {
+                    fb::NodeP on = fb::node();
+                    on->string(0, en);
+                    if (ev) on->u32(1, (uint32_t)ev);
+                    os.push_back(on);
+                }
         np->tables(2, os);
         nps.push_back(np);
     }
@@ -670,7 +682,13 @@ bool za_outfit_build(Game &g, const OutfitSet &set, OutfitResult &r, std::string
                 if (!read_orig(g, ccd, x, err)) return false;
                 cb = &(work[own(ccd)] = std::move(x));
             } else if (!get(ccd, cb)) return false;
-            if (!ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err)) return false;
+            std::map<std::string, int> extra;  // (options = "name=value ...": the look's own option values)
+            {
+                std::istringstream os_(it.options);
+                for (std::string tok; os_ >> tok;)
+                    if (size_t eq = tok.find('='); eq != std::string::npos) extra[tok.substr(0, eq)] = std::atoi(tok.c_str() + eq + 1);
+            }
+            if (!ccdata_add(*cb, ccd, ccd_var, cc_var, K.code, tag, model, trmmt, old_var, opts, err, extra)) return false;
             std::string mdir = path_dir(model), mstem = model.substr(mdir.size(), model.size() - mdir.size() - 6);
             // (a custom model: its own .trmdl / .trmsh / .trmbf / .trmmt beside the base's in its folder - "<name>_<tag>.<ext>" -
             // sharing the skeleton and the textures; a model folder of its own never loads)
