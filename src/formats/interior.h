@@ -51,4 +51,11 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
 bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy_of, const InteriorDoor &d, Bytes &out, std::string &log,
                  std::string &err);
 
+// The map a door scene belongs to ("world/ik_scene/field/area/<map>/sub_scene/..." -> "<map>"; "" when not such a path)
+std::string za_door_map(const std::string &scene_path);
+// A mod's maps.ini (mods/<mod>/maps.ini): "<map> = <outside map> x y z yaw" - where to stand outside the door into each of its
+// maps (in front of door d, which stands in map `at`, facing away from it). The runtime keeps these, and puts a save made inside
+// a map whose mod is gone there (ZARecomp runtime/savefix.c). The line for d.to_map replaced, others kept.
+bool maps_ini_set(const std::string &path, const InteriorDoor &d, const std::string &at, std::string &err);
+
 }  // namespace ls

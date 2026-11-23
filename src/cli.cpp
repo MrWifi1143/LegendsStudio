@@ -2447,6 +2447,12 @@ int main(int argc, char **argv) {
         if (!za_add_door(g, argv[a + 2], argv[a + 3], d, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (!g.put_mod_file(argv[a + 2], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s  %s (%zu bytes)\n", log.c_str(), argv[a + 2], out.size());
+        if (!mod.empty()) {  // (the mod's maps.ini: where to stand outside this map's door - the runtime's way out of a save made inside
+            // the map when the mod is gone)
+            std::string at = za_door_map(argv[a + 2]), mi = mod + "/../maps.ini";
+            if (!at.empty() && maps_ini_set(mi, d, at, err)) std::printf("  %s: %s\n", mi.c_str(), d.to_map.c_str());
+            else if (!at.empty()) std::fprintf(stderr, "%s: %s\n", mi.c_str(), err.c_str());
+        }
     } else if (cmd == "colscan") {  // colscan [path part] [max files]: the collision components of every scene / template (research)
         g.names().load_list(names_default());
         g.refresh_names();

@@ -1,6 +1,8 @@
 #include "interior.h"
 
 #include <algorithm>
+#include <cmath>
+#include <fstream>
 #include <cstring>
 #include <map>
 #include <set>
@@ -413,6 +415,41 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
     std::snprintf(ln, sizeof ln, "  area %s: model %s, %zu collision boxes, way out %s -> %s %s\n", s.map.c_str(), s.model.c_str(), s.boxes.size(),
                   s.exit.name.c_str(), s.exit.to_map.c_str(), s.exit.to_door.c_str());
     log += ln;
+    return true;
+}
+
+std::string za_door_map(const std::string &scene_path) {
+    const std::string pre = "world/ik_scene/field/area/";
+    if (scene_path.compare(0, pre.size(), pre)) return "";
+    size_t e = scene_path.find('/', pre.size());
+    if (e == std::string::npos || scene_path.compare(e, 11, "/sub_scene/")) return "";
+    return scene_path.substr(pre.size(), e - pre.size());
+}
+
+bool maps_ini_set(const std::string &path, const InteriorDoor &d, const std::string &at, std::string &err) {
+    std::vector<std::string> keep;
+    {
+        std::ifstream in(path);
+        for (std::string ln; std::getline(in, ln);) {
+            size_t a = ln.find_first_not_of(" \t"), eq = ln.find('=');
+            if (a != std::string::npos && eq != std::string::npos && ln[a] != '#') {
+                std::string k = ln.substr(a, eq - a);
+                k.erase(k.find_last_not_of(" \t") + 1);
+                if (k == d.to_map) continue;
+            }
+            keep.push_back(ln);
+        }
+    }
+    if (keep.empty()) keep.push_back("# Legends Studio: where to stand outside the door into each of this mod's maps (<map> = <outside map> x y z yaw).");
+    float h = d.yaw * 3.14159265f / 180.f;  // (the door's ExitPoint, in front of it: its own +z turned by its yaw)
+    float x = d.pos[0] + d.exit_point[0] * std::cos(h) + d.exit_point[2] * std::sin(h);
+    float z = d.pos[2] - d.exit_point[0] * std::sin(h) + d.exit_point[2] * std::cos(h);
+    char ln[256];
+    std::snprintf(ln, sizeof ln, "%s = %s %.3f %.3f %.3f %.2f", d.to_map.c_str(), at.c_str(), x, d.pos[1] + d.exit_point[1], z, d.yaw);
+    keep.push_back(ln);
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) { err = "can't write"; return false; }
+    for (const std::string &l : keep) out << l << "\n";
     return true;
 }
 
