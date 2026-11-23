@@ -125,6 +125,13 @@ builds the face tree and a cluster graph (groups of ~20 faces, costs = the walk 
 
 `in`: a .glb / .gltf / .obj / .trcol, or a .json list of solid boxes; with `--mod`, `out` is the game path the file goes to.
 `navexport <.trnm> <out.obj>` writes any navmesh's faces as an OBJ; `interior ... navmesh=<file.trnm>` uses a made one.
+Erosion is 0.1 m by default, as the games' own navmeshes (their `erosionRadius`, written as used): the runtime keeps each
+character off the edges by its own size, and more erosion made people hook round corners. Long outline edges are split at
+3 m (`edge=`). Checked in Z-A: script people sent by `walk_to` walk round gm_flatgrass's central block and the cafe's
+counter and tables by the game's navigation. (A person starting right by a corner first heads at it and backs off - the
+game's own steering; it does the same on Hotel Z's lobby navmesh.) Lua-made Z-A Pokemon take no move commands at all, so
+Pokemon pathing wasn't shown.
+
 A big map (gm_flatgrass, 800 m) gets 0.4 m voxels (Recast's watershed gives up past ~3000 cells a side); `seed=` keeps
 only the floor reached from where people are (not box tops or the sky's roof).
 
@@ -148,6 +155,9 @@ as a copy of the photo studio (`ha_area00_s09`):
   (the game opens that pack for every area and keeps the player on its navmesh): generated from the collision
   (*Navigation meshes* above; `navagent=radius,height,climb,slope`, `navobj=<file.obj>`), or `nav=rect` for the old one
   rectangle over the room (`navrect`);
+- stair ramps in its collision: Arceus's player doesn't step up 0.25 m risers, so every rise up to the climb height gets a
+  30 degree ramp laid on its step edges (`navgen_step_ramps`, a 0.1 m grid; walls and real slopes get none; `ramps=0`:
+  none) - checked in game: up the test room's stairs to their platform;
 - two doors (`pladooradd`): the way in standing in the outside area at x y z facing yaw, the way out where the studio's
   stands (`exit=` is that spot in the glTF's frame; you come out facing +x).
 
