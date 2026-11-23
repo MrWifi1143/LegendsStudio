@@ -2425,6 +2425,16 @@ int main(int argc, char **argv) {
         bool ok = za_area_settings(g, map, copy, kv, log, err);
         std::printf("%s", log.c_str());
         if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "room" && argc - a > 2) {  // --mod <dir> room <room.json>: a whole new room (formats/interior.h za_room_build;
+        // docs/interiors.md "Room files")
+        Bytes jb;
+        Json js;
+        std::string jp = argv[a + 2], log;
+        if (!read_file(jp, jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "%s: %s\n", jp.c_str(), err.c_str()); return 1; }
+        size_t sl = jp.rfind('/');
+        bool ok = za_room_build(g, js, sl == std::string::npos ? "." : jp.substr(0, sl), log, err);
+        std::printf("%s", log.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     } else if (cmd == "interior" && argc - a > 11) {  // --mod <dir> interior <map> <model.trmdl> <boxes.json> x y z yaw <to map> <to door> <door name> [full]:
         // a new interior's scenes (formats/interior.h): the model, collision boxes ([{"min":[x,y,z],"max":[x,y,z]}] in the map's frame),
         // its way out standing at x y z facing yaw (where the player arrives); register the map with sceneareaadd

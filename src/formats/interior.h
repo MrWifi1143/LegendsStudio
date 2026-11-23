@@ -38,6 +38,11 @@ struct InteriorDoor {
     bool entrance = true;          // its tag InteractDoor#IsEntrance=1 (into a building) / 0 (the way out)
     float exit_point[3] = {0, 0, 2.0f};  // where the player is put coming through it (its own frame: +z in front)
 };
+struct InteriorProp {
+    std::string model;               // any static .trmdl (field/model/...: the game's props, or one of the mod's own)
+    float pos[3] = {0, 0, 0}, yaw = 0, scale = 1;  // (its own origin there; yaw in degrees)
+    bool solid = false;              // a solid box around it (its bounds, turned by yaw)
+};
 struct InteriorSpec {
     std::string map;               // new area name ("t1_lzfg")
     std::string model;             // its .trmdl (za_interior_model)
@@ -45,6 +50,8 @@ struct InteriorSpec {
     InteriorDoor exit;             // the way out
     bool half_extents = false;     // (the box component's size: false = full size, as the game reads it - checked in game)
     std::vector<std::string> extra_models;  // more models placed at the origin (the outdoor sky: field/model/env/sky/sky1/sky1.trmdl)
+    std::vector<InteriorDoor> doors;         // more doors in the map (to other maps: room A <-> room B)
+    std::vector<InteriorProp> props;         // models placed in the map
 };
 bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<std::string, Bytes>> &files, std::string &log, std::string &err);
 // a door added to a map's door scene (a copy of one of its doors, `copy_of`): the scene's new bytes
@@ -70,6 +77,13 @@ bool za_area_settings(Game &g, const std::string &map, const std::string &copy_o
                       std::string &log, std::string &err);
 // the values the game's own rows use for a setting (music, ambience, time, light, weather): "value (rows...)" lines
 std::vector<std::string> za_area_values(Game &g, const std::string &what, std::string &err);
+
+// A whole room from one description (the Room Builder's file, docs/interiors.md "Room files"): its model (a glTF / GLB
+// imported as interiormodel does, or a .trmdl the game or the mod has), its settings (za_area_settings), its scenes with
+// collision boxes, props and doors (za_interior_scenes), the doors into it in other maps (za_add_door) and maps.ini - all
+// into the mod. `dir`: where the file's relative paths start. log: what was made.
+struct Json;
+bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err);
 
 // The map a door scene belongs to ("world/ik_scene/field/area/<map>/sub_scene/..." -> "<map>"; "" when not such a path)
 std::string za_door_map(const std::string &scene_path);

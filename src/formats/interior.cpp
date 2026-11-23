@@ -17,6 +17,7 @@
 #include "importer.h"
 #include "model.h"
 #include "texture.h"
+#include "../core/json.h"
 
 namespace ls {
 
@@ -349,6 +350,11 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
     gim.label = "---- Default ----", gim.has_label = true;
     gim.flag = 1, gim.has_flag = true;
     gim.entries.push_back(std::move(door)), gim.has_entries = true;
+    for (const InteriorDoor &d : s.doors) {  // (more doors: copies of the same template)
+        SceneNode more = *dsrc;
+        if (!make_door(more, d, err)) return false;
+        gim.entries.push_back(std::move(more));
+    }
     files.emplace_back(gim_path, gim.write());
     // ---- the area: the template's layout, its own content
     SceneTree t, boxes;
@@ -378,7 +384,22 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                 for (SceneNode &k : o.kids) nested_set_string(k.data, 0, s.extra_models[x]), nested_set_string(k.data, 1, s.map + "_extra_ModelComponentT");
                 es.push_back(std::move(o));
             }
-            es.insert(es.end() - (long)s.extra_models.size() - 0, std::move(m));
+            for (size_t x = 0; x < s.props.size(); x++) {  // (props: copies of the model object, placed)
+                const InteriorProp &p = s.props[x];
+                SceneNode o = m;
+                char nm[64];
+                std::snprintf(nm, sizeof nm, "%s_prop%03zu", s.map.c_str(), x);
+                nested_set_string(o.data, 0, nm);
+                o.id = fnv1a64(std::string("lz_prop_") + nm);
+                for (SceneNode &k : o.kids) nested_set_string(k.data, 0, p.model), nested_set_string(k.data, 1, std::string(nm) + "_ModelComponentT");
+                float sc[3] = {p.scale, p.scale, p.scale}, rot[3] = {0, p.yaw * 3.14159265f / 180.f, 0};
+                if (!set_floats(o.data, {1, 0}, sc, 3) || !set_floats(o.data, {1, 1}, rot, 3) || !set_floats(o.data, {1, 2}, p.pos, 3)) {
+                    err = "the prop's place can't be set (the model object has no transform)";
+                    return false;
+                }
+                es.push_back(std::move(o));
+            }
+            es.insert(es.end() - (long)s.extra_models.size() - (long)s.props.size(), std::move(m));
         }
     }
     if (es.empty()) { err = "the template area has no model object"; return false; }
@@ -543,8 +564,13 @@ bool za_area_settings(Game &g, const std::string &map, const std::string &copy_o
         else if (k == "start") {
             float p[4] = {0, 0, 0, 0};
             if (std::sscanf(v.c_str(), "%f,%f,%f,%f", &p[0], &p[1], &p[2], &p[3]) < 3) { err = "start=x,y,z[,yaw]"; return false; }
-            const char *ax[3] = {"x", "y", "z"};
-            for (int i = 0; i < 3; i++) raw.push_back({std::string("defaultStartPosition/") + ax[i], std::to_string(p[i])});
+            fb::DVal *sv = doc.at(at + "defaultStartPosition");  // (a struct: its 12 bytes)
+            if (!sv || sv->kind != fb::DVal::Struct || sv->raw.size() < 12) { err = "the row has no defaultStartPosition"; return false; }
+            std::memcpy(sv->raw.data(), p, 12);
+            doc.reshaped = true;
+            char b[80];
+            std::snprintf(b, sizeof b, "  defaultStartPosition = %.2f %.2f %.2f\n", p[0], p[1], p[2]);
+            log += b;
             raw.push_back({"defaultStartYaw", std::to_string(p[3])});
         } else raw.push_back({k, v});
     }
@@ -578,6 +604,166 @@ std::vector<std::string> za_area_values(Game &g, const std::string &what, std::s
         out.push_back(l + (rows.size() > 6 ? " ...)" : ")"));
     }
     return out;
+}
+
+namespace {
+bool vec3(const Json &j, float out[3]) {
+    if (j.size() < 3) return false;
+    for (int k = 0; k < 3; k++) out[k] = (float)j[(size_t)k].number();
+    return true;
+}
+std::string rel_to(const std::string &dir, const std::string &p) {
+    if (p.empty() || p[0] == '/' || dir.empty()) return p;
+    return dir + "/" + p;
+}
+bool door_of(const Json &j, InteriorDoor &d, std::string &err) {
+    d.name = j["name"].string(), d.to_map = j["to_map"].string(), d.to_door = j["to_door"].string();
+    if (!vec3(j["pos"], d.pos) || d.name.empty() || d.to_map.empty() || d.to_door.empty()) {
+        err = "a door needs name, pos [x,y,z], to_map and to_door";
+        return false;
+    }
+    d.yaw = (float)j["yaw"].number();
+    if (j.has("open")) d.open_cmd = j["open"].string();
+    if (j.has("close")) d.close_cmd = j["close"].string();
+    if (j.has("exit_point")) vec3(j["exit_point"], d.exit_point);
+    return true;
+}
+}  // namespace
+
+bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
+    InteriorSpec sp;
+    sp.map = room["map"].string();
+    if (sp.map.empty()) { err = "the room has no \"map\" (its name: a mod-unique prefix, e.g. t1_lzroom)"; return false; }
+    // ---- the model
+    const std::string base = room.has("base") ? room["base"].string() : "field/model/t1/t1_i/t1_i003/t1_i003.trmdl";
+    std::string tag = room.has("tag") ? room["tag"].string() : sp.map.substr(sp.map.find('_') + 1);
+    if (room.has("model") && !room["model"].string().empty()) {
+        std::string m = room["model"].string();
+        if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
+        else {
+            InteriorModel im;
+            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err)) { err = "the model: " + err; return false; }
+            for (auto &[path, data] : im.files)
+                if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
+            sp.model = im.trmdl;
+            log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
+        }
+    } else { err = "the room has no \"model\" (a .glb / .gltf, or a .trmdl)"; return false; }
+    // ---- collision boxes ([{min, max}] here or in a file)
+    Json cj;
+    const Json *col = &room["collision"];
+    if (room["collision"].type == Json::Str) {
+        Bytes jb;
+        if (!read_file(rel_to(dir, room["collision"].string()), jb) || !Json::parse(std::string(jb.begin(), jb.end()), cj, err)) {
+            err = "the collision file: " + err;
+            return false;
+        }
+        col = &cj;
+    }
+    for (size_t i = 0; i < col->size(); i++) {
+        float lo[3], hi[3];
+        if (!vec3((*col)[i]["min"], lo) || !vec3((*col)[i]["max"], hi)) { err = "a collision box needs min and max"; return false; }
+        sp.boxes.push_back({lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
+    }
+    // ---- doors: the way out (where the player arrives), more doors, props, sky
+    if (!door_of(room["exit"], sp.exit, err)) { err = "exit: " + err; return false; }
+    for (size_t i = 0; i < room["doors"].size(); i++) {
+        InteriorDoor d;
+        if (!door_of(room["doors"][i], d, err)) return false;
+        d.entrance = room["doors"][i].has("entrance") ? room["doors"][i]["entrance"].b : false;
+        sp.doors.push_back(d);
+    }
+    for (size_t i = 0; i < room["props"].size(); i++) {
+        const Json &pj = room["props"][i];
+        InteriorProp p;
+        p.model = pj["model"].string();
+        if (p.model.empty() || !vec3(pj["pos"], p.pos)) { err = "a prop needs model and pos"; return false; }
+        p.yaw = (float)pj["yaw"].number(), p.scale = (float)pj["scale"].number(1), p.solid = pj["solid"].b;
+        Model md;  // (pos = where its bottom's middle stands: the games' props are often modelled where they stood in their map)
+        if (!load_model(g, p.model, md, err)) { err = p.model + ": " + err; return false; }
+        float c = std::cos(p.yaw * 3.14159265f / 180.f), s = std::sin(p.yaw * 3.14159265f / 180.f);
+        if (!pj["origin"].b) {
+            float mx = (md.lo[0] + md.hi[0]) / 2 * p.scale, my = md.lo[1] * p.scale, mz = (md.lo[2] + md.hi[2]) / 2 * p.scale;
+            float want[3] = {p.pos[0], p.pos[1], p.pos[2]};
+            p.pos[0] = want[0] - (mx * c + mz * s), p.pos[1] = want[1] - my, p.pos[2] = want[2] - (-mx * s + mz * c);
+        }
+        if (p.solid) {  // (its bounds turned by yaw, as an axis box: the four corners' extent)
+            float lo[3] = {1e9f, md.lo[1] * p.scale + p.pos[1], 1e9f}, hi[3] = {-1e9f, md.hi[1] * p.scale + p.pos[1], -1e9f};
+            for (float x : {md.lo[0], md.hi[0]})
+                for (float z : {md.lo[2], md.hi[2]}) {
+                    float wx = p.pos[0] + p.scale * (x * c + z * s), wz = p.pos[2] + p.scale * (-x * s + z * c);
+                    lo[0] = std::min(lo[0], wx), hi[0] = std::max(hi[0], wx), lo[2] = std::min(lo[2], wz), hi[2] = std::max(hi[2], wz);
+                }
+            sp.boxes.push_back({lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
+        }
+        sp.props.push_back(p);
+    }
+    if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
+    // ---- settings (the row: a copy of t1_i003's - a room - unless it says otherwise)
+    std::vector<std::pair<std::string, std::string>> kv = {{"fastTravelFlagId", ""}};
+    std::string copy = "t1_i003";
+    const Json &st = room["settings"];
+    for (const auto &[k, v] : st.obj) {
+        std::string val = v.type == Json::Str ? v.str : v.type == Json::Bool ? (v.b ? "1" : "0") : v.type == Json::Num ? std::to_string(v.num) : "";
+        if (v.type == Json::Num && v.num == (double)(long long)v.num) val = std::to_string((long long)v.num);
+        if (k == "copy") copy = val;
+        else kv.push_back({k, val});
+    }
+    if (!st.has("start")) {  // (its default start: where the way out puts the player)
+        char b[96];
+        float h = sp.exit.yaw * 3.14159265f / 180.f;
+        std::snprintf(b, sizeof b, "%.3f,%.3f,%.3f,%.1f", sp.exit.pos[0] + sp.exit.exit_point[2] * std::sin(h), sp.exit.pos[1],
+                      sp.exit.pos[2] + sp.exit.exit_point[2] * std::cos(h), sp.exit.yaw);
+        kv.push_back({"start", b});
+    }
+    if (!za_area_settings(g, sp.map, copy, kv, log, err)) { err = "settings: " + err; return false; }
+    // ---- scenes
+    std::vector<std::pair<std::string, Bytes>> files;
+    if (!za_interior_scenes(g, sp, files, log, err)) return false;
+    for (auto &[path, data] : files)
+        if (!g.put_mod_file(path, path, data, err)) { err = path + ": " + err; return false; }
+    // ---- the doors into it, in other maps' door scenes (maps.ini: where to stand outside it)
+    std::string mi = g.mod().empty() ? "" : g.mod() + "/../maps.ini";
+    for (size_t i = 0; i < room["entrances"].size(); i++) {
+        const Json &ej = room["entrances"][i];
+        InteriorDoor d;
+        d.name = ej["name"].string(), d.to_map = sp.map, d.to_door = ej.has("to_door") ? ej["to_door"].string() : sp.exit.name;
+        if (!vec3(ej["pos"], d.pos) || d.name.empty() || ej["scene"].string().empty()) { err = "an entrance needs scene, name, pos"; return false; }
+        d.yaw = (float)ej["yaw"].number();
+        if (ej.has("open")) d.open_cmd = ej["open"].string();
+        if (ej.has("close")) d.close_cmd = ej["close"].string();
+        std::string scene = ej["scene"].string(), like = ej.has("copy_of") ? ej["copy_of"].string() : "";
+        g.names().add(scene), g.refresh_names();
+        if (like.empty()) {  // (the first door of that scene)
+            SceneTree t;
+            if (!read_scene(g, scene, t, err)) return false;
+            for (const SceneNode &n : t.entries)
+                if (n.type == "trinity_ObjectTemplate" && like.empty()) {
+                    fb::Table r = fb::Table::root(fb::Buf{n.data.data(), n.data.size()});
+                    std::string nm(r.string(0));
+                    if (nm.rfind("mj_", 0) == 0) like = nm;
+                }
+            if (like.empty()) { err = scene + " has no door to copy"; return false; }
+        }
+        Bytes out;
+        if (!za_add_door(g, scene, like, d, out, log, err) || !g.put_mod_file(scene, scene, out, err)) return false;
+        std::string at = za_door_map(scene);
+        if (!mi.empty() && !at.empty() && !maps_ini_set(mi, d, at, err)) return false;
+    }
+    if (!mi.empty() && !sp.doors.empty()) {  // (a door here into another new map - room A <-> room B: that map's line, standing here)
+        Bytes base_rows;
+        std::string e2;
+        read_orig(g, kAreaTable, base_rows, e2);
+        std::string rows(base_rows.begin(), base_rows.end());
+        for (const InteriorDoor &d : sp.doors) {
+            std::string z = d.to_map;
+            z.push_back('\0');
+            bool game_map = rows.find(std::string(1, '\0') + z) != std::string::npos || rows.find(z) != std::string::npos;
+            if (!game_map && !maps_ini_set(mi, d, sp.map, err)) return false;
+        }
+    }
+    if (!mi.empty()) log += "maps.ini: " + mi + "\n";
+    return true;
 }
 
 }  // namespace ls
