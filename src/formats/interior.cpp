@@ -113,6 +113,29 @@ bool set_option(Bytes &tr, uint32_t mi, const std::string &name, const std::stri
 
 // material `mi`'s int parameter `name` (field 9: [{0 name, 1 value}]) set: in place when its value is stored, else (a default 0
 // is left out) a new entry {name, value} appended to the buffer and the list's slot pointed at it (offsets point forward)
+// material `mi`'s value `name` set in place: a float (list 4), a vector of 4 (list 7) or an int (list 9) that the file stores
+// (n values: 1 or 4); false when the material has no stored value of that name
+bool set_param(Bytes &tr, uint32_t mi, const std::string &name, const float *v, int n) {
+    fb::Table r = fb::Table::root({tr.data(), tr.size()});
+    fb::Vec mats = r.vec(1);
+    if (mi >= mats.count || !mats.fits(4)) return false;
+    for (int list : {4, 7, 9}) {
+        fb::Vec l = mats.table(mi).vec(list);
+        for (uint32_t k = 0; k < l.count && l.fits(4); k++) {
+            fb::Table t = l.table(k);
+            if (std::string(t.string(0)) != name) continue;
+            uint16_t fo = t.field_off(1);
+            size_t bytes = list == 7 ? 16 : 4;
+            if (!fo || t.pos + fo + bytes > tr.size()) return false;
+            if (list == 9) { int32_t iv = (int32_t)std::lround(v[0]); std::memcpy(tr.data() + t.pos + fo, &iv, 4); return true; }
+            if (list == 7 && n < 4) return false;
+            std::memcpy(tr.data() + t.pos + fo, v, bytes);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t value) {
     fb::Table r = fb::Table::root({tr.data(), tr.size()});
     fb::Vec mats = r.vec(1);
@@ -208,7 +231,13 @@ static fb::NodeP deep_copy(const fb::NodeP &n) {
 // name. The file is written again from its tables (fb/raw.h), laid out as the game's own. (Copies drew their template's
 // textures in game until every new texture got a name of its own inside its BNTX: bntx_rename.) Material table: {0 name, 1 [shader {0 name, 1 [option {0 name, 1 value}]}], 2 [texture {0 slot, 1 file, 2 index}],
 // 3 [sampler (numbers)], 4-12 [{0 name, 1 value}] parameter lists, 13 / 14 tables, 15 render type}.
-static bool trmtr_clone(Bytes &tr, const std::vector<std::pair<uint32_t, std::string>> &clones, std::string &err) {
+struct MtrCopy {
+    uint32_t from;            // the template's index
+    std::string name;         // the copy's name
+    const Bytes *src = nullptr;  // (the template's .trmtr when it's another file's - a game water material: its textures' paths are
+                                 // relative to its folder, ../../../../share_tex/..., the same from every field/model/<a>/<b>/<c>/)
+};
+static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::string &err) {
     if (clones.empty()) return true;
     static const fb::RawShape shape = [] {
         fb::RawShape opt, shader, tex, named, mat, r;
@@ -227,9 +256,23 @@ static bool trmtr_clone(Bytes &tr, const std::vector<std::pair<uint32_t, std::st
     fb::Field *mats = fb::raw_field(*r, 1);
     if (!mats) { err = "no materials"; return false; }
     size_t n0 = mats->tables.size();
-    for (auto &[ti, name] : clones) {
-        if (ti >= n0) { err = "no material " + std::to_string(ti); return false; }
-        fb::NodeP c = deep_copy(mats->tables[ti]);
+    std::map<const Bytes *, fb::NodeP> others;  // (other files' material lists)
+    for (const MtrCopy &mc : clones) {
+        const std::vector<fb::NodeP> *from = &mats->tables;
+        if (mc.src) {
+            fb::NodeP &o = others[mc.src];
+            if (!o) {
+                fb::Table sr = fb::Table::root({mc.src->data(), mc.src->size()});
+                if (!sr.ok) { err = "the template material file isn't one"; return false; }
+                o = fb::raw_read(sr, shape);
+            }
+            fb::Field *om = fb::raw_field(*o, 1);
+            if (!om) { err = "the template material file has no materials"; return false; }
+            from = &om->tables;
+        }
+        if (mc.from >= (mc.src ? from->size() : n0)) { err = "no material " + std::to_string(mc.from); return false; }
+        const std::string &name = mc.name;
+        fb::NodeP c = deep_copy((*from)[mc.from]);
         fb::Field nf;
         nf.kind = fb::Field::String, nf.id = 0, nf.str = name;
         fb::raw_set(*c, nf);
@@ -242,9 +285,19 @@ static bool trmtr_clone(Bytes &tr, const std::vector<std::pair<uint32_t, std::st
 bool za_interior_model(Game &g, const std::string &base, const std::string &glb, const std::string &tag, InteriorModel &out,
                        std::string &err, const BakeSettings *bake, const std::vector<BakeOccluder> *occluders, int per_model,
                        const InteriorTextures &topt) {
-    out = InteriorModel();
     ImportScene sc;
     if (glb != "-" && !load_fbx_or_import(glb, sc, err)) return false;
+    return za_interior_model(g, base, glb == "-" ? nullptr : &sc, tag, out, err, bake, occluders, per_model, topt);
+}
+
+bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const std::string &tag, InteriorModel &out,
+                       std::string &err, const BakeSettings *bake, const std::vector<BakeOccluder> *occluders, int per_model,
+                       const InteriorTextures &topt) {
+    out = InteriorModel();
+    ImportScene none_;
+    ImportScene &sc = scp ? *scp : none_;
+    const bool have = scp != nullptr;
+    std::map<std::string, Bytes> foreign_files;  // (other models' .trmtr: topt.foreign's templates)
     BakeSettings bake_own;
     if (bake) bake_own = *bake;
     // the base's materials: its opaque ones (slots a glTF material named after one goes to) and those with a light map
@@ -299,11 +352,11 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
     size_t ncut = 0;
     std::map<std::string, std::string> clone_of;  // (new material -> its template)
     std::vector<std::string> order;               // (the file's materials, by their names in the game, in order)
-    if (glb != "-") {
+    if (have) {
         std::map<std::string, std::string> to;
         for (const ImportPrim &p : sc.prims) {
             if (to.count(p.material)) continue;
-            bool own = std::find(slots.begin(), slots.end(), p.material) != slots.end();
+            bool own = std::find(slots.begin(), slots.end(), p.material) != slots.end() || topt.foreign.count(p.material);
             std::string nn = own || tpl.empty() ? p.material : clone_name(tag, clone_of.size(), p.material);
             if (!own && !tpl.empty()) {
                 bool cut = alpha_of.count(p.material) && alpha_of[p.material] > 0;
@@ -330,7 +383,7 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
     // the light baked (the prims get their light map uvs before the import writes them)
     Bytes lightmap;
     if (bake) {
-        if (glb == "-") { err = "a bake needs the room's own model (a glTF)"; return false; }
+        if (!have) { err = "a bake needs the room's own model (a glTF)"; return false; }
         BakeOutput bo;
         static const std::vector<BakeOccluder> none;
         if (!light_bake(sc, [&](const std::string &m) { return takes.count(m) > 0; }, occluders ? *occluders : none, bake_own, bo, err)) {
@@ -443,7 +496,7 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         ImportOptions opt;
         opt.new_parts = true;
         ImportResult ir;
-        if (glb != "-") {  // ("-": the base's own geometry - a renamed copy of the model)
+        if (have) {  // (none: the base's own geometry - a renamed copy of the model)
             if (!import_model(g, base, part, opt, ir, err)) return false;
         }
         part.prims.clear(), part.prims.shrink_to_fit();
@@ -490,9 +543,22 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
                 fb::Vec mats = r.vec(1);
                 std::map<std::string, uint32_t> at;
                 for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) at[std::string(mats.table(i).string(0))] = i;
-                std::vector<std::pair<uint32_t, std::string>> cl;
+                std::vector<MtrCopy> cl;
                 for (const std::string &m : groups[gi])
                     if (clone_of.count(m) && at.count(clone_of[m])) cl.push_back({at[clone_of[m]], m});
+                // (materials from other files - topt.foreign: copies of a game material, its textures its own as they are)
+                for (const std::string &m : groups[gi]) {
+                    auto f = topt.foreign.find(m);
+                    if (f == topt.foreign.end() || at.count(m) || mi_) continue;
+                    Bytes &src = foreign_files[f->second.first];
+                    if (src.empty() && !read_orig(g, f->second.first, src, err)) return false;
+                    fb::Table sr = fb::Table::root({src.data(), src.size()});
+                    fb::Vec sm = sr.vec(1);
+                    uint32_t k = 0;
+                    while (k < sm.count && sm.fits(4) && std::string(sm.table(k).string(0)) != f->second.second) k++;
+                    if (k >= sm.count) { err = f->second.first + " has no material " + f->second.second; return false; }
+                    cl.push_back({k, m, &src});
+                }
                 if (!trmtr_clone(tr, cl, err)) { err = mt + ": " + err; return false; }
             }
             fb::Table r = fb::Table::root({tr.data(), tr.size()});
@@ -551,6 +617,15 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
                 if (!set_option(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s option " + j.slot + " can't be set"; return false; }
                 else nopt++;
             if (nopt) out.log += "  " + std::to_string(nopt) + " materials: EnableLightMap = False\n";
+            if (!topt.params.empty()) {  // (values set on every material of the group: a room's "water": {"params": {...}})
+                fb::Table r2 = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec ms = r2.vec(1);
+                for (uint32_t i = 0; i < ms.count && ms.fits(4); i++) {
+                    if (!here.count(std::string(ms.table(i).string(0)))) continue;
+                    for (auto &[pn, pv] : topt.params)
+                        if (!set_param(tr, i, pn, pv.data(), (int)pv.size())) out.log += "  (" + pn + ": not a stored value of the material - left)\n";
+                }
+            }
             if (bake && bake_own.cast_shadows) {  // (the baked room casts the game's real-time shadows too: people in its shade get shaded)
                 int n = 0;
                 for (const Job &j : jobs)
@@ -897,7 +972,48 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                 }
             if (!s.mesh_col.empty() && cols.size() != 2) { err = "the template area's model object lacks its two mesh collisions"; return false; }
             kids.insert(kids.end(), cols.begin(), cols.end());
+            SceneNode model_obj = m;  // (as the template had it: the water object is made from it)
             m.kids = std::move(kids);
+            if (!s.water_model.empty() || !s.water_col.empty()) {  // (the water: an object of its own, its model and the surface on layer 2 - as the game's
+                // ponds and rivers are placed: t1_rose_water's object, {ModelComponent, CollisionComponent {shape 4, its _col, layer 2}})
+                SceneNode o = model_obj;
+                nested_set_string(o.data, 0, s.map + "_water");
+                o.id = fnv1a64("lz_water_" + s.map);
+                std::vector<SceneNode> wk;
+                bool col_done = s.water_col.empty();
+                for (SceneNode &k : o.kids)
+                    if (k.type == "trinity_ModelComponent") {
+                        if (s.water_model.empty()) continue;
+                        nested_set_string(k.data, 0, s.water_model);
+                        nested_set_string(k.data, 1, s.map + "_water_ModelComponentT");
+                        wk.push_back(k);
+                    } else if (k.type == "trinity_CollisionComponent") {
+                        fb::Table r = fb::Table::root(fb::Buf{k.data.data(), k.data.size()});
+                        fb::Table sh = r.ok ? r.table(1) : r;
+                        if (sh.ok && sh.field_off(6) && sh.scalar<uint32_t>(6) == 18 && !s.water_wall_col.empty()) {  // (the wall: layer 18)
+                            SceneNode kc = k;
+                            if (!nested_set_string_at(kc.data, {1, 1, 0}, s.water_wall_col) || !nested_set_string_at(kc.data, {1, 9}, s.map + "_water_wall_col")) {
+                                err = "the water's wall can't be set";
+                                return false;
+                            }
+                            wk.push_back(std::move(kc));
+                            continue;
+                        }
+                        if (col_done || !sh.ok || sh.scalar<uint32_t>(6) != 1 || !sh.field_off(6)) continue;
+                        SceneNode kc = k;
+                        uint32_t two = 2;
+                        if (!nested_set_string_at(kc.data, {1, 1, 0}, s.water_col) || !nested_set_string_at(kc.data, {1, 9}, s.map + "_water_col") ||
+                            !set_floats(kc.data, {1, 6}, (const float *)&two, 1)) {
+                            err = "the water's collision can't be set";
+                            return false;
+                        }
+                        wk.push_back(std::move(kc));
+                        col_done = true;
+                    }
+                if (!col_done) { err = "the template area's model object has no layer 1 mesh collision to copy for the water"; return false; }
+                o.kids = std::move(wk);
+                es.push_back(std::move(o));
+            }
             for (size_t x = 0; x < s.extra_models.size(); x++) {  // (copies of the model object with another model)
                 SceneNode o = m;
                 nested_set_string(o.data, 0, s.map + "_extra" + std::to_string(x));
@@ -1286,6 +1402,151 @@ static const char *za_minimap_lua_tail =
     "  draw.text(\"N\", cx, cy - rad + 4 * s, {size = 18 * s, color = \"white\", align = \"center\", shadow = true})\n"
     "end)\n";
 
+// ------------------------------------------------------------------ water
+// The game's water: a Water shader material (waves, flow, foam, depth fade, refraction, screen space reflections) on its own
+// model (t1_rose_water, t1_blue_water...: vertex colours - red the foam mask, alpha the opacity), and a mesh collision of the
+// surface on layer 2 with attr_mizu_ike (ponds, lakes, fountains, the sea) or attr_mizu_kawa (rivers) - checked in
+// world/ik_scene/field/unity_output (every water object is that pair).
+bool water_material(const std::string &name, std::string &kind) {
+    std::string n = name;
+    for (char &c : n) c = (char)std::tolower((unsigned char)c);
+    if (n.rfind("water", 0) != 0) return false;
+    if (n.size() == 5 || n[5] == '.' || n[5] == '-') { kind.clear(); return true; }  // ("water", Blender's "water.001")
+    if (n[5] != '_') return false;
+    kind = n.substr(6);
+    size_t d = kind.find('.');
+    if (d != std::string::npos) kind.resize(d);
+    return true;
+}
+
+bool za_water_kind(Game &g, const std::string &name, WaterKind &out, std::string &err) { return water_kind(g, name, out, err); }
+
+bool water_kind(Game &g, const std::string &name, WaterKind &out, std::string &err) {
+    if (g.kind() == GameKind::Arceus) {  // (Arceus: UVs over the whole surface 0..1, the material's UVScaleOffset tiles it - uv_scale
+        // = 1 / the game model's size keeps its tiling; surfaces attribute_water / attribute_pond)
+        static const std::string pk = "bin/field/model/pack/";
+        static const std::map<std::string, WaterKind> kinds = {
+            {"pond", {pk + "ground_area01_s01_water01.trmtr", "ground_area01_s01_water01_01", "attribute_water", 1 / 30.f}},
+            {"lake", {pk + "ground_area00_water02.trmtr", "ground_area00_water02_01", "attribute_water", 1 / 17.8f}},
+            {"river", {pk + "ground_area02_water01.trmtr", "ground_area02_water01_01", "attribute_water", 1 / 419.7f}},
+            {"marsh", {pk + "ground_area02_water07.trmtr", "ground_area02_water02_01", "attribute_pond", 1 / 21.9f}},
+            {"sea", {pk + "ground_area01_water01.trmtr", "ground_area01_water01_01", "attribute_water", 1 / 3450.9f}},
+        };
+        auto k = kinds.find(name.empty() ? "pond" : name);
+        if (k == kinds.end()) { err = "no Arceus water kind \"" + name + "\" (pond, lake, river, marsh, sea)"; return false; }
+        out = k->second;
+        return true;
+    }
+    static const std::string blue = "field/model/t1/t1_g/t1_blue_water/t1_blue_water.trmtr", veil = "field/model/t1/t1_g/t1_veil_water/t1_veil_water.trmtr";
+    static const std::map<std::string, WaterKind> kinds = {
+        {"pond", {veil, "water_t1_g_water_river01_ssr03", "attr_mizu_ike"}},  // (Wild Zone 2's pond: calm, translucent, screen space reflections)
+        {"school", {"field/model/t1/t1_b/t1_b_school/t1_b_school_water.trmtr", "t1_b_water", "attr_mizu_ike"}},  // (the school's pond)
+        {"lake", {veil, "t1_g_water01_lake", "attr_mizu_ike"}},              // (the ponds by Hotel Z)
+        {"fountain", {blue, "t1_g_water_fountain", "attr_mizu_ike"}},       // (the plazas' basins)
+        {"river", {blue, "t1_g_water_river01", "attr_mizu_kawa"}},          // (Lumiose's canals: screen space reflections)
+        {"stream", {blue, "t1_g_water_river02", "attr_mizu_kawa"}},
+        {"shore", {blue, "t1_g_water_lake02_edge", "attr_mizu_ike"}},       // (the strips along their edges: foam)
+        {"waterfall", {veil, "water_t1_g_waterfall01", "attr_mizu_kawa"}},
+        {"sea", {"field/model/t4/t4_sp/t4_sp04/t4_sp05_water.trmtr", "t4_sp05_water01_sea01", "attr_mizu_ike"}},
+    };
+    std::string n = name.empty() ? "pond" : name;
+    auto k = kinds.find(n);
+    if (k != kinds.end()) { out = k->second; return true; }
+    // (any of the game's Water materials by its name: the water models' material files)
+    static const char *files[] = {
+        "field/model/t1/t1_g/t1_blue_water/t1_blue_water", "field/model/t1/t1_g/t1_veil_water/t1_veil_water", "field/model/t1/t1_g/t1_rose_water/t1_rose_water",
+        "field/model/t1/t1_b/t1_b_school/t1_b_school_water", "field/model/t1/t1_net_battle/t1_net_battle01/t1_nb01_veil_water",
+        "field/model/t1/t1_ev/t1_ev001/t1_ev001_water", "field/model/t1/t1_g/t1_g13_5/t1_g13_5_replace01_water",
+        "field/model/t1/t1_g/t1_g02_dungeonentrance/t1_g02_1_dungeon_water01", "field/model/t1/t1_g/t1_g02_dungeonentrance/t1_g02_1_dungeon_water02",
+        "field/model/t3/t3_road_line/t3_road_line_e/t3_road_line_e_water", "field/model/t3/t3_room_s/t3_room_s_a/t3_room_s_a_water",
+        "field/model/t4/t4_g/t4_02_water/t4_02_water", "field/model/t4/t4_g/t4_04_water/t4_04_water", "field/model/t4/t4_sp/t4_sp04/t4_sp05_water"};
+    for (const char *f : files) {
+        Bytes b;
+        std::string e2, path = std::string(f) + ".trmtr";
+        if (!read_orig(g, path, b, e2)) continue;
+        fb::Table r = fb::Table::root({b.data(), b.size()});
+        fb::Vec mats = r.vec(1);
+        for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
+            if (std::string(mats.table(i).string(0)) != n) continue;
+            bool flowing = n.find("river") != std::string::npos || n.find("fall") != std::string::npos;
+            out = {path, n, flowing ? "attr_mizu_kawa" : "attr_mizu_ike", 0.2f};
+            return true;
+        }
+    }
+    err = "no water kind \"" + n + "\" (pond, lake, fountain, river, stream, shore, waterfall, sea, or a game Water material's name)";
+    return false;
+}
+
+WaterOptions water_options(const Json &wj) {
+    WaterOptions o;
+    o.uv_scale = (float)wj["uv_scale"].number(0), o.uv_angle = (float)wj["uv_angle"].number(0);
+    o.foam = (float)wj["foam"].number(o.foam), o.opacity = (float)wj["opacity"].number(o.opacity);
+    o.keep_uv = wj["keep_uv"].b;
+    if (wj["surface"].type == Json::Str) o.surface = wj["surface"].string();
+    for (const auto &[k, v] : wj["params"].obj) {
+        std::vector<float> f;
+        if (v.type == Json::Num) f.push_back((float)v.num);
+        for (size_t i = 0; i < v.size(); i++) f.push_back((float)v[i].number());
+        if (!f.empty()) o.params[k] = f;
+    }
+    return o;
+}
+
+bool water_model(Game &g, ImportScene &sc, const std::vector<std::string> &kinds, const WaterOptions &o, const std::string &tag,
+                 InteriorModel &out, std::string &err) {
+    const bool pla = g.kind() == GameKind::Arceus;
+    // (the base: a game water model - its mesh's vertex layout is what the Water shader reads)
+    const std::string base = pla ? "bin/field/model/pack/ground_area01_s01_water01.trmdl" : "field/model/t1/t1_g/t1_blue_water/t1_blue_water.trmdl";
+    const std::string base_mtr = base.substr(0, base.size() - 6) + ".trmtr";
+    InteriorTextures wt;
+    wt.params = o.params;
+    std::map<std::string, size_t> count;
+    std::set<std::string> texfiles;  // (Arceus: the materials' textures, copied into the area's pack - they live in other areas' packs)
+    for (size_t i = 0; i < sc.prims.size(); i++) {
+        ImportPrim &p = sc.prims[i];
+        WaterKind wk;
+        if (!water_kind(g, i < kinds.size() ? kinds[i] : "", wk, err)) { err = p.material + ": " + err; return false; }
+        p.material = wk.material;
+        count[wk.material] += p.idx.size() / 3;
+        if (wk.trmtr != base_mtr) wt.foreign[wk.material] = {wk.trmtr, wk.material};
+        if (pla) {
+            Bytes tb;
+            std::string e2;
+            if (read_orig(g, wk.trmtr, tb, e2))
+                for (const std::string &t : names_with(tb, ".bntx")) texfiles.insert(t);
+        }
+        const size_t nv = p.verts();
+        const float uvs = o.uv_scale > 0 ? o.uv_scale : wk.uv_scale, ua = o.uv_angle * 3.14159265f / 180.f;
+        if (!o.keep_uv || p.uv0.size() != nv * 2) {  // (planar over the surface, at the rate the game's own water of that kind
+            // has - its UVScaleOffset, flow and foam scales are made for it; turned by uv_angle: a river's flow runs along v)
+            p.uv0.resize(nv * 2);
+            const float c = std::cos(ua), sn = std::sin(ua);
+            for (size_t v = 0; v < nv; v++) {
+                float x = p.pos[v * 3], z = p.pos[v * 3 + 2];
+                p.uv0[v * 2] = (x * c + z * sn) * uvs, p.uv0[v * 2 + 1] = (-x * sn + z * c) * uvs;
+            }
+        }
+        if (p.col.size() != nv * 4) {  // (red: the foam mask, alpha: opacity - a plain pond as t1_b_water's: 0.08, 1)
+            p.col.resize(nv * 4);
+            for (size_t v = 0; v < nv; v++) p.col[v * 4] = p.col[v * 4 + 1] = p.col[v * 4 + 2] = o.foam, p.col[v * 4 + 3] = o.opacity;
+        }
+        p.uv1.clear();
+    }
+    sc.rig.material_image.clear(), sc.rig.material_light.clear();
+    if (!za_interior_model(g, base, &sc, tag, out, err, nullptr, nullptr, 64, wt)) return false;
+    std::string head = "water " + out.trmdl + ":";
+    for (auto &[mn, n] : count) head += " " + mn + " (" + std::to_string(n) + " triangles)";
+    for (const std::string &t : texfiles) {  // (bin/field/model/pack/<texture>: the same folder as the model)
+        Bytes tb;
+        std::string path = path_dir(base) + t, e2;
+        if (!read_orig(g, path, tb, e2)) continue;
+        out.files.emplace_back(path, std::move(tb));
+    }
+    if (!texfiles.empty()) head += ", " + std::to_string(texfiles.size()) + " textures copied";
+    out.log = head + "\n" + out.log;
+    return true;
+}
+
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
     InteriorSpec sp;
     sp.map = room["map"].string();
@@ -1294,6 +1555,41 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     const std::string base = room.has("base") ? room["base"].string() : "field/model/t1/t1_i/t1_i003/t1_i003.trmdl";
     std::string tag = room.has("tag") ? room["tag"].string() : sp.map.substr(sp.map.find('_') + 1);
     if (!room.has("model") || room["model"].string().empty()) { err = "the room has no \"model\" (a .glb / .gltf, or a .trmdl)"; return false; }
+    // ---- water: glTF materials named "water" / "water_<kind>" (or listed in "water": {"materials": {name: kind}}) are the game's
+    // own water - a model of their own with its Water materials, and the surface on the water collision layer (za_water_kind)
+    const Json &wj = room["water"];
+    auto water_kind_of = [&](const std::string &mat, std::string &kind) {
+        if (wj["materials"].has(mat)) { kind = wj["materials"][mat].string(); return true; }
+        if (!water_material(mat, kind)) return false;
+        if (kind.empty() && wj["kind"].type == Json::Str) kind = wj["kind"].string();
+        return true;
+    };
+    std::vector<ColTri> wtris;            // (the water's collision: the surfaces' triangles)
+    std::vector<std::string> wsurf;       // (their surfaces)
+    auto add_water_tris = [&](const ImportPrim &p, const std::string &surface) {
+        uint16_t mi = (uint16_t)(std::find(wsurf.begin(), wsurf.end(), surface) - wsurf.begin());
+        if (mi == wsurf.size()) wsurf.push_back(surface);
+        for (size_t i = 0; i + 2 < p.idx.size(); i += 3) {
+            ColTri t;
+            for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) t.p[j][k] = p.pos[3 * p.idx[i + j] + k];
+            t.mat = mi;
+            wtris.push_back(t);
+        }
+    };
+    ImportScene model_sc, water_sc;
+    const std::string model_file = room["model"].string();
+    const bool model_glb = !(model_file.size() > 6 && model_file.compare(model_file.size() - 6, 6, ".trmdl") == 0);
+    std::vector<std::string> water_kinds;  // (per water prim)
+    if (model_glb) {
+        if (!load_fbx_or_import(rel_to(dir, model_file), model_sc, err)) { err = "the model: " + err; return false; }
+        std::vector<ImportPrim> rest;
+        for (ImportPrim &p : model_sc.prims) {
+            std::string kind;
+            if (water_kind_of(p.material, kind)) water_kinds.push_back(kind), water_sc.prims.push_back(std::move(p));
+            else rest.push_back(std::move(p));
+        }
+        model_sc.prims = std::move(rest);
+    }
     // ---- collision boxes ([{min, max}] here or in a file)
     Json cj;
     const Json *col = &room["collision"];
@@ -1317,7 +1613,16 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         if (!load_import(rel_to(dir, room["collision_mesh"].string()), cs, err)) { err = "collision_mesh: " + err; return false; }
         std::vector<std::string> mats = {room["collision_surface"].type == Json::Str ? room["collision_surface"].string() : "attr_dairiseki"};
         std::vector<ColTri> tris;
+        size_t nw = wtris.size();
         for (const ImportPrim &p : cs.prims) {
+            std::string kind;
+            if (p.material.rfind("attr_mizu", 0) == 0) { add_water_tris(p, p.material); continue; }  // (water surfaces: the water layer)
+            if (water_kind_of(p.material, kind)) {
+                WaterKind wk;
+                if (!za_water_kind(g, kind, wk, err)) { err = "collision_mesh: " + err; return false; }
+                add_water_tris(p, wj["surface"].type == Json::Str ? wj["surface"].string() : wk.surface);
+                continue;
+            }
             uint16_t mi = 0;
             if (p.material.rfind("attr", 0) == 0) {
                 auto it = std::find(mats.begin(), mats.end(), p.material);
@@ -1341,7 +1646,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         g.names().add(cpath), g.refresh_names();
         if (!g.put_mod_file(cpath, cpath, file, err)) return false;
         sp.mesh_col = cpath;
-        log += "  mesh collision " + cpath + ": " + std::to_string(tris.size()) + " triangles\n";
+        log += "  mesh collision " + cpath + ": " + std::to_string(tris.size()) + " triangles" +
+               (wtris.size() > nw ? " (+ " + std::to_string(wtris.size() - nw) + " water surface triangles)" : std::string()) + "\n";
     }
     // ---- doors: the way out (where the player arrives), more doors, props, sky
     if (!door_of(room["exit"], sp.exit, err)) { err = "exit: " + err; return false; }
@@ -1380,8 +1686,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     Bytes room_probe;
     std::vector<std::string> more_models;  // (the model's other parts: a file with more materials than one model takes)
     {
-        std::string m = room["model"].string();
-        if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
+        std::string m = model_file;
+        if (!model_glb) sp.model = m;
         else {
             BakeSettings bs;
             std::vector<BakeOccluder> occ;
@@ -1407,7 +1713,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             const Json &tj = room["textures"];
             tx.max_side = (uint32_t)tj["max"].number(tx.max_side), tx.budget_mb = (int)tj["budget_mb"].number(tx.budget_mb);
             if (tj.has("bc7")) tx.bc7 = tj["bc7"].b;
-            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr,
+            if (!za_interior_model(g, base, &model_sc, tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr,
                                    (int)room["model_materials"].number(64), tx)) { err = "the model: " + err; return false; }
             for (auto &[path, data] : im.files)
                 if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
@@ -1424,6 +1730,80 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 log += "  bake pictures: " + pd + "/\n";
             }
         }
+    }
+    if (!water_sc.prims.empty()) {  // ---- the water's model (water_model: over t1_blue_water - Water materials, vertex colours)
+        WaterOptions wo = water_options(wj);
+        // (the surface's collision from the model's water - unless the collision mesh has its water surface already)
+        const bool collide = (!wj.has("collision") || wj["collision"].b) && wtris.empty();
+        if (collide)
+            for (size_t i = 0; i < water_sc.prims.size(); i++) {
+                WaterKind wk;
+                if (!za_water_kind(g, water_kinds[i], wk, err)) { err = "water (" + water_sc.prims[i].material + "): " + err; return false; }
+                add_water_tris(water_sc.prims[i], wo.surface.empty() ? wk.surface : wo.surface);
+            }
+        InteriorModel wm;
+        if (!water_model(g, water_sc, water_kinds, wo, tag + "w", wm, err)) { err = "the water: " + err; return false; }
+        for (auto &[path, data] : wm.files)
+            if (!g.put_mod_file(wm.trmdl, path, data, err)) { err = path + ": " + err; return false; }
+        sp.water_model = wm.trmdl;
+        log += wm.log;
+    }
+    if (!wtris.empty() && (!wj.has("wall") || wj["wall"].b)) {  // ---- a wall along the water's edge (its outline: edges of one
+        // triangle), from wall_depth under the surface to wall_height over it, both faces - as the game's own ponds stop the player
+        // at the water line (a player put in the water walks on its bottom: Z-A has no swimming)
+        const float down = (float)wj["wall_depth"].number(1.0), up = (float)wj["wall_height"].number(3.0);
+        std::map<std::array<int64_t, 6>, int> edges;
+        std::map<std::array<int64_t, 6>, std::pair<std::array<float, 3>, std::array<float, 3>>> pts;
+        auto q = [](const float *v) { return std::array<int64_t, 3>{std::llround(v[0] * 512), std::llround(v[1] * 512), std::llround(v[2] * 512)}; };
+        for (const ColTri &t : wtris)
+            for (int e = 0; e < 3; e++) {
+                auto a = q(t.p[e]), b = q(t.p[(e + 1) % 3]);
+                if (b < a) std::swap(a, b);
+                std::array<int64_t, 6> k = {a[0], a[1], a[2], b[0], b[1], b[2]};
+                if (!edges[k]++) pts[k] = {{t.p[e][0], t.p[e][1], t.p[e][2]}, {t.p[(e + 1) % 3][0], t.p[(e + 1) % 3][1], t.p[(e + 1) % 3][2]}};
+            }
+        std::vector<ColTri> wall;
+        for (auto &[k, n] : edges) {
+            if (n != 1) continue;
+            auto &[a, b] = pts[k];
+            float c[4][3] = {{a[0], a[1] - down, a[2]}, {b[0], b[1] - down, b[2]}, {b[0], b[1] + up, b[2]}, {a[0], a[1] + up, a[2]}};
+            for (int side = 0; side < 2; side++)
+                for (int tr = 0; tr < 2; tr++) {
+                    ColTri t;
+                    int ids[2][3] = {{0, 1, 2}, {0, 2, 3}};
+                    for (int j = 0; j < 3; j++) std::memcpy(t.p[side ? 2 - j : j], c[ids[tr][j]], 12);
+                    t.mat = 0;
+                    wall.push_back(t);
+                }
+        }
+        HkCol hc;
+        Bytes tpl, file;
+        if (!wall.empty()) {
+            if (!hkcol_build(wall, {"attr_dairiseki"}, true, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, file, err)) {
+                err = "water wall: " + err;
+                return false;
+            }
+            const std::string cpath = "field/model/t1/t1_i/t1_i003/t1_i003_" + tag + "_water_wall_col.trcol";
+            g.names().add(cpath), g.refresh_names();
+            if (!g.put_mod_file(cpath, cpath, file, err)) return false;
+            sp.water_wall_col = cpath;
+            log += "  water's edge wall " + cpath + ": " + std::to_string(wall.size() / 4) + " edges\n";
+        }
+    }
+    if (!wtris.empty()) {  // ---- the water's collision: the surfaces on layer 2 (attr_mizu_*)
+        HkCol hc;
+        Bytes tpl, file;
+        if (!hkcol_build(wtris, wsurf, true, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, file, err)) {
+            err = "water collision: " + err;
+            return false;
+        }
+        const std::string cpath = "field/model/t1/t1_i/t1_i003/t1_i003_" + tag + "_water_col.trcol";
+        g.names().add(cpath), g.refresh_names();
+        if (!g.put_mod_file(cpath, cpath, file, err)) return false;
+        sp.water_col = cpath;
+        log += "  water collision " + cpath + ": " + std::to_string(wtris.size()) + " triangles (";
+        for (size_t i = 0; i < wsurf.size(); i++) log += (i ? ", " : "") + wsurf[i];
+        log += ")\n";
     }
     if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
     const Json &nvj = room["navmesh"];
@@ -1521,6 +1901,9 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         if (k == "copy") copy = val;
         else kv.push_back({k, val});
     }
+    // (an outdoor map on the clock lights by the sky alone, as Lumiose (t1) does: lightFile_p2 "" unless it says otherwise - a copied
+    // room row's own (env_t1_i003) left on put an interior's probe over it: its water reflected that room, near black and white)
+    if (st["time"].type == Json::Str && st["time"].string() == "clock" && !st.has("light") && room["light"].type != Json::Obj) kv.push_back({"light", "none"});
     if (!st.has("start")) {  // (its default start: where the way out puts the player)
         char b[96];
         float h = sp.exit.yaw * 3.14159265f / 180.f;

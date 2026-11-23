@@ -48,6 +48,9 @@ struct PlaAreaSpec {
 // (its name: bin/field/model/pack/<model>.trmdl, found by Arceus's hash of the name) standing at pos, turned yaw degrees
 bool pla_bg_parts_one(Game &g, const std::string &copy_of, int keep, const std::string &model, const std::string &name,
                       const float pos[3], float yaw, Bytes &out, std::string &err);
+// several entries kept that way (entry keep of copy_of each: model, name - "-" its own -, place)
+struct PlaBgPart { int keep = 0; std::string model = "-", name = "-"; float pos[3] = {0, 0, 0}, yaw = 0; bool water = false; };  // (water: field 6 = 1)
+bool pla_bg_parts(Game &g, const std::string &copy_of, const std::vector<PlaBgPart> &parts, Bytes &out, std::string &err);
 bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, std::string &err);
 
 // a model's row added: a copy of copy_of's (by model name), its paths renamed (copy_of -> name)

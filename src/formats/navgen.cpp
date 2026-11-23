@@ -42,9 +42,14 @@ bool navgen_load(const std::string &path, float scale, std::vector<float> &tris,
     }
     ImportScene sc;
     if (!load_import(path, sc, err)) return false;
-    for (const ImportPrim &p : sc.prims)
+    for (const ImportPrim &p : sc.prims) {
+        // (water surfaces - materials "water...", Z-A attr_mizu_..., Arceus attribute_water...: not floors to walk on)
+        std::string m = p.material;
+        for (char &c : m) c = (char)std::tolower((unsigned char)c);
+        if (m.rfind("water", 0) == 0 || m.rfind("attr_mizu", 0) == 0 || m.rfind("attribute_water", 0) == 0) continue;
         for (size_t i = 0; i + 2 < p.idx.size(); i += 3)
             for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) tris.push_back(p.pos[3 * p.idx[i + j] + k] * scale);
+    }
     return true;
 }
 

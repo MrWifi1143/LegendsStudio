@@ -1,9 +1,13 @@
 #include "pla_areas.h"
 
+#include <algorithm>
 #include <cstring>
+#include <set>
 
 #include "../fb/flatbuf.h"
 #include "../fb/grow.h"
+#include "../fb/raw.h"
+#include "../fb/builder.h"
 #include "../vfs/game.h"
 
 namespace ls {
@@ -139,30 +143,87 @@ bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, s
 
 bool pla_bg_parts_one(Game &g, const std::string &copy_of, int keep, const std::string &model, const std::string &name,
                       const float pos[3], float yaw, Bytes &b, std::string &err) {
+    PlaBgPart p;
+    p.keep = keep, p.model = model, p.name = name, p.yaw = yaw;
+    std::memcpy(p.pos, pos, 12);
+    return pla_bg_parts(g, copy_of, {p}, b, err);
+}
+
+bool pla_bg_parts(Game &g, const std::string &copy_of, const std::vector<PlaBgPart> &parts_in, Bytes &b, std::string &err) {
     int fi = g.find(fnv1a64(copy_of));
     if (fi < 0) { err = "no " + copy_of; return false; }
     if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;
     fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
     uint32_t n = r.vec(0).count;
-    if (keep < 0 || (uint32_t)keep >= n) { err = copy_of + " has no entry " + std::to_string(keep); return false; }
-    for (int i = (int)n - 1; i >= 0; i--)
-        if (i != keep && !fb::remove_entry(b, 0, (uint32_t)i, err)) return false;
-    // {0 name, 1 unique id, 2 model (hash of its name), 3, 4 [placement {.. 7 position, 8 rotation (degrees), 9 scale}]}
-    fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(0);
-    uint64_t mh = pla_hash(model), id = pla_hash(name);
-    uint16_t o1 = t.field_off(1), o2 = t.field_off(2);
-    if (!o1 || !o2) { err = "the entry has no id / model fields"; return false; }
-    if (model != "-") std::memcpy(b.data() + t.pos + o2, &mh, 8);  // ("-": the entry's own model, name and id kept)
-    if (name != "-") {
-        std::memcpy(b.data() + t.pos + o1, &id, 8);
-        if (!fb::set_string(b, t.pos + t.field_off(0), name)) { err = "its name can't be set"; return false; }
+    std::vector<PlaBgPart> parts = parts_in;
+    std::stable_sort(parts.begin(), parts.end(), [](const PlaBgPart &x, const PlaBgPart &y) { return x.keep < y.keep; });
+    std::set<int> keep;
+    std::vector<PlaBgPart> again;  // (an entry kept twice: the second a copy of it at the list's end - its name / id and place
+                                   // list shared: only the model differs)
+    for (const PlaBgPart &p : parts) {
+        if (p.keep < 0 || (uint32_t)p.keep >= n) { err = copy_of + " has no entry " + std::to_string(p.keep); return false; }
+        if (!keep.insert(p.keep).second) again.push_back(p);
     }
-    t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(0);
-    fb::Vec pl = t.vec(4);
-    for (uint32_t i = 0; i < pl.count && pl.fits(4); i++) {
-        size_t p = pl.table(i).pos;
-        if (!set_floats(b, p, 7, {{0, pos[0]}, {1, pos[1]}, {2, pos[2]}})) { err = "the position can't be set"; return false; }
-        set_floats(b, p, 8, {{1, yaw}});
+    for (int i = (int)n - 1; i >= 0; i--)
+        if (!keep.count(i) && !fb::remove_entry(b, 0, (uint32_t)i, err)) return false;
+    if (!again.empty()) {
+        std::vector<PlaBgPart> first;
+        std::set<int> seen;
+        for (const PlaBgPart &p : parts) if (seen.insert(p.keep).second) first.push_back(p);
+        std::vector<uint32_t> idx;
+        for (const PlaBgPart &p : again) idx.push_back((uint32_t)std::distance(keep.begin(), keep.find(p.keep)));
+        fb::GrowShape sh;
+        sh.strs = {0}, sh.share = {3, 4};  // (its place list shared: the copy stands where the original does)
+        Bytes grown;
+        std::vector<size_t> made;
+        if (!fb::grow(b, 0, idx, sh, grown, made, err)) return false;
+        b = std::move(grown);
+        parts = first;
+        parts.insert(parts.end(), again.begin(), again.end());
+    }
+    // (water entries: field 6 = 1, as Jubilife's own water entries have it (ground_area00_water01 / 03) - without it the water's
+    // collision is a floor: the player walked on the surface; with it they wade in. The file written again from its tables
+    // (fb/raw.h): {0 [entry {0 name, 4 [placement {2..6 (empty tables), 7 position, 8 rotation, 9 scale}]}]})
+    bool any_water = false;
+    for (const PlaBgPart &p : parts) any_water |= p.water;
+    if (any_water) {
+        static const fb::RawShape shape = [] {
+            fb::RawShape pl, ent, r;
+            for (int f = 2; f <= 9; f++) pl.tab(f);
+            ent.str(0).tabs(4, pl);
+            r.tabs(0, ent);
+            return r;
+        }();
+        fb::NodeP root = fb::raw_read(fb::Table::root(fb::Buf{b.data(), b.size()}), shape);
+        fb::Field *ents = root ? fb::raw_field(*root, 0) : nullptr;
+        if (!ents || ents->tables.size() != parts.size()) { err = "the bg_parts list can't be read again"; return false; }
+        for (size_t k = 0; k < parts.size(); k++)
+            if (parts[k].water) {
+                fb::NodeP e = ents->tables[k];
+                ents->tables[k] = std::make_shared<fb::WNode>(*e);  // (its own node: a grown copy shares the original's)
+                ents->tables[k]->u8(6, 1);
+            }
+        b = fb::build(*root);
+    }
+    // {0 name, 1 unique id, 2 model (hash of its name), 3, 4 [placement {.. 7 position, 8 rotation (degrees), 9 scale}]}
+    for (uint32_t k = 0; k < parts.size(); k++) {
+        const PlaBgPart &p = parts[k];
+        fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(k);
+        uint64_t mh = pla_hash(p.model), id = pla_hash(p.name);
+        uint16_t o1 = t.field_off(1), o2 = t.field_off(2);
+        if (!o1 || !o2) { err = "the entry has no id / model fields"; return false; }
+        if (p.model != "-") std::memcpy(b.data() + t.pos + o2, &mh, 8);  // ("-": the entry's own model, name and id kept)
+        if (p.name != "-") {
+            std::memcpy(b.data() + t.pos + o1, &id, 8);
+            if (!fb::set_string(b, t.pos + t.field_off(0), p.name)) { err = "its name can't be set"; return false; }
+        }
+        t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(k);
+        fb::Vec pl = t.vec(4);
+        for (uint32_t i = 0; i < pl.count && pl.fits(4); i++) {
+            size_t q = pl.table(i).pos;
+            if (!set_floats(b, q, 7, {{0, p.pos[0]}, {1, p.pos[1]}, {2, p.pos[2]}})) { err = "the position can't be set"; return false; }
+            set_floats(b, q, 8, {{1, p.yaw}});
+        }
     }
     return true;
 }

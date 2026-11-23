@@ -1,4 +1,4 @@
-# New maps and interiors (Z-A)
+# New maps and interiors (Z-A, Arceus)
 
 A new interior is a map of its own, entered through a door, as the game's own buildings are. Research, findings and
 the limits: `testout/interiors/RESEARCH.md` in the workspace (not in this repo). The CLI does it in four steps
@@ -135,6 +135,42 @@ emission / occlusion maps shared by the room, and the baked light map when there
   gm_gmall_2 with its props 3848 materials in 61 models, 7 M triangles - every surface textured, leaves cut out.
 - Big maps: the texture budget halves the pictures (gm_gmall_2: 3848 pictures at 256 px, 231 MB BC7).
 
+## Water
+
+A room's water is the game's own: give its water surfaces a glTF material named `water` (Blender's `water.001` too) or
+`water_<kind>`, or list any material in the room file's `"water": {"materials": {"<name>": "<kind>"}}`. They are taken out of
+the room model (no light map, not in the bake - light reaches the pond's bottom) and made into a model of their own with the
+game's water material, plus the water's collision (`formats/interior.h` `water_model`, `water_kind`).
+
+- **What the game has** (checked in every water object of `world/ik_scene/field/unity_output`): an object with a model whose
+  materials use the `Water` shader (two scrolling normal maps, flow map, foam mask, waves, depth fade at the shore, refraction,
+  screen space reflections on some) and a mesh collision of the surface on **layer 2** with the surface `attr_mizu_ike`
+  (ponds, fountains, the sea) or `attr_mizu_kawa` (rivers). The water models' vertex colours carry the foam mask (red) and the
+  opacity (alpha); their UVs run over the surface at ~0.1-0.3 per metre (the materials' UVScaleOffset, flow and foam scales
+  are made for that).
+- **Kinds** (Z-A): `pond` (Wild Zone 2's pond, water_t1_g_water_river01_ssr03: calm, translucent, screen space reflections - the
+  default), `school` (the school's pond, t1_b_water), `lake` (the ponds by Hotel Z, t1_g_water01_lake: rougher), `fountain`, `river` (Lumiose's canals, with screen space reflections), `stream`, `shore` (the foam strips along the game's
+  edges), `waterfall`, `sea` (t4_sp05) - or any game Water material by its name (`water_t1_g_water_river01_ssr01`...). The model
+  is imported over `t1_blue_water` (its vertex layout is what the shader reads); materials of other files are copied in whole
+  (`InteriorTextures::foreign`, `trmtr_clone` from another .trmtr: their textures are `../../../../share_tex/...`, the same from
+  every model folder).
+- **Room keys** `"water": {"kind", "materials", "uv_scale" (per metre; default the kind's), "uv_angle" (degrees - a river's flow
+  runs along v), "keep_uv" (the file's own UVs), "foam" (0.08), "opacity" (1) - the vertex colours where the file has none,
+  "surface" (the collision surface for all), "collision" (true), "wall" (true), "wall_depth" (1), "wall_height" (3),
+  "params" ({"NormalHeight": 1.5, "WaterOpaqueDistance": 8, "BaseColor": [r, g, b, a]...}: any value the material stores)}`.
+- **How it looks** depends on the water's depth as in the game: the material turns opaque at `WaterOpaqueDistance` (5 m) - a
+  shallow pool shows its bottom through ripples and refraction, a 20 m Source lake reads dark with the sky's reflection on top.
+  An outdoor room on the clock (`"time": "clock"`) now also clears `lightFile_p2` (as Lumiose's own row): the copied room row's
+  interior light set (env_t1_i003) had put an interior's reflection probe over the map - its water reflected that room.
+- **Collision**: the water surface goes on layer 2 (`<tag>_water_col.trcol`), never into the solid collision; a collision mesh's
+  triangles with a `water...` or `attr_mizu_...` material go there too (then the model's water isn't added twice). Navmeshes
+  leave water surfaces out.
+- **Gameplay, checked in the game's own pond (Wild Zone 2)**: Z-A has no wading or swimming - walking in from the bank, the
+  player stops at the water line; put into the water (Lua teleport), they stand on the bottom under it. So a room's water gets
+  a **wall along its edge** (the surface's outline, `wall_depth` under to `wall_height` over it, both faces) on layer 18, every
+  character - the player stops at the water line as in the game. Magikarp swim in the game's ponds (their spawners'
+  swim behaviours).
+
 ## Navigation meshes
 
 People and Pokemon find their way on a navmesh (`.trnm`, Havok AI `hkaiNavMesh`). `formats/hknav.h` reads and writes the
@@ -234,6 +270,19 @@ as a copy of the photo studio (`ha_area00_s09`):
   none) - checked in game: up the test room's stairs to their platform;
 - two doors (`pladooradd`): the way in standing in the outside area at x y z facing yaw, the way out where the studio's
   stands (`exit=` is that spot in the glTF's frame; you come out facing +x).
+
+- water: glTF materials `water` / `water_<kind>` (as for Z-A rooms, *Water* above) become a model of their own imported over
+  `ground_area01_s01_water01` with the game's Water material (kinds `pond` - that one, the default -, `lake` ground_area00_water02,
+  `river` ground_area02_water01, `marsh`, `sea` ground_area01_water01; UVs planar at 1 / the game model's size, as the
+  materials' UVScaleOffset tiles a whole lake's 0..1), its textures copied into the studio's pack (they live in other areas'
+  packs), a model-table row (a copy of ground_area01_s01_water01's), a collision of its own with `attribute_water`
+  (`attribute_pond` for marsh; the collision file's `water...` / `attribute_water` / `attribute_pond` triangles, else the
+  model's water) and a second bg_parts entry - a copy of the room's (the studio's other entries are its photo screens and
+  chair, only made with their events) with **field 6 = 1**, as Jubilife's own water entries (ground_area00_water01 / 03) have:
+  without it the water's collision is a floor and the player walks on the surface. Checked in game against Jubilife's river
+  (the player waist-deep on its bed): in the pool the player wades on the bottom of the shallow end (legs refracted, ripples
+  and splashes at the feet); in the deep end they struggle and the game wipes them back to the shore (no swimming without a
+  ride). Riding Basculegion on it wasn't tried (the test save has no ride). Navmeshes leave the water surface out.
 
 Checked in game: in through the new door, the room and its collision (slopes, stairs, dome, curved wall), the way out, save
 and restart inside, and two such mods at once (PLARecomp branch interiors-pla: the runtime adds the files later mods add

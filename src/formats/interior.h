@@ -11,6 +11,7 @@
 #pragma once
 #include <string>
 #include <array>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -40,11 +41,50 @@ struct InteriorTextures {
     uint32_t max_side = 1024;
     int budget_mb = 512;
     bool bc7 = true;
+    // materials of the file that are copies of another model's material, as it is (its shader, values and textures - a game
+    // water material): file material -> {that .trmtr, its material}
+    std::map<std::string, std::pair<std::string, std::string>> foreign;
+    std::map<std::string, std::vector<float>> params;  // (material values set on every material: float, int or vector of 4)
 };
 bool za_interior_model(Game &g, const std::string &base_trmdl, const std::string &glb, const std::string &tag,
                        InteriorModel &out, std::string &err, const BakeSettings *bake = nullptr,
                        const std::vector<BakeOccluder> *occluders = nullptr, int per_model = 64,
                        const InteriorTextures &tex = InteriorTextures());
+// (the same from a file already read: sc = nullptr - the base's own geometry, a renamed copy of the model)
+bool za_interior_model(Game &g, const std::string &base_trmdl, ImportScene *sc, const std::string &tag, InteriorModel &out,
+                       std::string &err, const BakeSettings *bake = nullptr, const std::vector<BakeOccluder> *occluders = nullptr,
+                       int per_model = 64, const InteriorTextures &tex = InteriorTextures());
+
+// Water (Z-A): a room's water surfaces as the game's own water - its Water shader materials (waves, reflections, refraction,
+// depth fade, foam) on a model imported over a game water model (t1_blue_water: its vertex colours - foam in red, opacity in
+// alpha), and the surface as a mesh collision on layer 2 with a water surface (attr_mizu_ike / attr_mizu_kawa), as the
+// game's ponds and rivers have.
+struct WaterKind {
+    std::string trmtr, material;   // the game material copied
+    std::string surface;           // its collision surface
+    float uv_scale = 0.2f;         // (its planar UVs: per metre)
+};
+// a kind by name - Z-A: pond, lake, fountain, river, stream, sea, waterfall, shore, or any game Water material's name;
+// Arceus: pond, lake, river, marsh, sea
+bool water_kind(Game &g, const std::string &name, WaterKind &out, std::string &err);
+bool za_water_kind(Game &g, const std::string &name, WaterKind &out, std::string &err);
+struct Json;
+struct WaterOptions {
+    float uv_scale = 0;            // planar UVs per metre (0: the kind's own)
+    float uv_angle = 0;            // their direction (degrees about y: a river's flow runs along v)
+    float foam = 0.08f, opacity = 1;  // vertex colours where the file has none (red the foam mask, alpha opacity)
+    bool keep_uv = false;          // the file's own UVs
+    std::string surface;           // the collision surface for every kind
+    std::map<std::string, std::vector<float>> params;  // material values set ("NormalHeight": 1.5, "BaseColor": [r, g, b, a]...)
+};
+WaterOptions water_options(const Json &water);  // (a room's "water": {"uv_scale", "uv_angle", "foam", "opacity", "keep_uv", "surface"})
+// the water model: the prims (their kinds by kinds[i]) imported over a game water model as its Water materials, planar UVs and
+// vertex colours; Arceus: the materials' textures copied beside it (they're in other areas' packs). out.files: the files
+struct ImportScene;
+bool water_model(Game &g, ImportScene &water, const std::vector<std::string> &kinds, const WaterOptions &o, const std::string &tag,
+                 InteriorModel &out, std::string &err);
+// is this glTF material water? ("water", "water_<kind>", "water.001"...: the kind after "water_", else "")
+bool water_material(const std::string &name, std::string &kind);
 
 // A new interior's scenes (Z-A): world/ik_scene/field/area/<map>_/<map>_0.trscn - one object with the model, one per collision
 // box, a sub scene with the way out (a map change door, as the game's own interiors have) - copied from the game's own
@@ -91,6 +131,10 @@ struct InteriorSpec {
     // a mesh collision of its own (a .trcol path, formats/havokcol.h - colbuild): on the model object, as the game's
     // interiors have theirs (layer 1, what the player stands on, and layer 18 "allchrcol", every character); boxes may be empty
     std::string mesh_col;
+    // water (za_water_kind): its model (placed at the origin) and its surface's collision (.trcol, layer 2 - the game's water layer)
+    std::string water_model, water_col;
+    std::string water_wall_col;  // (a wall along the water's edge on layer 18 - every character: the game's ponds and rivers stop
+                                 // the player at the water line, while Z-A has no swimming - the player walks on the bottom)
     std::vector<InteriorDoor> doors;         // more doors in the map (to other maps: room A <-> room B)
     std::vector<InteriorProp> props;         // models placed in the map
     std::string imap;                        // an AI influence map to use: a game interior's ("t1_i003": its imap scene by reference)

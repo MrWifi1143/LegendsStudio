@@ -2065,18 +2065,48 @@ int main(int argc, char **argv) {
         const float door[3] = {9.763f, 1.974f, 9.93f};  // (the studio's way out; the player comes out 2.2 m along +x)
         const float T[3] = {door[0] - ex[0], door[1] - ex[1], door[2] - ex[2]};
         auto fail = [&](const std::string &what) { std::fprintf(stderr, "%s: %s\n", what.c_str(), err.c_str()); return 1; };
-        // 1. the room model
+        // 1. the room model (its water - glTF materials "water" / "water_<kind>" - a model of its own: 5.)
+        ImportScene msc, wsc;
+        std::vector<std::string> wkinds;
+        if (!load_fbx_or_import(glb, msc, err)) return fail("model");
+        {
+            std::vector<ImportPrim> rest;
+            for (ImportPrim &pr : msc.prims) {
+                std::string k;
+                if (water_material(pr.material, k)) wkinds.push_back(k), wsc.prims.push_back(pr);
+                else rest.push_back(std::move(pr));
+            }
+            msc.prims = std::move(rest);
+        }
         InteriorModel im;
-        if (!za_interior_model(g, base, glb, tag, im, err)) return fail("model");
+        if (!za_interior_model(g, base, &msc, tag, im, err)) return fail("model");
         std::printf("%s", im.log.c_str());
         for (auto &[path, data] : im.files)
             if (!g.put_mod_file(base, path, data, err)) return fail(path);
-        // 2. its collision
+        // 2. its collision (water surfaces - "water..." / attribute_water / attribute_pond - a collision of the water model's own)
         ImportScene sc;
         if (!load_import(colglb == "-" ? glb : colglb, sc, err)) return fail("collision");
-        std::vector<std::string> mats = {"attribute_wood"};
-        std::vector<ColTri> tris;
+        std::vector<std::string> mats = {"attribute_wood"}, wsurf;
+        std::vector<ColTri> tris, wtris;
+        auto add_w = [&](const ImportPrim &pr, const std::string &surface) {
+            uint16_t mi = (uint16_t)(std::find(wsurf.begin(), wsurf.end(), surface) - wsurf.begin());
+            if (mi == wsurf.size()) wsurf.push_back(surface);
+            for (size_t i = 0; i + 2 < pr.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = pr.pos[3 * pr.idx[i + j] + q];
+                t.mat = mi;
+                wtris.push_back(t);
+            }
+        };
         for (const ImportPrim &pr : sc.prims) {
+            std::string wk;
+            if (pr.material.rfind("attribute_water", 0) == 0 || pr.material.rfind("attribute_pond", 0) == 0) { add_w(pr, pr.material); continue; }
+            if (water_material(pr.material, wk)) {
+                WaterKind k;
+                if (!water_kind(g, wk, k, err)) return fail("water");
+                add_w(pr, k.surface);
+                continue;
+            }
             uint16_t mi = 0;
             if (pr.material.rfind("attr", 0) == 0) {
                 auto it = std::find(mats.begin(), mats.end(), pr.material);
@@ -2116,11 +2146,59 @@ int main(int argc, char **argv) {
         if (!pla_model_add(g, model, "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("model row");
         std::printf("%s", log.c_str());
         std::string pdir = "bin/field/param/placement/" + area + "/", sdir = "bin/field/param/placement/" + copy + "/";
+        // 5. the water: a model of its own over a game water model (water_model: its Water material, the textures copied into the
+        // studio's pack), its row (a copy of that model's), its collision (attribute_water) and a second bg_parts entry
+        std::string wname;
+        if (!wsc.prims.empty()) {
+            if (wtris.empty())
+                for (size_t i = 0; i < wsc.prims.size(); i++) {
+                    WaterKind k;
+                    if (!water_kind(g, wkinds[i], k, err)) return fail("water");
+                    add_w(wsc.prims[i], k.surface);
+                }
+            InteriorModel wm;
+            if (!water_model(g, wsc, wkinds, WaterOptions(), tag, wm, err)) return fail("water");
+            std::printf("%s", wm.log.c_str());
+            int bfi = g.find(fnv1a64(base));
+            for (auto &[path, data] : wm.files) {
+                int f = g.find(fnv1a64(path));
+                bool here = f >= 0 && bfi >= 0 && g.files()[(size_t)f].container == g.files()[(size_t)bfi].container;
+                if (f >= 0 && !here) {  // (a texture of another area's pack: a copy in the studio's)
+                    if (!g.add_mod_files(base, {{path, data}}, err)) return fail(path);
+                } else if (!g.put_mod_file(base, path, data, err)) return fail(path);
+            }
+            wname = wm.trmdl.substr(wm.trmdl.rfind('/') + 1);
+            wname = wname.substr(0, wname.size() - 6);
+        }
+        if (!wtris.empty()) {
+            if (wname.empty()) { err = "water surfaces in the collision but no water in the model"; return fail("water"); }
+            HkCol wc;
+            Bytes wfile;
+            if (!hkcol_build(wtris, wsurf, false, wc, err) || !hkcol_write(wc, tpl, wfile, err)) return fail("water collision");
+            std::string wpath = "bin/field/model/pack/" + wname + "_col.trcol";
+            g.names().add(wpath), g.refresh_names();
+            if (!g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", wpath, wfile, err)) return fail(wpath);
+            std::printf("  %s: %zu water surface triangles (%s)\n", wpath.c_str(), wtris.size(), wsurf[0].c_str());
+        }
+        if (!wname.empty()) {
+            log.clear();
+            fi = g.find(kPlaModelTable);
+            if (!pla_model_add(g, wname, "ground_area01_s01_water01", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err))
+                return fail("water model row");
+            std::printf("%s", log.c_str());
+        }
         Bytes bp;
-        if (!pla_bg_parts_one(g, sdir + "bg_parts/bg_parts.bin", 0, model, "-", T, 0, bp, err)) return fail("bg_parts");
+        std::vector<PlaBgPart> parts(1);
+        parts[0].keep = 0, parts[0].model = model, std::memcpy(parts[0].pos, T, 12);
+        if (!wname.empty()) {
+            parts.push_back(parts[0]);  // (a copy of the room's entry: the studio's others are its photo screens and chair, made
+            // only with their events)
+            parts[1].model = wname, parts[1].water = true;
+        }
+        if (!pla_bg_parts(g, sdir + "bg_parts/bg_parts.bin", parts, bp, err)) return fail("bg_parts");
         g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
         if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
-        std::printf("  %s: %s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), T[0], T[1], T[2]);
+        std::printf("  %s: %s%s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), wname.empty() ? "" : (" + " + wname).c_str(), T[0], T[1], T[2]);
         std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}, {19, "bin/field/terrain/" + area + "/navmesh/navmesh.trnm"}};
         // (the studio's own people, photo spots, events, cameras and limit walls left out: empty files of the area's own)
         for (auto &[f, rel] : kPlaEmptied) {
