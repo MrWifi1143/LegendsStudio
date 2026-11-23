@@ -538,10 +538,11 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     out.log += lb;
 
     // ---- 4. direct light
-    auto direct = [&](const V3 &p, const V3 &n, const V3 &ng, Rng &r, int ns) {
+    auto direct = [&](const V3 &p, const V3 &n, const V3 &ng, Rng &r, int ns, bool emissive) {
         V3 sum;
         V3 o = p + ng * eps;
         for (const BakeLight &L : s.lights) {
+            if (emissive) break;
             V3 col = V3(L.color) * L.intensity, acc;
             for (int k = 0; k < ns; k++) {
                 float u1 = (k + r.f()) / ns, u2 = r.f();
@@ -592,7 +593,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             }
             sum += acc * (1.0f / ns);
         }
-        if (!emit.empty()) {  // (emissive surfaces: points picked by power)
+        if (emissive && !emit.empty()) {  // (emissive surfaces: points picked by power)
             V3 acc;
             int ne = std::max(4, ns);
             for (int k = 0; k < ne; k++) {
@@ -618,6 +619,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
         return sum * s.exposure;
     };
     std::vector<V3> dir(NT), ind(NT), cur(NT);
+    std::vector<V3> emi(NT);
     std::vector<float> ao(NT, 1);  // (how open each texel is within a metre: the denoiser keeps contact shadows by it)
     std::atomic<size_t> rows{0};
     say("direct", 0);
@@ -626,10 +628,13 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             size_t i = y * W + x;
             if (!valid[i]) continue;
             Rng r(i * 7919 + 17);
-            dir[i] = direct(tx[i].p, tx[i].n, tx[i].ng, r, s.light_samples);
+            dir[i] = direct(tx[i].p, tx[i].n, tx[i].ng, r, s.light_samples, false);
+            if (!emit.empty()) emi[i] = direct(tx[i].p, tx[i].n, tx[i].ng, r, s.light_samples * 4, true);
         }
         say("direct", (float)(++rows) / H);
     });
+    std::vector<V3> lights_only = dir;  // (layer 1)
+    for (size_t i = 0; i < NT; i++) dir[i] += emi[i];  // (emissive light: noisy until the first bounce has the occlusion to denoise it by)
 
     // ---- 5. bounces: each texel gathers the light the surfaces it sees reflect (the previous pass), the sky past them
     auto lookup = [&](const std::vector<V3> &img, float u, float v) {  // (bilinear, valid texels only)
@@ -671,10 +676,11 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
         }
     };
     // an edge-stopping filter (a-trous, 3 rounds): neighbours on the same surface (normal, position) averaged
-    auto denoise = [&](std::vector<V3> &img) {
+    auto denoise = [&](std::vector<V3> &img, int max_step) {
         std::vector<V3> tmp(NT);
         const float k5[5] = {1 / 16.f, 1 / 4.f, 3 / 8.f, 1 / 4.f, 1 / 16.f};
         for (int step : {1, 2, 4}) {
+            if (step > max_step) break;
             parallel(threads, H, [&](size_t y) {
                 for (uint32_t x = 0; x < W; x++) {
                     size_t i = y * W + x;
@@ -770,10 +776,21 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             }
             say("bounce " + std::to_string(bounce + 1), (float)(++rows) / H);
         });
-        if (s.denoise) denoise(next);
+        if (s.denoise) denoise(next, 4);
         ind.swap(next);
-        if (bounce == 0)
+        if (bounce == 0) {
             for (size_t i = 0; i < NT; i++) if (leak[i]) valid[i] = 0;  // (dropped: filled from their neighbours)
+            if (s.denoise) {  // (now the occlusion is known: emissive light smoothed, soft shadows' penumbrae a little)
+                if (!emit.empty()) denoise(emi, 4);
+                denoise(lights_only, 2);
+                for (size_t i = 0; i < NT; i++) dir[i] = lights_only[i] + emi[i];
+            }
+        }
+    }
+    if (s.bounces == 0 && s.denoise) {
+        if (!emit.empty()) denoise(emi, 4);
+        denoise(lights_only, 2);
+        for (size_t i = 0; i < NT; i++) dir[i] = lights_only[i] + emi[i];
     }
     if (s.bounces > 0) {
         std::snprintf(lb, sizeof lb, "%zu texels inside geometry dropped; %d bounces of %d rays\n", inside.load(), s.bounces, s.samples);
@@ -781,7 +798,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     }
     // ---- 6. the maps: dilated over the whole atlas (BC6H blocks and filtering see no black)
     for (size_t i = 0; i < NT; i++) cur[i] = dir[i] + ind[i];
-    std::vector<V3> d1 = dir;
+    std::vector<V3> d1 = lights_only;
     dilate(cur, valid, 64), dilate(d1, valid, 64);
     out.l0.resize(NT * 3), out.l1.resize(NT * 3);
     double mean[3] = {0, 0, 0};
