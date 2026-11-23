@@ -63,6 +63,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/skeleton.h"
 #include "formats/rig.h"
 #include "fb/raw.h"
+#include "core/json.h"
+#include "formats/interior.h"
 #include "vfs/game.h"
 #include "vfs/gfpak.h"
 
@@ -2352,6 +2354,134 @@ int main(int argc, char **argv) {
         bool fok = finish_import(g, argv[a + 2], r, fn, err);
         for (const std::string &n : fn) std::printf("  %s\n", n.c_str());
         if (!fok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "sceneareaadd" && argc - a > 3) {  // --mod <dir> sceneareaadd <new area> <copy of> [areaInfo field=value...]: a map (Z-A
+        // scene area) registered in world/ik_data/field/area/field_scene_area/field_scene_area_array.bin - a copy of another's row, its
+        // name and scene path set (scenePath world/ik_scene/field/area/<name>_/<name>.trscn), then any other areaInfo strings / values
+        std::string path = "world/ik_data/field/area/field_scene_area/field_scene_area_array.bin";
+        g.names().add(path), g.refresh_names();
+        int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
+        fb::Schema sc;
+        Bytes d, sb;
+        if (fi < 0 || si < 0 || !g.read(g.files()[fi], d, err) || !g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) { std::fprintf(stderr, "no table: %s\n", err.c_str()); return 1; }
+        fb::Doc doc;
+        if (!doc.read(sc, d.data(), d.size(), err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        fb::DVal *vals = doc.at("values");
+        std::string nm = argv[a + 2], from = argv[a + 3];
+        int src = -1;
+        for (size_t i = 0; vals && i < vals->items.size(); i++) {
+            std::string n = doc.get_string("values/" + std::to_string(i) + "/areaInfo/areaName");
+            if (n == nm) { doc.remove("values", i); vals = doc.at("values"); i--; continue; }  // (made again)
+            if (n == from) src = (int)i;
+        }
+        if (src < 0) { std::fprintf(stderr, "no area %s to copy\n", from.c_str()); return 1; }
+        doc.duplicate("values", (size_t)src);
+        // (the copy last: moved there so the game's own rows keep their places)
+        vals = doc.at("values");
+        fb::DVal cp = vals->items[(size_t)src + 1];
+        vals->items.erase(vals->items.begin() + src + 1);
+        vals->items.push_back(cp);
+        doc.reshaped = true;
+        std::string at = "values/" + std::to_string(vals->items.size() - 1) + "/areaInfo/";
+        bool ok = doc.set_string(at + "areaName", nm) && doc.set_string(at + "scenePath", "world/ik_scene/field/area/" + nm + "_/" + nm + ".trscn");
+        for (int i = a + 4; i < argc && ok; i++) {
+            std::string kv = argv[i];
+            size_t eq = kv.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            const fb::DVal *cur = doc.at(at + k);
+            ok = cur && cur->kind == fb::DVal::String ? doc.set_string(at + k, v) : doc.set_scalar(at + k, v);
+            if (!ok) std::fprintf(stderr, "%s: not set\n", k.c_str());
+        }
+        if (!ok) { std::fprintf(stderr, "not made\n"); return 1; }
+        Bytes out = doc.write();
+        if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("%s: a copy of %s's row (%zu rows, %zu -> %zu bytes)\n", nm.c_str(), from.c_str(), vals->items.size(), d.size(), out.size());
+    } else if (cmd == "interior" && argc - a > 11) {  // --mod <dir> interior <map> <model.trmdl> <boxes.json> x y z yaw <to map> <to door> <door name> [full]:
+        // a new interior's scenes (formats/interior.h): the model, collision boxes ([{"min":[x,y,z],"max":[x,y,z]}] in the map's frame),
+        // its way out standing at x y z facing yaw (where the player arrives); register the map with sceneareaadd
+        InteriorSpec sp;
+        sp.map = argv[a + 2], sp.model = argv[a + 3];
+        Bytes jb;
+        Json js;
+        if (!read_file(argv[a + 4], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "boxes: %s\n", err.c_str()); return 1; }
+        for (size_t i = 0; i < js.size(); i++) {
+            const Json &b = js[i];
+            sp.boxes.push_back({(float)b["min"][0].number(), (float)b["min"][1].number(), (float)b["min"][2].number(),
+                                (float)b["max"][0].number(), (float)b["max"][1].number(), (float)b["max"][2].number()});
+        }
+        for (int k = 0; k < 3; k++) sp.exit.pos[k] = (float)std::atof(argv[a + 5 + k]);
+        sp.exit.yaw = (float)std::atof(argv[a + 8]);
+        sp.exit.to_map = argv[a + 9], sp.exit.to_door = argv[a + 10], sp.exit.name = argv[a + 11];
+        for (int k = a + 12; k < argc; k++) {
+            std::string o = argv[k];
+            if (o == "half") sp.half_extents = true;
+            else if (o.rfind("model=", 0) == 0) sp.extra_models.push_back(o.substr(6));
+        }
+        std::vector<std::pair<std::string, Bytes>> files;
+        std::string log;
+        if (!za_interior_scenes(g, sp, files, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        for (auto &[path, data] : files) {
+            if (!g.put_mod_file(path, path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+        }
+    } else if (cmd == "interiordoor" && argc - a > 10) {  // --mod <dir> interiordoor <door scene> <copy of> <name> x y z yaw <to map> <to door> [open close]:
+        // a map change door added to a map's door scene (Lumiose: t1's t1_map_change_gimmick)
+        InteriorDoor d;
+        d.name = argv[a + 4];
+        for (int k = 0; k < 3; k++) d.pos[k] = (float)std::atof(argv[a + 5 + k]);
+        d.yaw = (float)std::atof(argv[a + 8]);
+        d.to_map = argv[a + 9], d.to_door = argv[a + 10];
+        if (argc - a > 12) d.open_cmd = argv[a + 11], d.close_cmd = argv[a + 12];
+        Bytes out;
+        std::string log;
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!za_add_door(g, argv[a + 2], argv[a + 3], d, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (!g.put_mod_file(argv[a + 2], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s  %s (%zu bytes)\n", log.c_str(), argv[a + 2], out.size());
+    } else if (cmd == "colscan") {  // colscan [path part] [max files]: the collision components of every scene / template (research)
+        g.names().load_list(names_default());
+        g.refresh_names();
+        std::string part = argc - a > 2 ? argv[a + 2] : "world/";
+        size_t maxf = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 100000, nf = 0;
+        std::map<std::string, std::pair<int, std::string>> kinds;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (f.path.find(part) == std::string::npos || (f.path.find(".trscn") == std::string::npos && f.path.find(".trsot") == std::string::npos)) continue;
+            if (nf++ >= maxf) break;
+            Bytes b;
+            Scene sc;
+            std::string e2;
+            if (!g.read(f, b, e2) || !sc.parse(b, e2)) continue;
+            std::function<void(const std::vector<SceneEntry> &)> walk = [&](const std::vector<SceneEntry> &v) {
+                for (const SceneEntry &e : v) {
+                    if (e.type == "trinity_CollisionComponent" && e.size) {
+                        fb::Table r = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+                        fb::Table c = r.table(1);
+                        char k[200];
+                        std::snprintf(k, sizeof k, "shape %u trig %u layer %u name %s", (unsigned)c.scalar<uint8_t>(0), (unsigned)c.scalar<uint8_t>(3),
+                                      c.scalar<uint32_t>(6), std::string(c.string(9)).c_str());
+                        auto &x = kinds[k];
+                        if (!x.first++) x.second = f.path;
+                    }
+                    walk(e.kids);
+                }
+            };
+            walk(sc.entries);
+        }
+        for (auto &[k, v] : kinds) std::printf("%6d  %s   (%s)\n", v.first, k.c_str(), v.second.c_str());
+        std::printf("%zu files\n", nf);
+    } else if (cmd == "interiormodel" && argc - a > 4) {  // --mod <dir> interiormodel <base.trmdl> <in.glb> <tag> [lightmap 0-255]: a model of
+        // the interior's own beside a static field model (formats/interior.h): glTF materials named as the base's go to their parts
+        InteriorModel im;
+        int lm = argc - a > 5 ? std::atoi(argv[a + 5]) : 255;
+        if (!za_interior_model(g, argv[a + 2], argv[a + 3], argv[a + 4], im, err, lm)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", im.log.c_str());
+        for (auto &[path, data] : im.files) {
+            if (!g.put_mod_file(argv[a + 2], path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+        }
+        std::printf("model %s\n", im.trmdl.c_str());
     } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
