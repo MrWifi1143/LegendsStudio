@@ -40,8 +40,9 @@ struct PlaAreaSpec {
     bool own_paths = false;                 // placement / navmesh / model pack paths renamed from copy_of's to name's
     std::map<int, std::string> strings;     // other string fields set (field -> value)
     bool start = false; float start_pos[3] = {0, 0, 0};  // (field 2: the default start)
-    // (fields 52 / 53, two vec3 - the copy's 10 1 3 / 25 9 17: changing them made the map change fail in game; kept)
-    bool box = false; float box_pos[3] = {0, 0, 0}, box_size[3] = {0, 0, 0};
+    // (fields 52 / 53: the area's bounds, min and max corners - the photo studio's 10 1 3 / 25 9 17. The player can't leave them
+    // (Lua can't put them outside either), and a map change whose arrival is outside them fails - checked in game)
+    bool box = false; float box_pos[3] = {0, 0, 0}, box_size[3] = {0, 0, 0};  // (box_pos = min, box_size = max)
 };
 // a placement file of one bg_parts entry (a copy of entry `keep` of `copy_of`, the file's others left out): the model `model`
 // (its name: bin/field/model/pack/<model>.trmdl, found by Arceus's hash of the name) standing at pos, turned yaw degrees
@@ -57,6 +58,13 @@ bool pla_model_add(Game &g, const std::string &name, const std::string &copy_of,
 // renamed to label, its box centred at pos
 bool pla_location_one(Game &g, const std::string &copy_of, int keep, const std::string &label, const float pos[3],
                       const float size[3], Bytes &out, std::string &err);
+
+// a placement file emptied (copy_of with its list - root field 0 - left empty): a new area's own npc / pos / event /
+// area wall files, so the copied interior's people, photo spots, events and limit walls stay out of it
+bool pla_placement_empty(Game &g, const std::string &copy_of, Bytes &out, std::string &err);
+// the area row's placement fields emptied that way (npc, npc_pokemon, emitter, item, search_item, pos, bg_event,
+// sound_event, area_camera, area_wall, popup_event): field -> the file name under bin/field/param/placement/<area>/
+extern const std::vector<std::pair<int, std::string>> kPlaEmptied;
 
 struct PlaRow { std::string name, area, exit; float pos[3] = {0, 0, 0}; bool has_pos = false; };
 // the rows (areas: name / region; doors: id / area / exit / first placement)

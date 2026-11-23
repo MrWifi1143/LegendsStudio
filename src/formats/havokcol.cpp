@@ -627,4 +627,121 @@ float hkcol_raycast(const HkCol &c, const float o[3], const float d[3]) {
     return best;
 }
 
+// ------------------------------------------------------------------ any tagfile, items replaced; navmeshes
+bool hktag_rewrite(const Bytes &in, const std::map<uint32_t, std::pair<uint32_t, Bytes>> &repl, Bytes &out, std::string &err) {
+    Tag t;
+    if (!t.parse(in, err)) return false;
+    if (!t.raw.count("TYPE")) { err = "no TYPE section"; return false; }
+    size_t n = t.items.size();
+    std::vector<Bytes> data(n);
+    std::vector<uint32_t> count(n), align(n, 1);
+    std::vector<size_t> order;
+    for (size_t i = 1; i < n; i++) {
+        uint32_t off = t.items[i].off;
+        align[i] = off ? std::min<uint32_t>(16, off & (~off + 1)) : 16;  // (its old alignment: the lowest bit of its old place)
+        auto r = repl.find((uint32_t)i);
+        if (r != repl.end()) count[i] = r->second.first, data[i] = r->second.second;
+        else {
+            size_t next = t.sec["DATA"].end - t.data;  // (its old bytes: up to the next item's start)
+            for (size_t k = 1; k < n; k++) if (t.items[k].off > off && t.items[k].off < next) next = t.items[k].off;
+            count[i] = t.items[i].count;
+            data[i].assign(in.begin() + (long)(t.data + off), in.begin() + (long)(t.data + next));
+            // (trailing padding is taken along; harmless - the next item is aligned again)
+        }
+        order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return t.items[a].off < t.items[b].off; });
+    Bytes d;
+    std::vector<uint32_t> offs(n, 0);
+    for (size_t i : order) {
+        pad(d, align[i]);
+        offs[i] = (uint32_t)d.size();
+        d.insert(d.end(), data[i].begin(), data[i].end());
+    }
+    pad(d, 16);
+    Bytes item;
+    for (size_t i = 0; i < n; i++) {
+        put<uint32_t>(item, i ? t.items[i].type | t.items[i].flags << 24 : 0);
+        put<uint32_t>(item, offs[i]), put<uint32_t>(item, i ? count[i] : 0);
+    }
+    auto section = [](const char *tag, const Bytes &payload, bool leaf) {
+        Bytes s;
+        uint32_t h = (uint32_t)(payload.size() + 8) | (leaf ? 0x40000000u : 0);
+        uint8_t hb[4] = {(uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h};
+        s.insert(s.end(), hb, hb + 4), s.insert(s.end(), tag, tag + 4), s.insert(s.end(), payload.begin(), payload.end());
+        return s;
+    };
+    Bytes inner(in.begin() + (long)t.raw["SDKV"].at, in.begin() + (long)t.raw["SDKV"].end);
+    Bytes ds = section("DATA", d, true);
+    inner.insert(inner.end(), ds.begin(), ds.end());
+    inner.insert(inner.end(), in.begin() + (long)t.raw["TYPE"].at, in.begin() + (long)t.raw["TYPE"].end);
+    Bytes ix = section("INDX", section("ITEM", item, true), false);
+    inner.insert(inner.end(), ix.begin(), ix.end());
+    out = section("TAG0", inner, false);
+    return true;
+}
+
+bool hknav_rect(const Bytes &tpl, float x0, float z0, float x1, float z1, float y, Bytes &out, std::string &err) {
+    Tag t;
+    if (!t.parse(tpl, err)) return false;
+    uint32_t nav = 0, graph = 0;
+    for (uint32_t i = 0; i < t.count(2); i++) {
+        size_t v = t.at(2) + 12 * i;
+        std::string cls = t.str(rd<uint32_t>(tpl, v + 4));
+        uint32_t p = rd<uint32_t>(tpl, v + 8);
+        if (cls == "hkaiNavMesh") nav = p;
+        if (cls == "hkaiDirectedGraphExplicitCost") graph = p;
+    }
+    if (!nav || t.type_of(nav) != "hkaiNavMesh") { err = "the template has no hkaiNavMesh"; return false; }
+    size_t nm = t.at(nav);
+    uint32_t faces = rd<uint32_t>(tpl, nm), edges = rd<uint32_t>(tpl, nm + 4), verts = rd<uint32_t>(tpl, nm + 8);
+    uint32_t fdata = rd<uint32_t>(tpl, nm + 16), edata = rd<uint32_t>(tpl, nm + 20), iter = rd<uint32_t>(tpl, nm + 92);
+    uint32_t tree = iter ? rd<uint32_t>(tpl, t.at(iter)) : 0, impl = tree ? rd<uint32_t>(tpl, t.at(tree)) : 0;
+    uint32_t codec = impl ? rd<uint32_t>(tpl, t.at(impl)) : 0;
+    if (!faces || !edges || !verts || !impl || !codec || t.type_of(faces) != "hkaiNavMesh::Face") { err = "the template's navmesh isn't as expected"; return false; }
+    if (x0 > x1) std::swap(x0, x1);
+    if (z0 > z1) std::swap(z0, z1);
+    std::map<uint32_t, std::pair<uint32_t, Bytes>> r;
+    // one face of 4 edges, wound as the game's (signed area x z' - x' z negative)
+    const float vx[4] = {x0, x1, x1, x0}, vz[4] = {z0, z0, z1, z1};
+    float area = 0;
+    for (int k = 0; k < 4; k++) area += vx[k] * vz[(k + 1) % 4] - vx[(k + 1) % 4] * vz[k];
+    int ord[4] = {0, 1, 2, 3};
+    if (area > 0) std::swap(ord[1], ord[3]);
+    Bytes F, E, V, FD, ED;
+    put<int32_t>(F, 0), put<int32_t>(F, -1), put<int16_t>(F, 4), put<int16_t>(F, 0), put<int16_t>(F, 0), put<uint16_t>(F, 0xcdcd);
+    for (int k = 0; k < 4; k++) {
+        put<int32_t>(E, k), put<int32_t>(E, (k + 1) % 4), put<uint32_t>(E, 0xffffffffu), put<uint32_t>(E, 0xffffffffu);
+        put<uint8_t>(E, 4), put<uint8_t>(E, 0), put<uint16_t>(E, 0);
+        put<float>(V, vx[ord[k]]), put<float>(V, y), put<float>(V, vz[ord[k]]), put<float>(V, 1.f);
+        put<int32_t>(ED, 0);
+    }
+    put<int32_t>(FD, 0);
+    r[faces] = {1, F}, r[edges] = {4, E}, r[verts] = {4, V};
+    if (fdata) r[fdata] = {1, FD};
+    if (edata) r[edata] = {4, ED};
+    // the navmesh's own box (the face's, 1 m bigger each way - as the game's), the tree: one leaf over the whole domain
+    Bytes N(tpl.begin() + (long)nm, tpl.begin() + (long)nm + 112);
+    const float mn[4] = {x0 - 1, y - 1, z0 - 1, -1}, mx[4] = {x1 + 1, y + 1, z1 + 1, 1};
+    std::memcpy(N.data() + 48, mn, 16), std::memcpy(N.data() + 64, mx, 16);
+    r[nav] = {1, N};
+    size_t im = t.at(impl);
+    Bytes I(tpl.begin() + (long)im, tpl.begin() + (long)im + 48);
+    const float dmn[4] = {x0, y, z0, 1}, dmx[4] = {x1, y, z1, 1};
+    std::memcpy(I.data() + 16, dmn, 16), std::memcpy(I.data() + 32, dmx, 16);
+    r[impl] = {1, I};
+    Bytes C = {0x00, 0xff, 0x00, 0x00, 0x00, 0x00};  // (x / z: the whole domain; y flat; leaf, face 0)
+    r[codec] = {1, C};
+    // the cluster graph: one node at the face's middle
+    if (graph && t.type_of(graph) == "hkaiDirectedGraphExplicitCost") {
+        uint32_t pos = rd<uint32_t>(tpl, t.at(graph)), nodes = rd<uint32_t>(tpl, t.at(graph) + 4);
+        Bytes P, G;
+        put<float>(P, (x0 + x1) / 2), put<float>(P, y), put<float>(P, (z0 + z1) / 2), put<float>(P, 1.f);
+        put<int32_t>(G, 0), put<int32_t>(G, 0);
+        if (pos) r[pos] = {1, P};
+        if (nodes) r[nodes] = {1, G};
+    }
+    return hktag_rewrite(tpl, r, out, err);
+}
+
 }  // namespace ls

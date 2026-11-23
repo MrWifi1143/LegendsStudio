@@ -131,7 +131,7 @@ bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, s
     }
     if (a.start && !set_floats(nb, made[0], 2, {{0, a.start_pos[0]}, {1, a.start_pos[1]}, {2, a.start_pos[2]}})) { err = "the start can't be set"; return false; }
     if (a.box && (!set_floats(nb, made[0], 52, {{0, a.box_pos[0]}, {1, a.box_pos[1]}, {2, a.box_pos[2]}}) ||
-                  !set_floats(nb, made[0], 53, {{0, a.box_size[0]}, {1, a.box_size[1]}, {2, a.box_size[2]}}))) { err = "the box can't be set (fields 52 / 53)"; return false; }
+                  !set_floats(nb, made[0], 53, {{0, a.box_size[0]}, {1, a.box_size[1]}, {2, a.box_size[2]}}))) { err = "the bounds can't be set (fields 52 / 53)"; return false; }
     log = "  area " + a.name + " (a copy of " + a.copy_of + ")\n" + log;
     out = std::move(nb);
     return true;
@@ -227,6 +227,22 @@ bool pla_location_one(Game &g, const std::string &copy_of, int keep, const std::
     fb::Vec pl = t.vec(2);
     for (uint32_t i = 0; i < pl.count && pl.fits(4); i++)
         if (!set_floats(b, pl.table(i).pos, 7, {{0, pos[0]}, {1, pos[1]}, {2, pos[2]}})) { err = "the box's position can't be set"; return false; }
+    return true;
+}
+
+const std::vector<std::pair<int, std::string>> kPlaEmptied = {
+    {9, "npc/npc.bin"}, {10, "npc_pokemon/npc_pokemon.bin"}, {12, "emitter/emitter.bin"}, {13, "item/item.bin"},
+    {14, "search_item/search_item.bin"}, {16, "pos/pos.bin"}, {17, "bg_event/bg_event.bin"}, {29, "sound_event/sound_event.bin"},
+    {30, "area_camera/area_camera.bin"}, {40, "area_wall/area_wall.bin"}, {46, "popup_event/popup_event.bin"}};
+
+bool pla_placement_empty(Game &g, const std::string &copy_of, Bytes &b, std::string &err) {
+    int fi = g.find(fnv1a64(copy_of));
+    if (fi < 0) { err = "no " + copy_of; return false; }
+    if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    if (!r.ok || !r.has(0)) return true;  // (already nothing in it)
+    for (uint32_t n = r.vec(0).count; n > 0; n--)
+        if (!fb::remove_entry(b, 0, n - 1, err)) return false;
     return true;
 }
 

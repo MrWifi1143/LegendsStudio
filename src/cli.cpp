@@ -1977,7 +1977,16 @@ int main(int argc, char **argv) {
         g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
         if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
         std::printf("  %s: %s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), T[0], T[1], T[2]);
-        std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}};
+        std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}, {19, "bin/field/terrain/" + area + "/navmesh/navmesh.trnm"}};
+        // (the studio's own people, photo spots, events, cameras and limit walls left out: empty files of the area's own)
+        for (auto &[f, rel] : kPlaEmptied) {
+            Bytes eb;
+            if (!pla_placement_empty(g, sdir + rel, eb, err)) return fail(sdir + rel);
+            g.names().add(pdir + rel), g.refresh_names();
+            if (!g.put_mod_file(sdir + rel, pdir + rel, eb, err)) return fail(pdir + rel);
+            fields[f] = pdir + rel;
+        }
+        std::printf("  %zu placement files of its own, empty (npc, pos, events, area walls...)\n", kPlaEmptied.size());
         if (!place.empty()) {
             float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
             for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) lo[q] = std::min(lo[q], v[q] + T[q]), hi[q] = std::max(hi[q], v[q] + T[q]);
@@ -2002,14 +2011,30 @@ int main(int argc, char **argv) {
         // 4. the area row (+ its terrain pack: navmesh), the doors
         PlaAreaSpec as;
         as.name = area, as.copy_of = copy, as.strings = fields;
+        {   // (its bounds - the player is kept inside them: the room's, 1 m bigger)
+            float blo[3] = {1e30f, 1e30f, 1e30f}, bhi[3] = {-1e30f, -1e30f, -1e30f};
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) blo[q] = std::min(blo[q], v[q] + T[q]), bhi[q] = std::max(bhi[q], v[q] + T[q]);
+            as.box = true;
+            for (int q = 0; q < 3; q++) as.box_pos[q] = blo[q] - 1, as.box_size[q] = bhi[q] + 1;
+            std::printf("  bounds %.1f %.1f %.1f .. %.1f %.1f %.1f\n", as.box_pos[0], as.box_pos[1], as.box_pos[2], as.box_size[0], as.box_size[1], as.box_size[2]);
+        }
         Bytes at;
         log.clear();
         fi = g.find(kPlaAreaTable);
         if (!pla_area_add(g, as, at, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], at, err)) return fail("area row");
         std::printf("%s", log.c_str());
-        Bytes tb;
+        // its terrain pack (the game opens bin/archive/field/terrain/<area>.gfpak): a navmesh of its own, one rectangle over the room
+        // at the floor - Arceus keeps the player on the area's navmesh (the studio's would wall them in where its room ends)
+        Bytes tb, navtpl, nav, pack;
         std::string tp = "bin/archive/field/terrain/" + copy + ".gfpak", tn = "bin/archive/field/terrain/" + area + ".gfpak";
-        if (!read_file(g.romfs() + "/" + tp, tb) || !write_file(g.mod() + "/" + tn, tb.data(), tb.size())) { err = tp; return fail("terrain pack"); }
+        std::string nvdir = "bin/field/terrain/" + area + "/navmesh/", nvsrc = "bin/field/terrain/" + copy + "/navmesh/navmesh.trnm";
+        int nfi = g.find(fnv1a64(nvsrc));
+        float flo[3] = {1e30f, 1e30f, 1e30f}, fhi[3] = {-1e30f, -1e30f, -1e30f};
+        for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) flo[q] = std::min(flo[q], v[q] + T[q]), fhi[q] = std::max(fhi[q], v[q] + T[q]);
+        if (!read_file(g.romfs() + "/" + tp, tb) || nfi < 0 || !g.read(g.files()[(size_t)nfi], navtpl, err) ||
+            !hknav_rect(navtpl, flo[0] + 0.3f, flo[2] + 0.3f, fhi[0] - 0.3f, fhi[2] - 0.3f, door[1] + 0.12f, nav, err) ||
+            !Gfpak::build(tb, fnv1a64(nvdir), {Gfpak::NewEntry{fnv1a64(nvdir + "navmesh.trnm"), fnv1a64("navmesh.trnm"), nav}}, pack, err) ||
+            !write_file(g.mod() + "/" + tn, pack.data(), pack.size())) { if (err.empty()) err = tp; return fail("terrain pack"); }
         std::string up = tag;
         for (char &ch : up) ch = (char)std::toupper((unsigned char)ch);
         PlaDoorSpec din, dout;
@@ -2021,7 +2046,29 @@ int main(int argc, char **argv) {
         log.clear();
         fi = g.find(kPlaDoorTable);
         if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
-        std::printf("%s  %s (the studio's terrain pack: its navmesh)\ninterior %s done\n", log.c_str(), tn.c_str(), area.c_str());
+        std::printf("%s  %s: its navmesh, %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), flo[0] + 0.3f, fhi[0] - 0.3f,
+                    flo[2] + 0.3f, fhi[2] - 0.3f, area.c_str());
+    } else if (cmd == "plaempty" && argc - a > 3) {  // --mod <dir> plaempty <new path> <copy of>: an empty placement file (copy_of's
+        // list left empty), into the mod beside copy_of
+        Bytes out;
+        if (!pla_placement_empty(g, argv[a + 3], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: empty (%zu bytes)\n", argv[a + 2], out.size());
+    } else if (cmd == "navrect" && argc - a > 7) {  // navrect <out.trnm> x0 z0 x1 z1 y [template .trnm]: a one-rectangle navmesh
+        // (formats/havokcol.h hknav_rect) over the photo studio's (or the template's); "same" as out: the template rewritten unchanged
+        std::string tp = argc - a > 8 ? argv[a + 8] : "bin/field/terrain/ha_area00_s09/navmesh/navmesh.trnm";
+        Bytes tpl, out;
+        int fi = g.find(fnv1a64(tp));
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], tpl, err)) { std::fprintf(stderr, "no %s\n", tp.c_str()); return 1; }
+        if (!hktag_rewrite(tpl, {}, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("template rewritten unchanged: %s\n", out == tpl ? "the same bytes" : "DIFFERENT");
+        if (!hknav_rect(tpl, (float)std::atof(argv[a + 3]), (float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]),
+                        (float)std::atof(argv[a + 7]), out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<NavMesh> ms;
+        if (!parse_navmeshes(out, ms, err)) { std::fprintf(stderr, "read back: %s\n", err.c_str()); return 1; }
+        std::printf("%zu bytes, %zu faces, %zu verts, %.1f..%.1f x %.1f..%.1f z\n", out.size(), ms[0].faces(), ms[0].pos.size() / 3, ms[0].lo[0], ms[0].hi[0], ms[0].lo[2], ms[0].hi[2]);
+        if (!write_file(argv[a + 2], out.data(), out.size())) return 1;
     } else if (cmd == "plaareaadd" && argc - a > 3) {  // --mod <dir> plaareaadd <area> <copy of> [own] [start=x,y,z] [<field>=<value>...]: an Arceus
         // area added (formats/pla_areas.h); own = its placement / navmesh / model pack paths named after it (else the copy's files)
         PlaAreaSpec sp;
@@ -2031,6 +2078,8 @@ int main(int argc, char **argv) {
             size_t eq = o.find('=');
             if (o == "own") sp.own_paths = true;
             else if (o.rfind("start=", 0) == 0) { sp.start = std::sscanf(o.c_str() + 6, "%f,%f,%f", &sp.start_pos[0], &sp.start_pos[1], &sp.start_pos[2]) == 3; }
+            else if (o.rfind("bounds=", 0) == 0)  // (min x,y,z, max x,y,z: where the player can be)
+                sp.box = std::sscanf(o.c_str() + 7, "%f,%f,%f,%f,%f,%f", &sp.box_pos[0], &sp.box_pos[1], &sp.box_pos[2], &sp.box_size[0], &sp.box_size[1], &sp.box_size[2]) == 6;
             else if (eq != std::string::npos && std::isdigit((unsigned char)o[0])) sp.strings[std::atoi(o.c_str())] = o.substr(eq + 1);
             else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
         }

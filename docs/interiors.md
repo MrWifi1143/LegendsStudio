@@ -41,3 +41,28 @@ pillar): the player stands on each slope at its height, climbs the stairs, and s
 
 Two mods' rows and doors are merged by the runtime (ZARecomp branch `interiors-za`, runtime/modmerge.c).
 `colscan [path part]` lists the collision components of the game's scenes (research).
+
+## Arceus interiors
+
+Arceus has no scene files: an area is a row of the area table, a door a row of the door table (both in
+`bin/archive/field/resident_release.gfpak`, formats/pla_areas.h). `plainterior` makes a whole new interior in one command,
+as a copy of the photo studio (`ha_area00_s09`):
+
+    --mod <dir> plainterior <area> <model.glb> <collision.glb | -> <x y z yaw> [exit=<x,y,z>] [outside=ha_area00] [name=<place name>]
+
+- the model: the glTF imported over the studio's room model (`room_area00_s09_<tag>`, materials named `room_area00_s09_01` /
+  `_04` get their pictures), into the studio's model pack;
+- its Havok collision (`colbuild` of the collision glTF, else of the model; surfaces `attribute_*`), in `collision.gfpak`;
+- the model's row in the bg_parts model table (`plamodeladd`: without one the map change aborts) and a placement file of
+  the area's own with the room (`plabgparts`, the studio entry's name and id kept: renamed, it isn't created);
+- empty placement files of its own (people, photo spots, events, cameras, limit walls - `plaempty`), a place name box
+  (`plalocation`) and its text;
+- the area row (`plaareaadd`): its bounds (fields 52 / 53, min and max corner - the player is kept inside them, and an
+  arrival outside them fails), and its terrain pack `bin/archive/field/terrain/<area>.gfpak` with a navmesh of its own
+  (`navrect`: one rectangle over the room - the game opens that pack for every area, and needs a navmesh in it);
+- two doors (`pladooradd`): the way in standing in the outside area at x y z facing yaw, the way out where the studio's
+  stands (`exit=` is that spot in the glTF's frame; you come out facing +x).
+
+Checked in game: in through the new door, the room and its collision (slopes, stairs, dome, curved wall), the way out, save
+and restart inside, and two such mods at once (PLARecomp branch interiors-pla: the runtime adds the files later mods add
+to a pack). Doors need a save past the opening story (early on every door says "head to the Wallflower").

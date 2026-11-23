@@ -22,6 +22,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -73,5 +74,16 @@ bool hkcol_build(const std::vector<ColTri> &tris, const std::vector<std::string>
 bool hkcol_template(Game &g, Bytes &out, std::string &err);
 // ray cast through the trees (as the game's layout says) - tests: the nearest hit distance, or -1
 float hkcol_raycast(const HkCol &c, const float o[3], const float d[3]);
+
+// Any tagfile with some of its items replaced (item -> its new count and bytes; arrays / pointers / strings are item numbers,
+// unchanged): DATA laid out again in the items' order, each at its old alignment (TYPE copied as it is)
+bool hktag_rewrite(const Bytes &in, const std::map<uint32_t, std::pair<uint32_t, Bytes>> &repl, Bytes &out, std::string &err);
+
+// A navmesh (.trnm, Arceus: hkaiNavMesh + its face tree + a one-cluster hkaiDirectedGraphExplicitCost) of one rectangle face at
+// height y over x0..x1, z0..z1, written over a game navmesh (tpl, e.g. the photo studio's: its types and layout). The face
+// tree is an hkcdStaticTree of Aabb6BytesCodec nodes: per node xyz[3] (each byte: hi nibble n -> min = parent min + n * n *
+// extent / 226, lo nibble -> max = parent max - n * n * extent / 226), u8 hiData + u16 loData: internal (hiData & 0x80) - left
+// child next, right child at i + 2 * data; leaf - the face index. In Arceus the player can't leave the area's navmesh.
+bool hknav_rect(const Bytes &tpl, float x0, float z0, float x1, float z1, float y, Bytes &out, std::string &err);
 
 }  // namespace ls
