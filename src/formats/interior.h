@@ -137,6 +137,10 @@ int za_light_set(Bytes &b, const std::string &group, const std::string &param, c
 // scaled: every float param named `param` (every group) multiplied by k; colours (vec4) named so multiplied by rgb
 int za_light_scale(Bytes &b, const std::string &param, const float k[3]);
 
+struct Model;
+bool za_minimap_of(const Model &md, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size, float cut_y,
+                   std::vector<uint8_t> &rgba, float lo[2], float hi[2]);  // (the same from a model in memory: the Room Builder's preview)
+
 // The map a door scene belongs to ("world/ik_scene/field/area/<map>/sub_scene/..." -> "<map>"; "" when not such a path)
 std::string za_door_map(const std::string &scene_path);
 // A mod's maps.ini (mods/<mod>/maps.ini): "<map> = <outside map> x y z yaw" - where to stand outside the door into each of its

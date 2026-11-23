@@ -492,30 +492,6 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         if (!make_door(more, d, err)) return false;
         gim.entries.push_back(std::move(more));
     }
-    if (!s.npcs.empty()) {  // (people: copies of a Quasartico visitor's spawner object, in the door scene)
-        SceneTree ns;
-        if (!read_scene(g, kNpcScene, ns, err)) return false;
-        SceneNode *nsrc = find_named(ns.entries, "trinity_ObjectTemplate", kNpcObject);
-        if (!nsrc) { err = std::string("no ") + kNpcObject; return false; }
-        for (size_t i = 0; i < s.npcs.size(); i++) {
-            SceneNode n = *nsrc;
-            std::string nm = za_npc_object(s.map, i);
-            Bytes so = get_vec(n.data, {5});
-            float rot[3] = {0, s.npcs[i].yaw * 3.14159265f / 180.f, 0};
-            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
-                !set_floats(so, {1, 2}, s.npcs[i].pos, 3) || !set_vec(n.data, {5}, so)) {
-                err = "the person's spawner can't be placed";
-                return false;
-            }
-            {  // (its template's path is relative to the scene's folder: one level deeper here than in t1_i003's spawner scene)
-                fb::Table r = fb::Table::root(fb::Buf{n.data.data(), n.data.size()});
-                std::string tp(r.string(2));
-                if (tp.rfind("../", 0) == 0 && !nested_set_string(n.data, 2, "../" + tp)) { err = "the person's template path"; return false; }
-            }
-            n.id = fnv1a64("lz_npc_" + nm);
-            gim.entries.push_back(std::move(n));
-        }
-    }
     if (!s.items.empty()) {  // (item balls: copies of one of Lumiose Jaune's interiors' spawner points)
         SceneTree is;
         if (!read_scene(g, kItemScene, is, err)) return false;
@@ -563,6 +539,33 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
             gim.entries.push_back(std::move(mo));
         }
     files.emplace_back(gim_path, gim.write());
+    // (people: copies of a Quasartico visitor's spawner object, in a sub scene of their own as the game's interiors have them:
+    // world/ik_scene/field/area/<map>/sub_scene/<map>_placement_npc_spawner_/<map>_placement_npc_spawner_0.trscn)
+    std::string npc_rel = "../" + s.map + "/sub_scene/" + s.map + "_placement_npc_spawner_/" + s.map + "_placement_npc_spawner.trscn";
+    if (!s.npcs.empty()) {
+        SceneTree ns, people;
+        if (!read_scene(g, kNpcScene, ns, err)) return false;
+        SceneNode *nsrc = find_named(ns.entries, "trinity_ObjectTemplate", kNpcObject);
+        if (!nsrc) { err = std::string("no ") + kNpcObject; return false; }
+        for (size_t i = 0; i < s.npcs.size(); i++) {
+            SceneNode n = *nsrc;
+            std::string nm = za_npc_object(s.map, i);
+            Bytes so = get_vec(n.data, {5});
+            float rot[3] = {0, s.npcs[i].yaw * 3.14159265f / 180.f, 0};
+            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
+                !set_floats(so, {1, 2}, s.npcs[i].pos, 3) || !set_vec(n.data, {5}, so)) {
+                err = "the person's spawner can't be placed";
+                return false;
+            }
+            n.id = fnv1a64("lz_npc_" + nm);
+            people.entries.push_back(std::move(n));
+        }
+        people.name = s.map + "_placement_npc_spawner", people.has_name = true;
+        people.label = "---- Default ----", people.has_label = true;
+        people.flag = 1, people.has_flag = true;
+        people.has_entries = true;
+        files.emplace_back(area + s.map + "/sub_scene/" + s.map + "_placement_npc_spawner_/" + s.map + "_placement_npc_spawner_0.trscn", people.write());
+    }
     // ---- the area: the template's layout, its own content
     SceneTree t, boxes;
     if (!read_scene(g, kTemplateArea, t, err) || !read_scene(g, kBoxScene, boxes, err)) return false;
@@ -667,9 +670,18 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         sub.data = fb::build(*r), sub.has_data = true;
     }
     es.push_back(std::move(sub));
+    if (!s.npcs.empty()) {
+        SceneNode ps;
+        ps.type = "SubScene", ps.has_type = true;
+        fb::NodeP r = fb::node();
+        r->string(0, npc_rel).u32(1, 4);
+        ps.data = fb::build(*r), ps.has_data = true;
+        es.push_back(std::move(ps));
+    }
     t.entries = std::move(es);
     t.name = s.map;
     t.refs = {gim_rel}, t.has_refs = true;
+    if (!s.npcs.empty()) t.refs.push_back(npc_rel);
     files.emplace_back(area + s.map + "_/" + s.map + "_0.trscn", t.write());
     char ln[200];
     std::snprintf(ln, sizeof ln, "  area %s: model %s, %zu collision boxes, way out %s -> %s %s\n", s.map.c_str(), s.model.c_str(), s.boxes.size(),
@@ -909,6 +921,53 @@ struct DbTable {
 };
 }  // namespace
 
+// The script that draws a mod's rooms' minimaps (written by za_room_build with the rooms' list between head and tail)
+static const char *za_minimap_lua_head =
+    "-- Legends Studio (room builder): this mod's rooms' minimaps, drawn over the game's minimap (blank in a new map).\n"
+    "-- Made again on every room build from minimap/maps.txt; the pictures are minimap/<map>.png.\n"
+    "local ROOMS = {\n";
+static const char *za_minimap_lua_tail =
+    "}\n"
+    "local imgs = {}\n"
+    "local heading, last = 0, nil  -- (where the player faces: from how they move - Z-A's player.yaw() isn't kept)\n"
+    "local function here() return game.level and game.level() or nil end\n"
+    "hud.add(function()\n"
+    "  local lv = here()\n"
+    "  if not lv or (game.menu_up and game.menu_up()) then return end\n"
+    "  local r\n"
+    "  for _, x in ipairs(ROOMS) do if x.map == lv then r = x end end\n"
+    "  if not r then return end\n"
+    "  local p = player.pos()\n"
+    "  if not p then return end\n"
+    "  imgs[r.map] = imgs[r.map] or image.load(\"minimap/\" .. r.map .. \".png\")\n"
+    "  local img = imgs[r.map]\n"
+    "  if not img then return end\n"
+    "  local bx, by, bw, bh = draw.box()\n"
+    "  local s = draw.scale()\n"
+    "  local cx, cy, rad = bx + 175 * s, by + 173 * s, 127 * s  -- (the game's minimap circle, at 1920 x 1080)\n"
+    "  local w, d = r.hi[1] - r.lo[1], r.hi[2] - r.lo[2]\n"
+    "  local span = math.max(w, d)\n"
+    "  local view = span <= 30 and span or 30  -- (metres across the circle: a small room whole, a big one around the player)\n"
+    "  local mx, mz = (r.lo[1] + r.hi[1]) / 2, (r.lo[2] + r.hi[2]) / 2\n"
+    "  if span > 30 then mx, mz = p.x, p.z end\n"
+    "  local u0, v0 = (mx - view / 2 - r.lo[1]) / w, (mz - view / 2 - r.lo[2]) / d\n"
+    "  draw.circle(cx, cy, rad, 0x1c2330f0)\n"
+    "  draw.image(img, cx - rad, cy - rad, 2 * rad, 2 * rad, {uv = {u0, v0, u0 + view / w, v0 + view / d}, rounding = rad})\n"
+    "  draw.circle_outline(cx, cy, rad, 0xffffffd0, 3 * s)\n"
+    "  local k = 2 * rad / view\n"
+    "  local px, py = cx + (p.x - mx) * k, cy + (p.z - mz) * k\n"
+    "  if last then\n"
+    "    local dx, dz = p.x - last.x, p.z - last.z\n"
+    "    if dx * dx + dz * dz > 0.0004 then heading = math.atan(dx, dz) end\n"
+    "  end\n"
+    "  last = p\n"
+    "  local fx, fy = math.sin(heading), math.cos(heading)\n"
+    "  local t = 13 * s\n"
+    "  draw.triangle(px + fx * t, py + fy * t, px - fx * t * 0.6 + fy * t * 0.7, py - fy * t * 0.6 - fx * t * 0.7,\n"
+    "    px - fx * t * 0.6 - fy * t * 0.7, py - fy * t * 0.6 + fx * t * 0.7, 0x2f7dffff)\n"
+    "  draw.text(\"N\", cx, cy - rad + 4 * s, {size = 18 * s, color = \"white\", align = \"center\", shadow = true})\n"
+    "end)\n";
+
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
     InteriorSpec sp;
     sp.map = room["map"].string();
@@ -1122,8 +1181,10 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 for (int e = 0; t.doc.at(cp + "/element/" + std::to_string(e)); e++)  // (always: the story's first phase on)
                     for (int q = 0; t.doc.at(cp + "/element/" + std::to_string(e) + "/param/" + std::to_string(q)); q++) {
                         std::string qp = cp + "/element/" + std::to_string(e) + "/param/" + std::to_string(q);
-                        if (t.doc.get_string(qp + "/condition") == "phase_condition")  // (op 6: >= - the data's 3 is <)
-                            t.doc.set_string(qp + "/param/0", "0"), t.doc.set_scalar(qp + "/op", "6");
+                        if (t.doc.get_string(qp + "/condition") != "force_condition") {  // (always: as the game's own always-there people)
+                            t.doc.set_string(qp + "/condition", "force_condition"), t.doc.set_scalar(qp + "/op", "0");
+                            while (t.doc.at(qp + "/param/0")) t.doc.remove(qp + "/param", 0);
+                        }
                     }
             }
             t.dirty = true;
@@ -1252,6 +1313,47 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         }
     }
     if (!mi.empty()) log += "maps.ini: " + mi + "\n";
+    // ---- its minimap: a picture from above (mods/<mod>/minimap/<map>.png) drawn over the game's minimap there by the mod's script
+    if (!g.mod().empty() && !(room.has("minimap") && room["minimap"].type == Json::Bool && !room["minimap"].b)) {
+        std::vector<MinimapDoor> md;
+        md.push_back({sp.exit.pos[0], sp.exit.pos[2]});
+        for (const InteriorDoor &d : sp.doors) md.push_back({d.pos[0], d.pos[2]});
+        std::vector<uint8_t> px;
+        float lo[2], hi[2];
+        float cut = 2.2f;
+        g.set_mod(g.mod());  // (the files just written known by path: the model is read back)
+        if (!za_minimap(g, sp.model, sp.boxes, md, 512, cut, px, lo, hi, err)) { err = "minimap: " + err; return false; }
+        std::string root = g.mod() + "/..";
+        std::filesystem::create_directories(root + "/minimap");
+        std::filesystem::create_directories(root + "/lua");
+        if (!png_write(root + "/minimap/" + sp.map + ".png", px.data(), 512, 512)) { err = "minimap: can't write the picture"; return false; }
+        // (the mod's list of maps with a minimap: minimap/maps.txt "<map> lo.x lo.z hi.x hi.z", then the script made from it)
+        std::vector<std::string> lines;
+        {
+            std::ifstream in(root + "/minimap/maps.txt");
+            for (std::string ln; std::getline(in, ln);)
+                if (!ln.empty() && ln.substr(0, ln.find(' ')) != sp.map) lines.push_back(ln);
+        }
+        char ln[200];
+        std::snprintf(ln, sizeof ln, "%s %.3f %.3f %.3f %.3f", sp.map.c_str(), lo[0], lo[1], hi[0], hi[1]);
+        lines.push_back(ln);
+        std::ofstream mt(root + "/minimap/maps.txt", std::ios::trunc);
+        for (const std::string &l : lines) mt << l << "\n";
+        mt.close();
+        std::string tab;
+        for (const std::string &l : lines) {
+            char nm[64];
+            float a, b, c2, d;
+            if (std::sscanf(l.c_str(), "%63s %f %f %f %f", nm, &a, &b, &c2, &d) == 5) {
+                char e[200];
+                std::snprintf(e, sizeof e, "  {map = \"%s\", lo = {%.3f, %.3f}, hi = {%.3f, %.3f}},\n", nm, a, b, c2, d);
+                tab += e;
+            }
+        }
+        std::ofstream lf(root + "/lua/lz_minimap.lua", std::ios::trunc);
+        lf << za_minimap_lua_head << tab << za_minimap_lua_tail;
+        log += "  minimap " + root + "/minimap/" + sp.map + ".png (+ lua/lz_minimap.lua)\n";
+    }
     return true;
 }
 
@@ -1321,6 +1423,11 @@ bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<
                 float cut_y, std::vector<uint8_t> &px, float lo[2], float hi[2], std::string &err) {
     Model md;
     if (!load_model(g, model, md, err)) return false;
+    return za_minimap_of(md, boxes, doors, size, cut_y, px, lo, hi);
+}
+
+bool za_minimap_of(const Model &md, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size, float cut_y,
+                   std::vector<uint8_t> &px, float lo[2], float hi[2]) {
     float mn[2] = {md.lo[0], md.lo[2]}, mx[2] = {md.hi[0], md.hi[2]};
     for (const auto &b : boxes)  // (the walls' outsides too, but not the floor slab's overhang beyond them)
         if (b[4] - b[1] > 1.5f) mn[0] = std::min(mn[0], b[0]), mn[1] = std::min(mn[1], b[2]), mx[0] = std::max(mx[0], b[3]), mx[1] = std::max(mx[1], b[5]);
@@ -1368,11 +1475,11 @@ bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<
             }
     };
     for (const auto &b : boxes) {  // (furniture first, walls over it)
-        if (b[4] - b[1] > 1.5f || b[4] <= 0.05f + b[1] || b[1] < -0.5f) continue;
+        if (b[4] - b[1] > 1.5f || b[4] <= 0.1f || b[1] > cut_y) continue;  // (floor slabs: their tops are the floor itself; ceilings)
         fill(b[0], b[2], b[3], b[5], 150, 140, 125);
     }
     for (const auto &b : boxes)
-        if (b[4] - b[1] > 1.5f) fill(b[0], b[2], b[3], b[5], 70, 78, 96);
+        if (b[4] - b[1] > 1.5f && b[1] <= cut_y) fill(b[0], b[2], b[3], b[5], 70, 78, 96);
     for (const MinimapDoor &d : doors) fill(d.x - 0.6f, d.z - 0.6f, d.x + 0.6f, d.z + 0.6f, 60, 170, 230);
     return true;
 }
