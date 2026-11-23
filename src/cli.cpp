@@ -1879,6 +1879,149 @@ int main(int argc, char **argv) {
         int fi = g.find(kPlaDoorTable);
         if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("door table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+    } else if (cmd == "plabgparts" && argc - a > 10) {  // --mod <dir> plabgparts <new bg_parts.bin path> <copy of> <entry> <model> <name> x y z yaw:
+        // an Arceus placement file of one model (an entry of copy_of, its others left out), into the mod beside copy_of (its .gfpak)
+        float pos[3] = {(float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8]), (float)std::atof(argv[a + 9])};
+        Bytes out;
+        if (!pla_bg_parts_one(g, argv[a + 3], std::atoi(argv[a + 4]), argv[a + 5], argv[a + 6], pos, (float)std::atof(argv[a + 10]), out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: %s (model %s, hash %s) at %s %s %s, %zu bytes\n", argv[a + 2], argv[a + 6], argv[a + 5], hex64(pla_hash(argv[a + 5])).c_str(), argv[a + 7], argv[a + 8], argv[a + 9], out.size());
+    } else if (cmd == "plamodeladd" && argc - a > 3) {  // --mod <dir> plamodeladd <model name> <copy of>: an Arceus bg_parts model's row
+        // (formats/pla_areas.h kPlaModelTable: its .trmdl and collision paths), a copy of another model's, renamed
+        Bytes out;
+        std::string log;
+        if (!pla_model_add(g, argv[a + 2], argv[a + 3], out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaModelTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("model table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+    } else if (cmd == "plalocation" && argc - a > 11) {  // --mod <dir> plalocation <new location.bin> <copy of> <entry> <label> x y z sx sy sz:
+        // an Arceus place name box (formats/pla_areas.h pla_location_one), into the mod beside copy_of
+        float pos[3], size[3];
+        for (int k = 0; k < 3; k++) pos[k] = (float)std::atof(argv[a + 6 + k]), size[k] = (float)std::atof(argv[a + 9 + k]);
+        Bytes out;
+        if (!pla_location_one(g, argv[a + 3], std::atoi(argv[a + 4]), argv[a + 5], pos, size, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: %s, a %s x %s x %s box at %s %s %s\n", argv[a + 2], argv[a + 5], argv[a + 9], argv[a + 10], argv[a + 11], argv[a + 6], argv[a + 7], argv[a + 8]);
+    } else if (cmd == "plainterior" && argc - a > 7) {  // --mod <dir> plainterior <area> <model.glb> <collision.glb | -> <outside x y z yaw>
+        // [exit=<x,y,z>] [outside=ha_area00] [name=<place name>] [tag=<model tag>]: a whole new Arceus interior (formats/pla_areas.h,
+        // havokcol.h) as the photo studio's copy (ha_area00_s09): its room model (the glTF imported over room_area00_s09, materials
+        // named room_area00_s09_01 / _04 get their pictures), a generated Havok collision (of the collision file, else the model's),
+        // the model's row, a placement file of it, the area row (its terrain pack copied), a place name box and text, and two
+        // doors: a way in standing in the outside area at x y z facing yaw, and the way out standing where the studio's own does
+        // (its navmesh places the player: the room is moved so that its exit point - exit=, in the glTF's frame, the player
+        // coming out facing +x - lands there)
+        if (g.kind() != GameKind::Arceus) { std::fprintf(stderr, "plainterior: Arceus only (Z-A: interior)\n"); return 1; }
+        if (g.mod().empty()) { std::fprintf(stderr, "plainterior needs --mod\n"); return 1; }
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        const std::string area = argv[a + 2], glb = argv[a + 3], colglb = argv[a + 4];
+        float in[4] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8])};
+        std::string outside = "ha_area00", place, tag = area.rfind("ha_", 0) == 0 ? area.substr(3) : area;
+        float ex[3] = {0, 0, 0};
+        for (int k = a + 9; k < argc; k++) {
+            std::string o = argv[k];
+            if (o.rfind("exit=", 0) == 0) std::sscanf(o.c_str() + 5, "%f,%f,%f", &ex[0], &ex[1], &ex[2]);
+            else if (o.rfind("outside=", 0) == 0) outside = o.substr(8);
+            else if (o.rfind("name=", 0) == 0) place = o.substr(5);
+            else if (o.rfind("tag=", 0) == 0) tag = o.substr(4);
+            else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
+        }
+        const std::string copy = "ha_area00_s09", base = "bin/field/model/pack/room_area00_s09.trmdl", model = "room_area00_s09_" + tag;
+        const float door[3] = {9.763f, 1.974f, 9.93f};  // (the studio's way out; the player comes out 2.2 m along +x)
+        const float T[3] = {door[0] - ex[0], door[1] - ex[1], door[2] - ex[2]};
+        auto fail = [&](const std::string &what) { std::fprintf(stderr, "%s: %s\n", what.c_str(), err.c_str()); return 1; };
+        // 1. the room model
+        InteriorModel im;
+        if (!za_interior_model(g, base, glb, tag, im, err)) return fail("model");
+        std::printf("%s", im.log.c_str());
+        for (auto &[path, data] : im.files)
+            if (!g.put_mod_file(base, path, data, err)) return fail(path);
+        // 2. its collision
+        ImportScene sc;
+        if (!load_import(colglb == "-" ? glb : colglb, sc, err)) return fail("collision");
+        std::vector<std::string> mats = {"attribute_wood"};
+        std::vector<ColTri> tris;
+        for (const ImportPrim &pr : sc.prims) {
+            uint16_t mi = 0;
+            if (pr.material.rfind("attr", 0) == 0) {
+                auto it = std::find(mats.begin(), mats.end(), pr.material);
+                mi = (uint16_t)(it - mats.begin());
+                if (it == mats.end()) mats.push_back(pr.material);
+            }
+            for (size_t i = 0; i + 2 < pr.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = pr.pos[3 * pr.idx[i + j] + q];
+                t.mat = mi;
+                tris.push_back(t);
+            }
+        }
+        HkCol hc;
+        Bytes tpl, colfile;
+        if (!hkcol_build(tris, mats, false, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, colfile, err)) return fail("collision");
+        std::string colpath = "bin/field/model/pack/" + model + "_col.trcol";
+        g.names().add(colpath), g.refresh_names();
+        if (!g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", colpath, colfile, err)) return fail(colpath);
+        std::printf("  %s: %zu triangles, %zu sections\n", colpath.c_str(), hkcol_triangles(hc).size(), hc.sections.size());
+        // 3. the model's row, a placement of it, a place name box
+        Bytes tab;
+        std::string log;
+        int fi = g.find(kPlaModelTable);
+        if (!pla_model_add(g, model, "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("model row");
+        std::printf("%s", log.c_str());
+        std::string pdir = "bin/field/param/placement/" + area + "/", sdir = "bin/field/param/placement/" + copy + "/";
+        Bytes bp;
+        if (!pla_bg_parts_one(g, sdir + "bg_parts/bg_parts.bin", 0, model, "-", T, 0, bp, err)) return fail("bg_parts");
+        g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
+        if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
+        std::printf("  %s: %s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), T[0], T[1], T[2]);
+        std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}};
+        if (!place.empty()) {
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) lo[q] = std::min(lo[q], v[q] + T[q]), hi[q] = std::max(hi[q], v[q] + T[q]);
+            float c[3], sz[3];
+            for (int q = 0; q < 3; q++) c[q] = (lo[q] + hi[q]) / 2, sz[q] = hi[q] - lo[q] + 2;
+            std::string label = "PLACENAME_LZ_" + tag;
+            for (char &ch : label) ch = (char)std::toupper((unsigned char)ch);
+            Bytes lb;
+            if (!pla_location_one(g, sdir + "location/location.bin", 1, label, c, sz, lb, err)) return fail("location");
+            g.names().add(pdir + "location/location.bin"), g.refresh_names();
+            if (!g.put_mod_file(sdir + "location/location.bin", pdir + "location/location.bin", lb, err)) return fail("location");
+            fields[27] = pdir + "location/location.bin";
+            for (const char *lang : {"English", "French", "German", "Italian", "Spanish", "JPN", "JPN_KANJI", "Korean", "Simp_Chinese", "Trad_Chinese"}) {
+                std::string f1 = std::string("bin/message/") + lang + "/script/place_name.dat", f2 = std::string("bin/message/") + lang + "/common/place_name_indirect.dat";
+                if (g.find(fnv1a64(f1)) < 0) continue;
+                g.names().add(f1), g.names().add(f2), g.refresh_names();
+                if (!messages().add_line(g, f1, label, place, 0) || !messages().add_line(g, f2, label, "at the " + place, 0)) { err = lang; return fail("place name"); }
+            }
+            if (!messages().save(g, err)) return fail("place name");
+            std::printf("  place name %s: \"%s\" over %.0f x %.0f x %.0f m\n", label.c_str(), place.c_str(), sz[0], sz[1], sz[2]);
+        }
+        // 4. the area row (+ its terrain pack: navmesh), the doors
+        PlaAreaSpec as;
+        as.name = area, as.copy_of = copy, as.strings = fields;
+        Bytes at;
+        log.clear();
+        fi = g.find(kPlaAreaTable);
+        if (!pla_area_add(g, as, at, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], at, err)) return fail("area row");
+        std::printf("%s", log.c_str());
+        Bytes tb;
+        std::string tp = "bin/archive/field/terrain/" + copy + ".gfpak", tn = "bin/archive/field/terrain/" + area + ".gfpak";
+        if (!read_file(g.romfs() + "/" + tp, tb) || !write_file(g.mod() + "/" + tn, tb.data(), tb.size())) { err = tp; return fail("terrain pack"); }
+        std::string up = tag;
+        for (char &ch : up) ch = (char)std::toupper((unsigned char)ch);
+        PlaDoorSpec din, dout;
+        din.id = "DOOR_LZ_" + up + "_IN", din.copy_of = "DOOR_AREA00_S09_TO_AREA00", din.area = outside, din.exit = "DOOR_LZ_" + up + "_OUT";
+        din.place = true, din.pos[0] = in[0], din.pos[1] = in[1], din.pos[2] = in[2], din.yaw = in[3];
+        dout.id = din.exit, dout.copy_of = "DOOR_AREA00_TO_AREA00_S09", dout.area = area, dout.exit = din.id;
+        dout.place = true, dout.pos[0] = door[0], dout.pos[1] = door[1], dout.pos[2] = door[2], dout.yaw = 90;
+        Bytes dt;
+        log.clear();
+        fi = g.find(kPlaDoorTable);
+        if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
+        std::printf("%s  %s (the studio's terrain pack: its navmesh)\ninterior %s done\n", log.c_str(), tn.c_str(), area.c_str());
     } else if (cmd == "plaareaadd" && argc - a > 3) {  // --mod <dir> plaareaadd <area> <copy of> [own] [start=x,y,z] [<field>=<value>...]: an Arceus
         // area added (formats/pla_areas.h); own = its placement / navmesh / model pack paths named after it (else the copy's files)
         PlaAreaSpec sp;
@@ -1898,6 +2041,15 @@ int main(int argc, char **argv) {
         int fi = g.find(kPlaAreaTable);
         if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("area table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+        // the area's terrain pack (the game opens bin/archive/field/terrain/<area>.gfpak for every area; an interior's holds its
+        // navmesh - without one the map change crashes in Havok's loader): the copied area's, under the new name
+        std::string tp = "bin/archive/field/terrain/" + sp.copy_of + ".gfpak", tn = "bin/archive/field/terrain/" + sp.name + ".gfpak";
+        Bytes tb;
+        if (!read_file(g.romfs() + "/" + tp, tb)) std::printf("  (no %s: none copied)\n", tp.c_str());
+        else if (!g.mod().empty()) {
+            if (!write_file(g.mod() + "/" + tn, tb.data(), tb.size())) { std::fprintf(stderr, "can't write %s\n", tn.c_str()); return 1; }
+            std::printf("  %s (a copy of %s's terrain pack: its navmesh)\n", tn.c_str(), sp.copy_of.c_str());
+        }
     } else if (cmd == "groundcheck" && argc - a > 2) {  // groundcheck <Arceus area>: placed things' heights vs the terrain under them
         g.names().load_list(names_default_pla());
         g.refresh_names();

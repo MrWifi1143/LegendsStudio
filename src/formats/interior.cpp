@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <cstring>
 #include <map>
@@ -103,10 +104,12 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
                        std::string &err, int lightmap_level) {
     out = InteriorModel();
     ImportScene sc;
-    if (!load_import(glb, sc, err)) return false;
     ImportOptions opt;
     ImportResult ir;
-    if (!import_model(g, base, sc, opt, ir, err)) return false;
+    if (glb != "-") {  // ("-": the base's own geometry - a renamed copy of the model)
+        if (!load_import(glb, sc, err)) return false;
+        if (!import_model(g, base, sc, opt, ir, err)) return false;
+    }
     for (const std::string &n : ir.notes) out.log += "  " + n + "\n";
     std::string dir = path_dir(base);
     std::map<std::string, Bytes> mine;
@@ -153,10 +156,12 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         made[name] = std::move(nb);
         return true;
     };
+    // (the flat maps' size: Arceus doesn't create a field model whose textures are 16 x 16 - checked in game, 128 works)
+    const uint32_t ps = g.kind() == GameKind::Arceus ? 128 : 16;
     auto plain = [&](const std::string &like, const std::string &name, uint8_t r, uint8_t gg, uint8_t b, uint8_t a) {
-        std::vector<uint8_t> px(16 * 16 * 4);
+        std::vector<uint8_t> px((size_t)ps * ps * 4);
         for (size_t k = 0; k < px.size(); k += 4) px[k] = r, px[k + 1] = gg, px[k + 2] = b, px[k + 3] = a;
-        return bntx(like, name, px.data(), 16, 16);
+        return bntx(like, name, px.data(), ps, ps);
     };
     for (const std::string &mt : mtrs) {
         Bytes tr;

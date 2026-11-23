@@ -235,7 +235,9 @@ bool Game::add_mod_files(const std::string &sibling, const std::vector<std::pair
     std::vector<Gfpak::NewEntry> add;
     for (auto &[path, data] : files) {
         size_t sl = path.rfind('/');
-        add.push_back({fnv1a64(path), fnv1a64(path.substr(sl == std::string::npos ? 0 : sl + 1)), data});
+        // (in its own folder: a new folder of the pack when the sibling's is another - the game finds files by folder and name)
+        add.push_back({fnv1a64(path), fnv1a64(path.substr(sl == std::string::npos ? 0 : sl + 1)), data,
+                       sl == std::string::npos ? 0 : fnv1a64(path.substr(0, sl + 1))});
     }
     if (!Gfpak::add_entries(pk, fnv1a64(sibling), add, err)) return false;
     if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }

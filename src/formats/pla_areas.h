@@ -18,6 +18,11 @@ namespace ls {
 class Game;
 
 constexpr uint64_t kPlaAreaTable = 0x9b7ceefecc80ee88ull, kPlaDoorTable = 0xffd9498dd73cfd55ull;
+// the bg_parts model table (resident_release.gfpak #b3de5d7e8a81c756): [{0 Arceus hash of the model's name (bg_parts.bin's
+// field 2 finds its row by it), 1 / 2 the source .trmdl / _col.trcol, 3, 4 "S", 5 / 9 a state .tracn (source / pack),
+// 7 (rooms: 1), 8 the .trmdl in the area's model pack, 10 its collision (.trcol in collision.gfpak)}]. A bg_parts entry whose
+// model has no row: the map change aborts (an unordered_map::at).
+constexpr uint64_t kPlaModelTable = 0xb3de5d7e8a81c756ull;
 // Arceus's own FNV-1a 64 variant for ids (the offset basis 0xcbf29ce484222645: "" hashes to it)
 uint64_t pla_hash(const std::string &s);
 
@@ -35,8 +40,23 @@ struct PlaAreaSpec {
     bool own_paths = false;                 // placement / navmesh / model pack paths renamed from copy_of's to name's
     std::map<int, std::string> strings;     // other string fields set (field -> value)
     bool start = false; float start_pos[3] = {0, 0, 0};  // (field 2: the default start)
+    // (fields 52 / 53, two vec3 - the copy's 10 1 3 / 25 9 17: changing them made the map change fail in game; kept)
+    bool box = false; float box_pos[3] = {0, 0, 0}, box_size[3] = {0, 0, 0};
 };
+// a placement file of one bg_parts entry (a copy of entry `keep` of `copy_of`, the file's others left out): the model `model`
+// (its name: bin/field/model/pack/<model>.trmdl, found by Arceus's hash of the name) standing at pos, turned yaw degrees
+bool pla_bg_parts_one(Game &g, const std::string &copy_of, int keep, const std::string &model, const std::string &name,
+                      const float pos[3], float yaw, Bytes &out, std::string &err);
 bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, std::string &err);
+
+// a model's row added: a copy of copy_of's (by model name), its paths renamed (copy_of -> name)
+bool pla_model_add(Game &g, const std::string &name, const std::string &copy_of, Bytes &out, std::string &log, std::string &err);
+
+// a location file (bin/field/param/placement/<area>/location/location.bin: named boxes, the place name shown when you enter
+// one - {0 name, 2 [placement {7 position}], 4 / 5 / 6 box size, 8 place name label}) of one entry: entry `keep` of copy_of,
+// renamed to label, its box centred at pos
+bool pla_location_one(Game &g, const std::string &copy_of, int keep, const std::string &label, const float pos[3],
+                      const float size[3], Bytes &out, std::string &err);
 
 struct PlaRow { std::string name, area, exit; float pos[3] = {0, 0, 0}; bool has_pos = false; };
 // the rows (areas: name / region; doors: id / area / exit / first placement)
