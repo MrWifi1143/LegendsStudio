@@ -1,6 +1,8 @@
 #include "interior.h"
 #include "navgen.h"
 #include "lightbake.h"
+#include "havokcol.h"
+#include "gltf.h"
 
 #include <algorithm>
 #include <array>
@@ -1135,6 +1137,39 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         float lo[3], hi[3];
         if (!vec3((*col)[i]["min"], lo) || !vec3((*col)[i]["max"], hi)) { err = "a collision box needs min and max"; return false; }
         sp.boxes.push_back({lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
+    }
+    // ---- a mesh collision of its own ("collision_mesh": a .glb / .gltf / .obj, its triangles made into a Havok .trcol beside
+    // the model, formats/havokcol.h) - on top of any boxes. glTF materials named as surfaces (attr_shiba...) give theirs.
+    if (room["collision_mesh"].type == Json::Str) {
+        ImportScene cs;
+        if (!load_import(rel_to(dir, room["collision_mesh"].string()), cs, err)) { err = "collision_mesh: " + err; return false; }
+        std::vector<std::string> mats = {room["collision_surface"].type == Json::Str ? room["collision_surface"].string() : "attr_dairiseki"};
+        std::vector<ColTri> tris;
+        for (const ImportPrim &p : cs.prims) {
+            uint16_t mi = 0;
+            if (p.material.rfind("attr", 0) == 0) {
+                auto it = std::find(mats.begin(), mats.end(), p.material);
+                mi = (uint16_t)(it - mats.begin());
+                if (it == mats.end()) mats.push_back(p.material);
+            }
+            for (size_t i = 0; i + 2 < p.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) t.p[j][k] = p.pos[3 * p.idx[i + j] + k];
+                t.mat = mi;
+                tris.push_back(t);
+            }
+        }
+        HkCol hc;
+        Bytes tpl, file;
+        if (!hkcol_build(tris, mats, true, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, file, err)) {
+            err = "collision_mesh: " + err;
+            return false;
+        }
+        const std::string cpath = "field/model/t1/t1_i/t1_i003/t1_i003_" + tag + "_col.trcol";
+        g.names().add(cpath), g.refresh_names();
+        if (!g.put_mod_file(cpath, cpath, file, err)) return false;
+        sp.mesh_col = cpath;
+        log += "  mesh collision " + cpath + ": " + std::to_string(tris.size()) + " triangles\n";
     }
     // ---- doors: the way out (where the player arrives), more doors, props, sky
     if (!door_of(room["exit"], sp.exit, err)) { err = "exit: " + err; return false; }

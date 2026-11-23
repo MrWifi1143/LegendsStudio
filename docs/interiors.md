@@ -71,6 +71,7 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
   "light": {"brightness": 1.3, "tint": [1, 0.92, 0.8], "set": {"p1:Global/AOEnable2": 1}},
   "navmesh": true, "minimap": true, "sky": false,
   "collision": "collision.json",            // or [{"min": [x, y, z], "max": [x, y, z]}, ...] (full-size solid boxes)
+  "collision_mesh": "collision.glb",        // triangles made into a Havok .trcol (Mesh collision above), on top of any boxes
   "exit": {"name": "mj_lzcafe_out", "pos": [0, 0, 4.45], "yaw": 180, "to_map": "t1_i001", "to_door": "mj_t1_i001_lzcafe",
            "model": "field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl"},
   "doors": [{"name": "...", "pos": [...], "yaw": 0, "to_map": "t1_lzroom2", "to_door": "...", "model": "..."}],
