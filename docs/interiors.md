@@ -21,5 +21,23 @@ the limits: `testout/interiors/RESEARCH.md` in the workspace (not in this repo).
    e.g. Lumiose's `world/ik_scene/field/area/t1/sub_scene/t1_gimmick/t1_map_change_gimmick_/t1_map_change_gimmick_0.trscn`
    (copy of `mj_t1_1a`, Hotel Z's door).
 
+### Mesh collision (Havok)
+
+The game's own rooms collide through `.trcol` files: Havok physics tagfiles holding an `hknpMeshShape` (Z-A Havok 2022.2,
+Arceus 2020.2). `formats/havokcol.h` reads and writes them (every non-empty game file is written back byte for byte) and
+builds new ones from triangles:
+
+- `colbuild <in.glb|gltf|obj> <game path .trcol> [scale=<s>] [mat=<surface>] [local=<file>]` - the file's triangles as a
+  mesh collision, into the mod (and/or a local file). A glTF material named as one of the game's surfaces (Z-A
+  `attr_shiba`, `attr_dairiseki`...; Arceus `attribute_soil`, `attribute_wood`...) gives its triangles that surface (the
+  footstep sounds and effects); the rest get `mat=`. Walls should have both faces.
+- `interior ... mesh=<the .trcol>` - the new map's model object collides with it, as the game's interiors do (layer 1, what
+  the player stands on, and layer 18, every character). Boxes can be left out (`[]`) or added on top.
+- `colinfo <.trcol>` / `colexport <.trcol> <out.obj>` (any game collision as an OBJ, a group per surface), `coltest <all |
+  path part>` (every game file read, written again, rebuilt; ray casts through the new trees against every triangle).
+
+Checked in Z-A: a room with no boxes at all (floor, a 20 and a 35 degree ramp, stairs, a dome, a curved wall, a round
+pillar): the player stands on each slope at its height, climbs the stairs, and stops at the curved wall and the pillar.
+
 Two mods' rows and doors are merged by the runtime (ZARecomp branch `interiors-za`, runtime/modmerge.c).
 `colscan [path part]` lists the collision components of the game's scenes (research).

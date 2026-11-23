@@ -360,18 +360,31 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
             SceneNode m = e;
             nested_set_string(m.data, 0, s.map);
             m.id = fnv1a64("lz_area_" + s.map);
-            std::vector<SceneNode> kids;
+            std::vector<SceneNode> kids, cols;
             for (SceneNode &k : m.kids)
                 if (k.type == "trinity_ModelComponent") {
                     nested_set_string(k.data, 0, s.model);
                     nested_set_string(k.data, 1, s.map + "_ModelComponentT");
                     kids.push_back(k);
+                } else if (k.type == "trinity_CollisionComponent" && !s.mesh_col.empty()) {
+                    // (the template's mesh collisions {0 1, 1 {0 shape 4, 1 {0 .trcol, 1, 2, 3 scale}, 6 layer, 9 name}}: _col on
+                    // layer 1 and _allchrcol on layer 18 kept, pointed at ours; _hicol (layer 11) left out)
+                    fb::Table r = fb::Table::root(fb::Buf{k.data.data(), k.data.size()});
+                    fb::Table sh = r.ok ? r.table(1) : r;
+                    uint32_t layer = sh.ok ? sh.scalar<uint32_t>(6) : 0;
+                    if (layer != 1 && layer != 18) continue;
+                    SceneNode kc = k;
+                    if (!nested_set_string_at(kc.data, {1, 1, 0}, s.mesh_col)) { err = "the template's collision path can't be set"; return false; }
+                    cols.push_back(std::move(kc));
                 }
+            if (!s.mesh_col.empty() && cols.size() != 2) { err = "the template area's model object lacks its two mesh collisions"; return false; }
+            kids.insert(kids.end(), cols.begin(), cols.end());
             m.kids = std::move(kids);
             for (size_t x = 0; x < s.extra_models.size(); x++) {  // (copies of the model object with another model)
                 SceneNode o = m;
                 nested_set_string(o.data, 0, s.map + "_extra" + std::to_string(x));
                 o.id = fnv1a64("lz_extra_" + s.map + s.extra_models[x]);
+                o.kids.erase(std::remove_if(o.kids.begin(), o.kids.end(), [](const SceneNode &k) { return k.type != "trinity_ModelComponent"; }), o.kids.end());
                 for (SceneNode &k : o.kids) nested_set_string(k.data, 0, s.extra_models[x]), nested_set_string(k.data, 1, s.map + "_extra_ModelComponentT");
                 es.push_back(std::move(o));
             }

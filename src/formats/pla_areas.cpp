@@ -1,0 +1,161 @@
+#include "pla_areas.h"
+
+#include <cstring>
+
+#include "../fb/flatbuf.h"
+#include "../fb/grow.h"
+#include "../vfs/game.h"
+
+namespace ls {
+
+uint64_t pla_hash(const std::string &s) {
+    uint64_t h = 0xcbf29ce484222645ull;
+    for (unsigned char c : s) h ^= c, h *= 0x100000001b3ull;
+    return h;
+}
+
+namespace {
+
+bool read_table(Game &g, uint64_t hash, Bytes &b, std::string &err) {
+    int fi = g.find(hash);
+    if (fi < 0) { err = "no table #" + hex64(hash) + " (resident_release.gfpak)"; return false; }
+    return g.read(g.files()[(size_t)fi], b, err);  // (the mod's copy when it has one: rows add up)
+}
+
+int find_row(const Bytes &b, const std::string &name) {
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec v = r.vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++)
+        if (std::string(v.table(i).string(0)) == name) return (int)i;
+    return -1;
+}
+
+bool set_str(Bytes &b, size_t table, int field, const std::string &v, std::string &err) {
+    fb::Table t = fb::Table::at(fb::Buf{b.data(), b.size()}, table);
+    uint16_t o = t.field_off(field);
+    if (!o) { err = "field " + std::to_string(field) + " missing in the copy"; return false; }
+    if (!fb::set_string(b, t.pos + o, v)) { err = "field " + std::to_string(field) + " can't be set"; return false; }
+    return true;
+}
+bool set_floats(Bytes &b, size_t table, int field, const std::vector<std::pair<int, float>> &vals) {
+    fb::Table t = fb::Table::at(fb::Buf{b.data(), b.size()}, table);
+    fb::Table s = t.table(field);
+    if (!s.ok) return false;
+    for (auto &[k, v] : vals) {
+        uint16_t o = s.field_off(k);
+        if (!o) return false;
+        std::memcpy(b.data() + s.pos + o, &v, 4);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool pla_door_add(Game &g, const std::vector<PlaDoorSpec> &doors, Bytes &out, std::string &log, std::string &err) {
+    Bytes b;
+    if (!read_table(g, kPlaDoorTable, b, err)) return false;
+    for (const PlaDoorSpec &d : doors) {
+        if (find_row(b, d.id) >= 0) { err = "a door " + d.id + " is there already"; return false; }
+        int src = find_row(b, d.copy_of);
+        if (src < 0) { err = "no door " + d.copy_of; return false; }
+        fb::GrowShape sh;
+        sh.strs = {0, 2, 3};
+        sh.share = {6, 7, 8, 10, 12, 13, 17, 18, 25};  // (the row's other offset fields: strings and tables, kept shared)
+        fb::GrowShape pl;  // (its placements: each its own, position / rotation tables copied too)
+        pl.list = true;
+        pl.deep[7] = fb::GrowShape{}, pl.deep[8] = fb::GrowShape{}, pl.deep[9] = fb::GrowShape{};
+        pl.share = {2, 3, 4, 5, 6};  // (its strings)
+        sh.deep[23] = pl;
+        Bytes nb;
+        std::vector<size_t> made;
+        if (!fb::grow(b, 0, {(uint32_t)src}, sh, nb, made, err)) return false;
+        size_t t = made[0];
+        if (!set_str(nb, t, 0, d.id, err) || !set_str(nb, t, 2, d.area, err) || !set_str(nb, t, 3, d.exit, err)) return false;
+        {   // (its unique id: the game finds a door's component by it)
+            fb::Table tt = fb::Table::at(fb::Buf{nb.data(), nb.size()}, t);
+            uint16_t o = tt.field_off(1);
+            uint64_t h = pla_hash(d.id);
+            if (o) std::memcpy(nb.data() + tt.pos + o, &h, 8);
+        }
+        if (d.place) {
+            fb::Table tt = fb::Table::at(fb::Buf{nb.data(), nb.size()}, t);
+            fb::Vec v = tt.vec(23);
+            for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+                size_t p = v.table(i).pos;
+                if (!set_floats(nb, p, 7, {{0, d.pos[0]}, {1, d.pos[1]}, {2, d.pos[2]}})) { err = "the copy's position can't be set"; return false; }
+                if (!set_floats(nb, p, 8, {{1, d.yaw}})) err.clear();  // (a rotation without y keeps 0)
+            }
+        }
+        b = std::move(nb);
+        char ln[256];
+        std::snprintf(ln, sizeof ln, "  door %s (a copy of %s) in %s -> %s%s\n", d.id.c_str(), d.copy_of.c_str(), d.area.c_str(), d.exit.c_str(),
+                      d.place ? (" at " + std::to_string(d.pos[0]) + " " + std::to_string(d.pos[1]) + " " + std::to_string(d.pos[2])).c_str() : "");
+        log += ln;
+    }
+    out = std::move(b);
+    return true;
+}
+
+bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, std::string &err) {
+    Bytes b;
+    if (!read_table(g, kPlaAreaTable, b, err)) return false;
+    if (find_row(b, a.name) >= 0) { err = "an area " + a.name + " is there already"; return false; }
+    int src = find_row(b, a.copy_of);
+    if (src < 0) { err = "no area " + a.copy_of; return false; }
+    fb::Table srow = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table((uint32_t)src);
+    fb::GrowShape sh;
+    std::map<int, std::string> set = a.strings;
+    set[0] = a.name;
+    static const int kStrings[] = {9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36,
+                                   37, 38, 39, 40, 41, 42, 43, 45, 46, 47, 48, 49, 51};  // (the row's string fields besides 0 / 1)
+    for (int f : kStrings) {
+        std::string_view v = srow.has(f) ? srow.string(f) : std::string_view();
+        if (v.empty()) continue;
+        if (a.own_paths && !set.count(f)) {
+            std::string s(v);
+            size_t at = s.find(a.copy_of);
+            if (at != std::string::npos && s.find('/') != std::string::npos) set[f] = s.replace(at, a.copy_of.size(), a.name);
+        }
+    }
+    for (auto &[f, v] : set) sh.strs.insert(f);
+    sh.deep[2] = fb::GrowShape{};
+    for (int f : {1, 33, 50, 52, 53}) sh.share.insert(f);  // (the row's other offset fields kept shared: strings and tables)
+    for (int f : kStrings) if (!sh.strs.count(f)) sh.share.insert(f);
+    for (int f : sh.strs) sh.share.erase(f);
+    Bytes nb;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 0, {(uint32_t)src}, sh, nb, made, err)) return false;
+    for (auto &[f, v] : set) {
+        if (!set_str(nb, made[0], f, v, err)) return false;
+        log += "  " + std::to_string(f) + " = " + v + "\n";
+    }
+    if (a.start && !set_floats(nb, made[0], 2, {{0, a.start_pos[0]}, {1, a.start_pos[1]}, {2, a.start_pos[2]}})) { err = "the start can't be set"; return false; }
+    log = "  area " + a.name + " (a copy of " + a.copy_of + ")\n" + log;
+    out = std::move(nb);
+    return true;
+}
+
+bool pla_list(Game &g, bool doors, std::vector<PlaRow> &out, std::string &err) {
+    Bytes b;
+    if (!read_table(g, doors ? kPlaDoorTable : kPlaAreaTable, b, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec v = r.vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+        fb::Table t = v.table(i);
+        PlaRow row;
+        row.name = std::string(t.string(0));
+        if (doors) {
+            row.area = std::string(t.string(2)), row.exit = std::string(t.string(3));
+            fb::Vec pl = t.vec(23);
+            if (pl.count && pl.fits(4)) {
+                fb::Table p = pl.table(0).table(7);
+                if (p.ok) for (int k = 0; k < 3; k++) row.pos[k] = p.scalar<float>(k, 0.f);
+                row.has_pos = p.ok;
+            }
+        } else row.area = std::string(t.string(1));
+        out.push_back(row);
+    }
+    return true;
+}
+
+}  // namespace ls

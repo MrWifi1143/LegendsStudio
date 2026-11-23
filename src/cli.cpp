@@ -37,6 +37,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/message.h"
 #include "formats/meshio.h"
 #include "formats/navmesh.h"
+#include "formats/havokcol.h"
+#include "formats/pla_areas.h"
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
@@ -1695,6 +1697,207 @@ int main(int argc, char **argv) {
             std::printf("\n");
         }
         std::printf("%zu files, %d unreadable\n", files.size(), bad);
+    } else if ((cmd == "colinfo" || cmd == "colexport") && argc - a > 2) {  // colinfo <.trcol>, colexport <.trcol> <out.obj>: a mesh
+        // collision (formats/havokcol.h; a game path, or a local file): its sections, triangles, materials / as an OBJ (a group per material)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        Bytes d;
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        if (fi >= 0) { if (!g.read(g.files()[fi], d, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; } }
+        else if (!read_file(argv[a + 2], d)) { std::fprintf(stderr, "no such file\n"); return 1; }
+        HkCol c;
+        if (!hkcol_read(d, c, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<ColTri> ts = hkcol_triangles(c);
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (auto &t : ts) for (auto &p : t.p) for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], p[k]), hi[k] = std::max(hi[k], p[k]);
+        size_t quads = 0;
+        for (auto &s : c.sections) for (auto &p : s.prims) quads += p[2] != p[3];
+        std::printf("%s: Havok %s, %zu sections, %zu triangles (%zu quads), %.2f %.2f %.2f .. %.2f %.2f %.2f, key bits %d%s\n", argv[a + 2],
+                    c.za ? "2022 (Z-A)" : "2020 (Arceus)", c.sections.size(), ts.size(), quads, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], c.key_bits,
+                    c.za ? "" : (", data size " + std::to_string(c.mesh_data_size)).c_str());
+        std::vector<size_t> per(c.mats.size() + 1, 0);
+        for (auto &t : ts) per[std::min<size_t>(t.mat, c.mats.size())]++;
+        for (size_t i = 0; i < c.mats.size(); i++) std::printf("  material %zu %s: %zu triangles\n", i, c.mats[i].c_str(), per[i]);
+        if (cmd == "colexport") {
+            std::string o = "# " + std::string(argv[a + 2]) + "\n";
+            char ln[160];
+            for (auto &t : ts) for (auto &p : t.p) { std::snprintf(ln, sizeof ln, "v %.5f %.5f %.5f\n", p[0], p[1], p[2]); o += ln; }
+            for (size_t m = 0; m <= c.mats.size(); m++) {
+                bool any = false;
+                for (size_t i = 0; i < ts.size(); i++) {
+                    if (std::min<size_t>(ts[i].mat, c.mats.size()) != m) continue;
+                    if (!any) o += "g " + (m < c.mats.size() ? c.mats[m] : std::string("none")) + "\nusemtl " + (m < c.mats.size() ? c.mats[m] : std::string("none")) + "\n", any = true;
+                    std::snprintf(ln, sizeof ln, "f %zu %zu %zu\n", 3 * i + 1, 3 * i + 2, 3 * i + 3);
+                    o += ln;
+                }
+            }
+            if (!write_file(argv[a + 3], (const uint8_t *)o.data(), o.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
+            std::printf("%s written\n", argv[a + 3]);
+        }
+    } else if (cmd == "colbuild" && argc - a > 3) {  // [--mod <dir>] colbuild <in.glb|gltf|obj> <game path .trcol> [scale=<s>] [mat=<name>]
+        // [local=<file>] [beside=<file>]: a mesh collision made from the file's triangles (formats/havokcol.h). A glTF material named as a
+        // surface ("attr_shiba", Arceus "attribute_soil"...) gives its triangles that surface, the rest get mat= (Z-A attr_dairiseki,
+        // Arceus attribute_wood). Into the mod (Arceus: into the .gfpak of beside=, default the room collisions' collision.gfpak),
+        // and/or a local file
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        ImportScene sc;
+        if (!load_import(argv[a + 2], sc, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string out = argv[a + 3], local, beside, defmat = g.kind() == GameKind::ZA ? "attr_dairiseki" : "attribute_wood";
+        float scale = 1;
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            if (o.rfind("scale=", 0) == 0) scale = (float)std::atof(o.c_str() + 6);
+            else if (o.rfind("mat=", 0) == 0) defmat = o.substr(4);
+            else if (o.rfind("local=", 0) == 0) local = o.substr(6);
+            else if (o.rfind("beside=", 0) == 0) beside = o.substr(7);
+        }
+        std::vector<std::string> mats = {defmat};
+        std::vector<ColTri> tris;
+        for (const ImportPrim &p : sc.prims) {
+            uint16_t mi = 0;
+            if (p.material.rfind("attr", 0) == 0) {
+                auto it = std::find(mats.begin(), mats.end(), p.material);
+                mi = (uint16_t)(it - mats.begin());
+                if (it == mats.end()) mats.push_back(p.material);
+            }
+            for (size_t i = 0; i + 2 < p.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) t.p[j][k] = p.pos[3 * p.idx[i + j] + k] * scale;
+                t.mat = mi;
+                tris.push_back(t);
+            }
+        }
+        HkCol c;
+        Bytes tpl, file;
+        if (!hkcol_build(tris, mats, g.kind() == GameKind::ZA, c, err) || !hkcol_template(g, tpl, err) || !hkcol_write(c, tpl, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        size_t n = hkcol_triangles(c).size();
+        std::printf("%zu triangles in, %zu kept, %zu sections, %zu bytes\n", tris.size(), n, c.sections.size(), file.size());
+        for (size_t i = 0; i < mats.size(); i++) std::printf("  material %zu: %s\n", i, mats[i].c_str());
+        if (!local.empty() && !write_file(local, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", local.c_str()); return 1; }
+        if (!g.mod().empty()) {
+            if (beside.empty()) beside = g.kind() == GameKind::Arceus ? "bin/field/model/pack/room_area00_s09_col.trcol" : out;
+            g.names().add(out), g.refresh_names();
+            if (!g.put_mod_file(beside, out, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s into the mod\n", out.c_str());
+        }
+    } else if (cmd == "coltest" && argc - a > 2) {  // coltest <all | path part> [rays]: every such game .trcol read and written again (the
+        // same bytes?), and rebuilt from its triangles: the same triangles, ray casts through the new trees = brute force
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::string part = argv[a + 2] == std::string("all") ? "" : argv[a + 2];
+        int rays = argc - a > 3 ? std::atoi(argv[a + 3]) : 20;
+        Bytes tpl;
+        if (!hkcol_template(g, tpl, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::set<std::string> seen;
+        int files = 0, same = 0, bad = 0, rebuilt = 0, raybad = 0, rayn = 0;
+        uint32_t rnd = 12345;
+        auto rf = [&] { rnd = rnd * 1664525u + 1013904223u; return (rnd >> 8) / 16777216.f; };
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trcol") || (!part.empty() && f.path.find(part) == std::string::npos) || !seen.insert(f.path).second) continue;
+            Bytes d, w;
+            HkCol c, c2;
+            files++;
+            if (!g.read(f, d, err) || !hkcol_read(d, c, err)) { std::printf("%s: %s\n", f.path.c_str(), err.c_str()); bad++; continue; }
+            if (hkcol_write(c, tpl, w, err) && w == d) same++;
+            else std::printf("%s: written again, %zu -> %zu bytes (not the same)\n", f.path.c_str(), d.size(), w.size());
+            std::vector<ColTri> ts = hkcol_triangles(c);
+            if (ts.empty()) continue;
+            if (!hkcol_build(ts, c.mats, c.za, c2, err) || !hkcol_write(c2, tpl, w, err) || !hkcol_read(w, c2, err)) { std::printf("%s: rebuild: %s\n", f.path.c_str(), err.c_str()); bad++; continue; }
+            std::vector<ColTri> t2 = hkcol_triangles(c2);
+            auto key = [](const ColTri &t) {
+                std::array<std::array<long, 3>, 3> k;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) k[j][q] = std::lround(t.p[j][q] * 512);
+                std::sort(k.begin(), k.end());
+                return std::make_pair(k, t.mat);
+            };
+            std::vector<decltype(key(ts[0]))> k1, k2;
+            for (auto &t : ts) k1.push_back(key(t));
+            for (auto &t : t2) k2.push_back(key(t));
+            std::sort(k1.begin(), k1.end()), std::sort(k2.begin(), k2.end());
+            k1.erase(std::unique(k1.begin(), k1.end()), k1.end()), k2.erase(std::unique(k2.begin(), k2.end()), k2.end());
+            if (k1 == k2) rebuilt++;
+            else std::printf("%s: rebuilt triangles differ (%zu / %zu)\n", f.path.c_str(), k1.size(), k2.size());
+            for (int r = 0; r < rays; r++) {  // (a ray from around the mesh at one of its triangles; the trees vs every triangle)
+                const ColTri &t = ts[(size_t)(rf() * ts.size()) % ts.size()];
+                float tg[3], o[3], dir[3], len = 0;
+                for (int k = 0; k < 3; k++) tg[k] = (t.p[0][k] + t.p[1][k] + t.p[2][k]) / 3, o[k] = tg[k] + (rf() - 0.5f) * 20, dir[k] = tg[k] - o[k], len += dir[k] * dir[k];
+                len = std::sqrt(len);
+                if (len < 1e-3f) continue;
+                for (float &x : dir) x /= len;
+                float h = hkcol_raycast(c2, o, dir), b = -1;
+                for (const ColTri &u : t2) {  // (brute force: a one-section shape per triangle would be slow; Moller-Trumbore inline)
+                    double e1[3], e2[3], p[3], s0[3], q[3];
+                    for (int k = 0; k < 3; k++) e1[k] = u.p[1][k] - u.p[0][k], e2[k] = u.p[2][k] - u.p[0][k], s0[k] = o[k] - u.p[0][k];
+                    p[0] = dir[1] * e2[2] - dir[2] * e2[1], p[1] = dir[2] * e2[0] - dir[0] * e2[2], p[2] = dir[0] * e2[1] - dir[1] * e2[0];
+                    double det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+                    if (std::fabs(det) < 1e-12) continue;
+                    double iv = 1 / det, uu = (s0[0] * p[0] + s0[1] * p[1] + s0[2] * p[2]) * iv;
+                    if (uu < -1e-9 || uu > 1 + 1e-9) continue;
+                    q[0] = s0[1] * e1[2] - s0[2] * e1[1], q[1] = s0[2] * e1[0] - s0[0] * e1[2], q[2] = s0[0] * e1[1] - s0[1] * e1[0];
+                    double vv = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) * iv;
+                    if (vv < -1e-9 || uu + vv > 1 + 1e-9) continue;
+                    double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * iv;
+                    if (tt >= 0 && (b < 0 || tt < b)) b = (float)tt;
+                }
+                rayn++;
+                if ((h < 0) != (b < 0) || (h >= 0 && std::fabs(h - b) > 1e-3f)) raybad++;
+            }
+        }
+        std::printf("%d files: %d unreadable, %d written again byte for byte, %d rebuilt with the same triangles; %d / %d ray casts differ\n", files, bad, same,
+                    rebuilt, raybad, rayn);
+    } else if ((cmd == "pladoors" || cmd == "plaareas") && argc - a > 1) {  // pladoors [part] / plaareas [part]: Arceus's door / area rows
+        std::vector<PlaRow> rows;
+        if (!pla_list(g, cmd == "pladoors", rows, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string part = argc - a > 2 ? argv[a + 2] : "";
+        for (const PlaRow &r : rows) {
+            if (!part.empty() && (r.name + " " + r.area + " " + r.exit).find(part) == std::string::npos) continue;
+            if (cmd == "pladoors") std::printf("%-36s in %-18s -> %-36s at %.2f %.2f %.2f\n", r.name.c_str(), r.area.c_str(), r.exit.c_str(), r.pos[0], r.pos[1], r.pos[2]);
+            else std::printf("%-32s %s\n", r.name.c_str(), r.area.c_str());
+        }
+        std::printf("%zu rows\n", rows.size());
+    } else if (cmd == "pladooradd" && argc - a > 5) {  // --mod <dir> pladooradd <id> <copy of> <area> <exit door> [x y z yaw] [; <id> ...]:
+        // Arceus doors added (formats/pla_areas.h): standing in <area> (moved to x y z facing yaw), leading to the exit door's area
+        std::vector<PlaDoorSpec> ds;
+        for (int k = a + 2; k < argc;) {
+            if (std::string(argv[k]) == ";") { k++; continue; }
+            if (argc - k < 4) { std::fprintf(stderr, "a door needs <id> <copy of> <area> <exit>\n"); return 1; }
+            PlaDoorSpec d;
+            d.id = argv[k], d.copy_of = argv[k + 1], d.area = argv[k + 2], d.exit = argv[k + 3];
+            k += 4;
+            if (argc - k >= 4 && std::string(argv[k]) != ";") {
+                for (int q = 0; q < 3; q++) d.pos[q] = (float)std::atof(argv[k + q]);
+                d.yaw = (float)std::atof(argv[k + 3]), d.place = true;
+                k += 4;
+            }
+            ds.push_back(d);
+        }
+        Bytes out;
+        std::string log;
+        if (!pla_door_add(g, ds, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaDoorTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("door table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+    } else if (cmd == "plaareaadd" && argc - a > 3) {  // --mod <dir> plaareaadd <area> <copy of> [own] [start=x,y,z] [<field>=<value>...]: an Arceus
+        // area added (formats/pla_areas.h); own = its placement / navmesh / model pack paths named after it (else the copy's files)
+        PlaAreaSpec sp;
+        sp.name = argv[a + 2], sp.copy_of = argv[a + 3];
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            size_t eq = o.find('=');
+            if (o == "own") sp.own_paths = true;
+            else if (o.rfind("start=", 0) == 0) { sp.start = std::sscanf(o.c_str() + 6, "%f,%f,%f", &sp.start_pos[0], &sp.start_pos[1], &sp.start_pos[2]) == 3; }
+            else if (eq != std::string::npos && std::isdigit((unsigned char)o[0])) sp.strings[std::atoi(o.c_str())] = o.substr(eq + 1);
+            else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
+        }
+        Bytes out;
+        std::string log;
+        if (!pla_area_add(g, sp, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaAreaTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("area table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
     } else if (cmd == "groundcheck" && argc - a > 2) {  // groundcheck <Arceus area>: placed things' heights vs the terrain under them
         g.names().load_list(names_default_pla());
         g.refresh_names();
@@ -2424,6 +2627,7 @@ int main(int argc, char **argv) {
             std::string o = argv[k];
             if (o == "half") sp.half_extents = true;
             else if (o.rfind("model=", 0) == 0) sp.extra_models.push_back(o.substr(6));
+            else if (o.rfind("mesh=", 0) == 0) sp.mesh_col = o.substr(5);
         }
         std::vector<std::pair<std::string, Bytes>> files;
         std::string log;

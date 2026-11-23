@@ -45,6 +45,9 @@ struct InteriorSpec {
     InteriorDoor exit;             // the way out
     bool half_extents = false;     // (the box component's size: false = full size, as the game reads it - checked in game)
     std::vector<std::string> extra_models;  // more models placed at the origin (the outdoor sky: field/model/env/sky/sky1/sky1.trmdl)
+    // a mesh collision of its own (a .trcol path, formats/havokcol.h - colbuild): on the model object, as the game's
+    // interiors have theirs (layer 1, what the player stands on, and layer 18 "allchrcol", every character); boxes may be empty
+    std::string mesh_col;
 };
 bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<std::string, Bytes>> &files, std::string &log, std::string &err);
 // a door added to a map's door scene (a copy of one of its doors, `copy_of`): the scene's new bytes
