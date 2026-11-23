@@ -37,6 +37,8 @@ struct BakeLight {
 struct BakeSettings {
     std::vector<BakeLight> lights;
     float density = 12;          // texels per metre
+    bool focus = false;          // (a box where the density holds; faces outside it get density x outside)
+    float focus_lo[3] = {0, 0, 0}, focus_hi[3] = {0, 0, 0}, outside = 0.25f;
     int max_size = 2048;         // the atlas's largest side (the density drops to fit)
     int bounces = 3;
     int samples = 256;           // indirect rays per texel per bounce
@@ -47,6 +49,8 @@ struct BakeSettings {
     std::map<std::string, std::array<float, 3>> emissive_materials;  // (more: material name -> radiance)
     float albedo_scale = 1;      // the bounce colour: base colour x this (clamped 0.95)
     float layer1 = 0.012f;       // layer 1 = direct light x this
+    bool probe = true;           // (a diffuse probe of the room too: BakeOutput::probe)
+    float probe_level = 0.77f;   // its mean
     bool denoise = true;
     int threads = 0;             // 0: all cores
     struct Camera { std::string name; float pos[3] = {0, 1.6f, 0}, at[3] = {0, 1.6f, -1}; float fov = 70; int w = 960, h = 540; };
@@ -65,6 +69,11 @@ struct BakeOutput {
     std::vector<float> l0, l1;   // RGB per texel, rows from the top (v = 0: the glTF's uv convention)
     std::vector<uint8_t> valid;  // (texels on the room)
     std::vector<std::pair<std::string, std::vector<uint8_t>>> previews;  // RGBA, the cameras' sizes
+    // the room's light as a diffuse probe for characters and props (the env set's probemain_diffuse: a cube, faces +X -X
+    // +Y -Y +Z -Z of probe_size^2 RGB), seen from the room's middle, 1.2 m over its floor; scaled to the game's own
+    // interior probes' level (they're a plain grey ~0.77) - the room's colour and where its light comes from, kept
+    std::vector<float> probe;
+    int probe_size = 0;
     std::string log;
 };
 
@@ -77,11 +86,13 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
 // the baked light as Z-A's light map file: a BC6H 2-layer array (the template: one of t1_i003's own maps)
 class Game;
 bool za_lightmap_file(Game &g, const BakeOutput &b, Bytes &out, std::string &err);
+// the probe as Z-A's probemain_diffuse.bntx (a BC6H cube; the template: env_t1_i003's)
+bool za_probe_file(Game &g, const BakeOutput &b, Bytes &out, std::string &err);
 
 // room.json's "bake" object -> settings ({"lights": [{"type": "point", "pos": [..], "color": [..], "intensity": 20,
 // "radius": 0.1, "range": 0, "dir": [..], "cone": 45, "cone_inner": 30}], "density", "max_size", "bounces", "samples",
 // "light_samples", "sky": [r, g, b], "exposure", "emissive", "emissive_materials": {"name": [r, g, b]}, "albedo",
-// "layer1", "denoise", "threads", "previews": [{"name", "pos", "at", "fov", "w", "h"}]})
+// "layer1", "probe", "probe_level", "denoise", "threads", "focus": {"min", "max", "outside"}, "previews": [{"name", "pos", "at", "fov", "w", "h"}]})
 struct Json;
 bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err);
 

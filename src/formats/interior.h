@@ -21,7 +21,8 @@ struct InteriorModel {
     std::vector<std::pair<std::string, Bytes>> files;  // game path -> contents (all new files)
     std::string trmdl;                                  // the new model's path
     std::string log;
-    std::vector<std::pair<std::string, std::vector<uint8_t>>> pictures;  // (a bake's: name -> PNG file bytes - the light map, previews)
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> pictures;
+    Bytes probe;  // (a bake's diffuse probe: probemain_diffuse.bntx for the room's light files)  // (a bake's: name -> PNG file bytes - the light map, previews)
 };
 struct ImportScene;
 // a model file for a room: .glb / .gltf / .obj, or .fbx / .dae / .3ds / .blend through Blender (when installed)

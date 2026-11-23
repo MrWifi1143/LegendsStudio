@@ -278,13 +278,47 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     if (lm.empty()) { err = "nothing to bake: no material takes a light map"; return false; }
     say("atlas", 0);
     xatlas::Atlas *atlas = xatlas::Create();
+    // (parts: each prim's faces, split by the focus box - faces outside it get fewer texels: their positions scaled down
+    // for the charts, which xatlas packs by size)
+    struct Part { size_t prim; float scale; std::vector<uint32_t> verts, idx; std::vector<float> pos; };
+    std::vector<Part> parts;
     for (size_t i : lm) {
-        ImportPrim &p = sc.prims[i];
+        const ImportPrim &p = sc.prims[i];
+        for (int side = 0; side < 2; side++) {
+            Part pt;
+            pt.prim = i, pt.scale = side ? s.outside : 1;
+            std::vector<uint32_t> local(p.verts(), ~0u);
+            for (size_t f = 0; f + 2 < p.idx.size(); f += 3) {
+                bool in = true;
+                if (s.focus) {
+                    float c[3] = {0, 0, 0};
+                    for (int k = 0; k < 3; k++)
+                        for (int a = 0; a < 3; a++) c[a] += p.pos[p.idx[f + k] * 3 + a] / 3;
+                    for (int a = 0; a < 3; a++) in &= c[a] >= s.focus_lo[a] && c[a] <= s.focus_hi[a];
+                }
+                if (in != (side == 0)) continue;
+                for (int k = 0; k < 3; k++) {
+                    uint32_t v = p.idx[f + k];
+                    if (local[v] == ~0u) {
+                        local[v] = (uint32_t)pt.verts.size(), pt.verts.push_back(v);
+                        for (int a = 0; a < 3; a++) pt.pos.push_back(p.pos[v * 3 + a] * pt.scale);
+                    }
+                    pt.idx.push_back(local[v]);
+                }
+            }
+            if (!pt.idx.empty()) parts.push_back(std::move(pt));
+        }
+    }
+    for (const Part &pt : parts) {
+        const ImportPrim &p = sc.prims[pt.prim];
+        std::vector<float> nrm;
+        if (p.nrm.size() == p.pos.size())
+            for (uint32_t v : pt.verts) nrm.insert(nrm.end(), &p.nrm[v * 3], &p.nrm[v * 3] + 3);
         xatlas::MeshDecl md;
-        md.vertexPositionData = p.pos.data(), md.vertexPositionStride = 12, md.vertexCount = (uint32_t)p.verts();
-        if (p.nrm.size() == p.pos.size()) md.vertexNormalData = p.nrm.data(), md.vertexNormalStride = 12;
-        md.indexData = p.idx.data(), md.indexCount = (uint32_t)p.idx.size(), md.indexFormat = xatlas::IndexFormat::UInt32;
-        xatlas::AddMeshError e = xatlas::AddMesh(atlas, md, (uint32_t)lm.size());
+        md.vertexPositionData = pt.pos.data(), md.vertexPositionStride = 12, md.vertexCount = (uint32_t)pt.verts.size();
+        if (!nrm.empty()) md.vertexNormalData = nrm.data(), md.vertexNormalStride = 12;
+        md.indexData = pt.idx.data(), md.indexCount = (uint32_t)pt.idx.size(), md.indexFormat = xatlas::IndexFormat::UInt32;
+        xatlas::AddMeshError e = xatlas::AddMesh(atlas, md, (uint32_t)parts.size());
         if (e != xatlas::AddMeshError::Success) {
             xatlas::Destroy(atlas);
             err = "light map uvs: " + p.material + ": " + xatlas::StringForEnum(e);
@@ -316,25 +350,25 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                   atlas->utilization ? 100.0 * atlas->utilization[0] : 0.0);
     out.log += lb;
     // the prims rebuilt: vertices split along the charts' seams, uv1 = the atlas
-    for (size_t k = 0; k < lm.size(); k++) {
-        ImportPrim &p = sc.prims[lm[k]];
-        const xatlas::Mesh &m = atlas->meshes[k];
+    for (size_t i : lm) {
+        ImportPrim &p = sc.prims[i];
         ImportPrim q;
         q.mesh = p.mesh, q.material = p.material, q.skin_joints = p.skin_joints;
-        size_t nv = m.vertexCount;
-        auto copy = [&](const std::vector<float> &src, std::vector<float> &dst, size_t comps) {
-            if (src.size() != p.verts() * comps) return;
-            dst.resize(nv * comps);
-            for (size_t v = 0; v < nv; v++) std::memcpy(&dst[v * comps], &src[m.vertexArray[v].xref * comps], comps * 4);
-        };
-        copy(p.pos, q.pos, 3), copy(p.nrm, q.nrm, 3), copy(p.uv0, q.uv0, 2), copy(p.col, q.col, 4), copy(p.weights, q.weights, 4);
-        if (p.joints.size() == p.verts() * 4) {
-            q.joints.resize(nv * 4);
-            for (size_t v = 0; v < nv; v++) std::memcpy(&q.joints[v * 4], &p.joints[m.vertexArray[v].xref * 4], 8);
+        for (size_t k = 0; k < parts.size(); k++) {
+            if (parts[k].prim != i) continue;
+            const xatlas::Mesh &m = atlas->meshes[k];
+            uint32_t base = (uint32_t)q.verts();
+            for (uint32_t v = 0; v < m.vertexCount; v++) {
+                uint32_t o = parts[k].verts[m.vertexArray[v].xref];
+                auto put = [&](const std::vector<float> &src, std::vector<float> &dst, size_t comps) {
+                    if (src.size() == p.verts() * comps) dst.insert(dst.end(), &src[o * comps], &src[o * comps] + comps);
+                };
+                put(p.pos, q.pos, 3), put(p.nrm, q.nrm, 3), put(p.uv0, q.uv0, 2), put(p.col, q.col, 4), put(p.weights, q.weights, 4);
+                if (p.joints.size() == p.verts() * 4) q.joints.insert(q.joints.end(), &p.joints[o * 4], &p.joints[o * 4] + 4);
+                q.uv1.push_back(m.vertexArray[v].uv[0] / (float)W), q.uv1.push_back(m.vertexArray[v].uv[1] / (float)H);
+            }
+            for (uint32_t x = 0; x < m.indexCount; x++) q.idx.push_back(base + m.indexArray[x]);
         }
-        q.uv1.resize(nv * 2);
-        for (size_t v = 0; v < nv; v++) q.uv1[v * 2] = m.vertexArray[v].uv[0] / (float)W, q.uv1[v * 2 + 1] = m.vertexArray[v].uv[1] / (float)H;
-        q.idx.assign(m.indexArray, m.indexArray + m.indexCount);
         p = std::move(q);
     }
     xatlas::Destroy(atlas);
@@ -521,29 +555,40 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                     if (!bvh.occluded(o, w, 1e30f)) acc += col * c;
                     continue;
                 }
-                // a point on the light's sphere
-                float z = 1 - 2 * u1, rr = std::sqrt(std::max(0.0f, 1 - z * z)), ph = 6.2831853f * u2;
-                V3 q = V3(L.pos) + V3(rr * std::cos(ph), z, rr * std::sin(ph)) * L.radius;
-                V3 dv = q - o;
+                // point / spot: shaded from the light's middle (smooth); its size only softens the shadow - shadow rays to
+                // points of a disc facing the texel, the fraction that gets through
+                V3 dv = V3(L.pos) - o;
                 float d2 = dot(dv, dv), d = std::sqrt(d2);
-                if (d < 1e-6f) continue;
+                if (d < 1e-6f) break;
                 V3 w = dv * (1 / d);
                 float c = dot(n, w);
-                if (c <= 0 || dot(ng, w) <= 0) continue;
+                if (c <= 0 || dot(ng, w) <= -0.2f) break;
                 float att = 1 / std::max(d2, L.radius * L.radius + 1e-4f);
                 if (L.range > 0) {
                     float f = d / L.range;
-                    if (f >= 1) continue;
+                    if (f >= 1) break;
                     float g = 1 - f * f * f * f;
                     att *= g * g;
                 }
                 if (L.type == BakeLight::Spot) {
                     float ca = dot(w * -1, norm(V3(L.dir))), co = std::cos(L.cone * 3.14159265f / 180), ci = std::cos(std::min(L.cone_inner, L.cone) * 3.14159265f / 180);
-                    if (ca <= co) continue;
+                    if (ca <= co) break;
                     float t = ci > co ? std::min(1.0f, (ca - co) / (ci - co)) : 1;
                     att *= t * t * (3 - 2 * t);
                 }
-                if (!bvh.occluded(o, w, d - eps)) acc += col * (c * att / 3.14159265f);
+                V3 t1, t2;
+                basis(w, t1, t2);
+                int vis = 0;
+                for (int q = 0; q < ns; q++) {
+                    float a1 = (q + r.f()) / ns, a2 = r.f(), rr = L.radius * std::sqrt(a1), ph = 6.2831853f * a2;
+                    V3 to = dv + t1 * (rr * std::cos(ph)) + t2 * (rr * std::sin(ph));
+                    float dl = len(to);
+                    V3 wq = to * (1 / dl);
+                    if (dot(ng, wq) <= 0) continue;
+                    if (!bvh.occluded(o, wq, dl - eps)) vis++;
+                }
+                acc += col * (c * att / 3.14159265f * (float)vis);
+                break;
             }
             sum += acc * (1.0f / ns);
         }
@@ -573,6 +618,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
         return sum * s.exposure;
     };
     std::vector<V3> dir(NT), ind(NT), cur(NT);
+    std::vector<float> ao(NT, 1);  // (how open each texel is within a metre: the denoiser keeps contact shadows by it)
     std::atomic<size_t> rows{0};
     say("direct", 0);
     parallel(threads, H, [&](size_t y) {
@@ -647,7 +693,8 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                             float nd = std::max(0.0f, dot(c.n, q.n));
                             nd *= nd, nd *= nd, nd *= nd, nd *= nd;  // (^16)
                             V3 pd = q.p - c.p;
-                            float w = k5[dx + 2] * k5[dy + 2] * nd * std::exp(-dot(pd, pd) / (2 * sig * sig));
+                            float da = (ao[i] - ao[j]) / 0.06f;
+                            float w = k5[dx + 2] * k5[dy + 2] * nd * std::exp(-dot(pd, pd) / (2 * sig * sig) - 0.5f * da * da);
                             acc += img[j] * w, wsum += w;
                         }
                     tmp[i] = wsum > 1e-12f ? acc * (1 / wsum) : img[i];
@@ -681,6 +728,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                 basis(t.n, tg, bt);
                 V3 o = t.p + t.ng * eps, acc;
                 int back = 0;
+                float open = 0;
                 int side = (int)std::ceil(std::sqrt((float)ns));  // (stratified: a jittered grid)
                 for (int k = 0; k < ns; k++) {
                     float u1 = ((k % side) + r.f()) / side, u2 = (((k / side) % side) + r.f()) / side;
@@ -688,7 +736,8 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                     V3 d = norm(tg * (rr * std::cos(ph)) + bt * (rr * std::sin(ph)) + t.n * std::sqrt(std::max(0.0f, 1 - u1)));
                     if (dot(d, t.ng) <= 0) d = d - t.ng * (2 * dot(d, t.ng));
                     Hit h;
-                    if (!bvh.hit(o, d, 1e30f, h)) { acc += sky; continue; }
+                    if (!bvh.hit(o, d, 1e30f, h)) { acc += sky; open += 1; continue; }
+                    open += std::min(h.t, 1.0f);
                     const Tri &ht = bvh.tris[(size_t)h.tri];
                     if (dot(ht.ng, d) > 0) {  // (a back face: inside something, or a one-sided wall seen from behind)
                         back++;
@@ -716,6 +765,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                     acc += alb * lookup(cur, u, v);
                 }
                 if (bounce == 0 && back * 10 > ns * 4) leak[i] = 1, inside++;  // (sees mostly back faces: inside geometry)
+                if (bounce == 0) ao[i] = open / ns;
                 next[i] = acc * (1.0f / ns);
             }
             say("bounce " + std::to_string(bounce + 1), (float)(++rows) / H);
@@ -746,6 +796,82 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
         if (valid[i]) mx = std::max(mx, lum(cur[i]));
     }
     out.valid.assign(valid.begin(), valid.end());
+    // the probe: irradiance (/ pi) at the room's middle for every direction of a cube, from the finished light map
+    if (s.probe) {
+        const int PS = 64;
+        V3 lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
+        for (size_t k : lm)
+            for (size_t v = 0; v + 2 < sc.prims[k].pos.size(); v += 3) lo = vmin(lo, V3(&sc.prims[k].pos[v])), hi = vmax(hi, V3(&sc.prims[k].pos[v]));
+        V3 c = (lo + hi) * 0.5f;
+        if (s.focus) c = (V3(s.focus_lo) + V3(s.focus_hi)) * 0.5f;
+        {  // (1.2 m over the floor under the middle)
+            Hit h;
+            if (bvh.hit(c, V3(0, -1, 0), 1e30f, h)) c = c + V3(0, -1, 0) * h.t + V3(0, 1.2f, 0);
+        }
+        // the radiance around it, once (2048 directions), then each probe texel's cosine-weighted sum
+        const int ND = 2048;
+        std::vector<V3> dirs(ND), rad(ND);
+        for (int k = 0; k < ND; k++) {  // (a Fibonacci sphere)
+            float z = 1 - 2 * (k + 0.5f) / ND, r = std::sqrt(std::max(0.0f, 1 - z * z)), ph = 2.39996323f * k;
+            dirs[k] = V3(r * std::cos(ph), z, r * std::sin(ph));
+        }
+        parallel(threads, ND, [&](size_t k) {
+            V3 acc;
+            Rng r(k * 31 + 7);
+            const int NS = 16;
+            for (int q = 0; q < NS; q++) {
+                V3 d = norm(dirs[k] + V3(r.f() - 0.5f, r.f() - 0.5f, r.f() - 0.5f) * 0.08f);
+                Hit h;
+                if (!bvh.hit(c, d, 1e30f, h)) { acc += sky; continue; }
+                const Tri &ht = bvh.tris[(size_t)h.tri];
+                if (dot(ht.ng, d) > 0 || ht.prim >= sc.prims.size()) continue;
+                const ImportPrim &hp = sc.prims[ht.prim];
+                const uint32_t *fi = &hp.idx[(size_t)ht.face * 3];
+                float w0 = 1 - h.u - h.v;
+                const Mat &mt = mats[(size_t)prim_mat[ht.prim]];
+                V3 alb = mt.base;
+                if (hp.uv0.size() == hp.pos.size() / 3 * 2)
+                    alb = mt.at(hp.uv0[fi[0] * 2] * w0 + hp.uv0[fi[1] * 2] * h.u + hp.uv0[fi[2] * 2] * h.v, hp.uv0[fi[0] * 2 + 1] * w0 + hp.uv0[fi[1] * 2 + 1] * h.u + hp.uv0[fi[2] * 2 + 1] * h.v);
+                V3 e = mt.emit;
+                if (prim_lm[ht.prim]) {
+                    float u = hp.uv1[fi[0] * 2] * w0 + hp.uv1[fi[1] * 2] * h.u + hp.uv1[fi[2] * 2] * h.v;
+                    float v = hp.uv1[fi[0] * 2 + 1] * w0 + hp.uv1[fi[1] * 2 + 1] * h.u + hp.uv1[fi[2] * 2 + 1] * h.v;
+                    e += vmin(alb, V3(0.95f, 0.95f, 0.95f)) * lookup(cur, u, v);
+                }
+                acc += e;
+            }
+            rad[k] = acc * (1.0f / NS);
+        });
+        out.probe_size = PS;
+        out.probe.assign((size_t)6 * PS * PS * 3, 0);
+        double sum = 0;
+        parallel(threads, 6 * PS, [&](size_t row) {
+            int f = (int)(row / PS), y = (int)(row % PS);
+            for (int x = 0; x < PS; x++) {
+                float sx = 2 * (x + 0.5f) / PS - 1, ty = 2 * (y + 0.5f) / PS - 1;
+                V3 n = f == 0 ? V3(1, -ty, -sx) : f == 1 ? V3(-1, -ty, sx) : f == 2 ? V3(sx, 1, ty) : f == 3 ? V3(sx, -1, -ty) : f == 4 ? V3(sx, -ty, 1) : V3(-sx, -ty, -1);
+                n = norm(n);
+                V3 acc;
+                float wsum = 0;
+                for (int k = 0; k < ND; k++) {
+                    float w = dot(n, dirs[k]);
+                    if (w > 0) acc += rad[k] * w, wsum += w;
+                }
+                if (wsum > 0) acc = acc * (1 / wsum);
+                std::memcpy(&out.probe[(((size_t)f * PS + y) * PS + x) * 3], &acc, 12);
+            }
+        });
+        for (float v : out.probe) sum += v;
+        double mean = sum / out.probe.size();
+        float k = mean > 1e-6 ? (float)(s.probe_level / mean) : 1;
+        for (float &v : out.probe) v = mean > 1e-6 ? v * k : s.probe_level;
+        for (size_t i = 0; i + 2 < out.probe.size(); i += 3) {  // (its colour halved toward grey: the walls' tint, not a wash)
+            float l = (out.probe[i] + out.probe[i + 1] + out.probe[i + 2]) / 3;
+            for (int c = 0; c < 3; c++) out.probe[i + c] = l + 0.5f * (out.probe[i + c] - l);
+        }
+        std::snprintf(lb, sizeof lb, "probe at %.2f %.2f %.2f: the room's light there %.3f (scaled x%.2f to the game's %.2f)\n", c.x, c.y, c.z, mean, k, s.probe_level);
+        out.log += lb;
+    }
     // previews: base colour x the light map (bilinear), tone mapped as the light map viewer does
     std::vector<V3> fin(NT);
     for (size_t i = 0; i < NT; i++) fin[i] = V3(&out.l0[i * 3]);
@@ -838,6 +964,31 @@ bool za_lightmap_file(Game &g, const BakeOutput &b, Bytes &out, std::string &err
     return t.replaced_layers(0, b.w, b.h, layers, out, err);
 }
 
+bool za_probe_file(Game &g, const BakeOutput &b, Bytes &out, std::string &err) {
+    static const char *kTemplate = "light/env/env_t1_i003/probemain_diffuse.bntx";
+    int fi = g.find(fnv1a64(kTemplate));
+    Bytes tb;
+    Bntx t;
+    if (fi < 0 || !g.read_original(g.files()[(size_t)fi], tb, err) || !t.parse(tb, err)) { err = std::string(kTemplate) + ": " + (fi < 0 ? "missing" : err); return false; }
+    int ps = b.probe_size;
+    if (ps <= 0 || ps % 4 || b.probe.size() != (size_t)6 * ps * ps * 3) { err = "no probe baked"; return false; }
+    std::vector<Bytes> faces(6);
+    size_t wb = (size_t)ps / 4;
+    for (int f = 0; f < 6; f++) {
+        faces[(size_t)f].resize(wb * wb * 16);
+        for (size_t by = 0; by < wb; by++)
+            for (size_t bx = 0; bx < wb; bx++) {
+                float px[48];
+                for (int p = 0; p < 16; p++) std::memcpy(&px[p * 3], &b.probe[(((size_t)f * ps + by * 4 + p / 4) * ps + bx * 4 + p % 4) * 3], 12);
+                bc6h_encode_block(px, &faces[(size_t)f][(by * wb + bx) * 16]);
+            }
+    }
+    if (!t.replaced_layers(0, (uint32_t)ps, (uint32_t)ps, faces, out, err)) return false;
+    uint32_t fmt = 0x1f0a;  // (our blocks are unsigned BC6H; the game's probe is the signed kind)
+    std::memcpy(&out[t.tex[0].at + 0x1c], &fmt, 4);
+    return true;
+}
+
 bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err) {
     if (j.type != Json::Obj) { err = "\"bake\" isn't an object"; return false; }
     auto v3 = [](const Json &a, float *o) {
@@ -863,6 +1014,12 @@ bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err) {
     s.exposure = (float)j["exposure"].number(s.exposure), s.emissive = (float)j["emissive"].number(s.emissive);
     s.albedo_scale = (float)j["albedo"].number(s.albedo_scale), s.layer1 = (float)j["layer1"].number(s.layer1);
     if (j.has("denoise")) s.denoise = j["denoise"].b;
+    if (j.has("probe")) s.probe = j["probe"].b;
+    s.probe_level = (float)j["probe_level"].number(s.probe_level);
+    if (j["focus"].type == Json::Obj) {  // ({"min": [..], "max": [..], "outside": 0.25})
+        s.focus = v3(j["focus"]["min"], s.focus_lo) && v3(j["focus"]["max"], s.focus_hi);
+        s.outside = std::clamp((float)j["focus"]["outside"].number(0.25), 0.01f, 1.0f);
+    }
     s.threads = j["threads"].integer(0);
     for (size_t i = 0; i < j["previews"].size(); i++) {
         const Json &c = j["previews"][i];

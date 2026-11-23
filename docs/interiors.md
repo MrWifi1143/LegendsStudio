@@ -7,7 +7,8 @@ the limits: `testout/interiors/RESEARCH.md` in the workspace (not in this repo).
 1. `interiormodel <static field model.trmdl> <in.glb> <tag>` - the geometry as a model of the map's own, beside the base
    model (`<name>_<tag>.trmdl/.trmsh/.trmbf/.trmtr` + textures `<tag>_*.bntx`). glTF materials named after the base's
    materials go to their parts (field/model/t1/t1_i/t1_i003/t1_i003.trmdl has 8 opaque ones: floor01/02, wall01-04,
-   obj01, symbol01). Baked light maps are switched off; the map's own light lights it.
+   obj01, symbol01). Baked light maps are switched off (the map's own light lights it) unless a bake file is given:
+   `interiormodel <base> <in.glb> <tag> <bake.json>` bakes the room's light into a light map of its own (below).
 2. `sceneareaadd <map> <copy of> [areaInfo field=value...]` - the map registered in
    `world/ik_data/field/area/field_scene_area/field_scene_area_array.bin` (without a row, a door to it fades out and
    back). Copy an interior (`t1_i003`: room, interior light) or set outdoor light: `lightFile_p1= lightFile_p2=
@@ -78,12 +79,15 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
   "props": [{"model": "field/model/t1/t1_i/t1_i001/teapot.trmdl", "pos": [x, y, z], "yaw": 20, "scale": 1, "solid": false}],
   "npcs": [{"pos": [x, y, z], "yaw": -90, "look": "npc_main_t1_i003_001", "lines": ["Welcome!", "A second window."]}],
   "items": [{"pos": [x, y, z], "item": 17}],
-  "pokemon": [{"pos": [x, y, z], "species": 25, "level": 5, "count": 1}]
+  "pokemon": [{"pos": [x, y, z], "species": 25, "level": 5, "count": 1}],
+  "bake": {"lights": [{"type": "point", "pos": [-3, 3.8, -2.5], "color": [1, 0.85, 0.65], "intensity": 9, "radius": 0.2}],
+           "emissive_materials": {"Window": [0.5, 0.58, 0.75]}, "sky": [0, 0, 0], "density": 16, "bounces": 3, "samples": 256}
 }
 ```
 
 - **Model**: any material names - each of up to 8 materials gets one of the base interior's (t1_i003) opaque slots and
-  its own textures (the glTF base colour picture, PNG). Light maps are turned off; the room's light lights it.
+  its own textures (the glTF base colour picture, PNG). Light maps are turned off and the room's light lights it - or,
+  with `"bake"`, the light is baked into a light map of the room's own (see Baked light).
 - **Doors** are triggers; `model` places one of the game's door props at the door (`za_door_models`: Hotel Z's elevator
   door, a plain interior door, the sewers' shutter, the passage gate wings). Entrances go into any map's door scene (other
   maps' doors, the lobby of Hotel Z...); `doors` lead to other new rooms (both rooms list their side).
@@ -101,6 +105,38 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 - The mod's `maps.ini` gets where to stand outside each room's door (saves made inside a room whose mod is gone load there).
 - Runtime merges (ZARecomp `runtime/modmerge.c`): the map rows, door scenes, place names, spawner / encounter / item ball /
   transform tables and the people's talk, so several room mods work together.
+
+## Baked light (light maps)
+
+Z-A lights its interiors with baked light maps, and Studio has a baker of its own (`formats/lightbake.h`, in the spirit
+of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" in the Room Builder) and the build bakes:
+
+- **What the game wants** (decoded from t1_i003): each material with `EnableLightMap` samples a `LightMap` texture with
+  its second UV set (`UVIndexLightMap` 1). The file is a BC6H (unsigned half float) texture array of two layers, one mip:
+  layer 0 is the light in linear HDR (what a white surface reflects; the game's own rooms average 0.3-0.6, lamps up to
+  ~30), layer 1 a direct-light part at ~1.2% of it (scaled by the light files' `LightMapIntensity1`). The light map is
+  the ONLY diffuse light such surfaces get (a black map leaves them black); characters and props are lit by the env
+  set's probe (`probemain_diffuse.bntx`, a cube - the game's interiors use a plain grey ~0.77) and its lights.
+- **The bake**: light map uvs laid out by xatlas (charts aligned to BC6H's 4x4 blocks, vertices split at seams); every
+  texel lit by a path tracer over the room and its props (BVH; point / spot / sun lights with soft shadows, emissive
+  materials as area lights, the sky through openings, `bounces` of indirect light, texels inside walls moved out or
+  dropped, an edge-stopping denoiser that keeps contact shadows); dilated, written as the game's BC6H array (our own
+  encoder) beside the model (`<tag>_lgt.bntx`); the materials keep `EnableLightMap` with it. With room files, a diffuse
+  probe of the room (its colour and light direction, kept at the game's level) replaces the probe in the room's light
+  files, so people in the room take its tint. Pictures of the bake go to `rooms/<map>_bake/` (the map, previews).
+- **Keys**: `lights` [{`type` point / spot / sun, `pos`, `dir`, `color`, `intensity` (point / spot: E = intensity x
+  cos / d^2 - 9 is a ceiling lamp 2.5 m up lighting the floor at the game's level; sun: the light on a face turned to
+  it), `radius` (soft shadows; sun: angular radius in degrees), `range`, `cone` / `cone_inner`}], `sky` (radiance of
+  rays leaving the room), `emissive_materials` {material: [r, g, b]} (glTF emissive factors count too, x `emissive`),
+  `density` (texels per metre, 12), `max_size` (2048), `focus` {`min`, `max`, `outside`: density factor outside the box
+  - for big outdoor maps}, `bounces` (3), `samples` (rays per texel per bounce, 256), `light_samples` (24), `exposure`,
+  `albedo`, `layer1`, `probe` / `probe_level`, `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
+- **CLI**: `lightbake <model.glb> <bake.json> <out dir>` bakes on its own (`lightmap0.png`, `lightmap1.png`,
+  `lightmap.bntx`, previews); `lightmapinfo <file.bntx> [prefix]` shows a light map's layers (PNG + PFM) and how well
+  our encoder keeps it. A 12 x 10 m room bakes in about 2 s on 24 threads; gm_flatgrass (780 m, 16 texels/m in a
+  90 m focus box, 2688 x 2668) in about 20 s.
+- Outdoor maps (`lightFile` empty, weather_table_main): the weather's cloud shadows still pass over a baked map, and the
+  outdoor exposure is brighter than a room's - bake outdoor maps at about half the light.
 
 ## Arceus interiors
 

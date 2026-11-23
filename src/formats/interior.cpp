@@ -215,6 +215,7 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
             return false;
         }
         if (!za_lightmap_file(g, bo, lightmap, err)) { err = "light map: " + err; return false; }
+        if (bo.probe_size && !za_probe_file(g, bo, out.probe, err)) { err = "probe: " + err; return false; }
         for (std::string line; !bo.log.empty();) {
             size_t nl = bo.log.find('\n');
             line = bo.log.substr(0, nl), bo.log.erase(0, nl == std::string::npos ? std::string::npos : nl + 1);
@@ -1122,6 +1123,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         sp.props.push_back(p);
     }
     // ---- the model (after the props: a bake's shadows include them)
+    Bytes room_probe;
     {
         std::string m = room["model"].string();
         if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
@@ -1150,6 +1152,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             for (auto &[path, data] : im.files)
                 if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
             sp.model = im.trmdl;
+            room_probe = im.probe;
             log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
             if (!im.pictures.empty()) {  // (the bake's pictures beside the room file: <map>_bake/)
                 std::string pd = rel_to(dir, sp.map + "_bake");
@@ -1231,7 +1234,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     }
     // ---- its own light (the copied row's light files, edited: brightness, tint, any value) - light/env/<name>/<name>.trlgt
     const Json &lj = room["light"];
-    if (lj.type == Json::Obj) {
+    if (lj.type == Json::Obj || !room_probe.empty()) {  // (a bake's probe needs light files of the room's own)
         for (int slot = 1; slot <= 2; slot++) {
             std::string key = "p" + std::to_string(slot), base = lj.has(key) ? lj[key].string() : slot == 1 ? "env_interior_24h" : "env_t1_i003";
             if (base.empty()) continue;
@@ -1260,7 +1263,9 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             for (const std::string &tex : names_with(lb, ".bntx")) {  // (its probe pictures are named beside it: copied along)
                 Bytes tb;
                 std::string e2, from = "light/env/" + base + "/" + tex, to = "light/env/" + own + "/" + tex;
-                if (read_orig(g, from, tb, e2) && !g.put_mod_file(to, to, tb, err)) return false;
+                if (tex == "probemain_diffuse.bntx" && !room_probe.empty()) tb = room_probe, e2.clear();  // (the bake's)
+                else if (!read_orig(g, from, tb, e2)) continue;
+                if (!g.put_mod_file(to, to, tb, err)) return false;
             }
             kv.push_back({slot == 1 ? "lightFile_p1" : "lightFile_p2", own});
             log += "  light " + path + " (from " + base + ", " + std::to_string(n) + " values changed)\n";
