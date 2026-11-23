@@ -16,13 +16,18 @@ if(NOT WIN32)
   target_compile_definitions(lua53 PRIVATE LUA_USE_POSIX)
 endif()
 
+# Recast 1.6.0 (zlib, third_party/recastnavigation): navigation meshes built from a room's collision (formats/navgen.h)
+file(GLOB RECAST_SRC third_party/recastnavigation/Recast/Source/*.cpp)
+add_library(recast STATIC ${RECAST_SRC})
+target_include_directories(recast PUBLIC third_party/recastnavigation/Recast/Include)
+
 add_library(lscore STATIC
-  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp src/formats/skeleton.cpp src/formats/meshio.cpp src/formats/texture.cpp src/formats/texpack.cpp src/formats/foliage.cpp src/formats/outfits.cpp src/formats/outfits_za.cpp src/formats/interior.cpp src/formats/material.cpp src/formats/message.cpp src/formats/npc.cpp src/formats/navmesh.cpp src/formats/havokcol.cpp src/formats/pla_areas.cpp src/formats/pokemon.cpp src/formats/places.cpp src/formats/arceus_tables.cpp src/formats/arceus_items.cpp src/formats/trtml.cpp src/formats/bseq.cpp src/formats/terrain.cpp src/formats/luadec.cpp src/formats/events.cpp src/formats/za_events.cpp src/formats/quests.cpp src/formats/evrun.cpp src/formats/gltf.cpp src/formats/importer.cpp src/formats/rig.cpp src/fb/raw.cpp src/fb/builder.cpp src/fb/grow.cpp src/fb/doc.cpp src/core/json.cpp
+  src/core/bytes.cpp src/fb/flatbuf.cpp src/fb/reflection.cpp src/fb/inspect.cpp src/formats/scene.cpp src/formats/model.cpp src/formats/level.cpp src/formats/skeleton.cpp src/formats/meshio.cpp src/formats/texture.cpp src/formats/texpack.cpp src/formats/foliage.cpp src/formats/outfits.cpp src/formats/outfits_za.cpp src/formats/interior.cpp src/formats/material.cpp src/formats/message.cpp src/formats/npc.cpp src/formats/navmesh.cpp src/formats/hknav.cpp src/formats/navgen.cpp src/formats/havokcol.cpp src/formats/pla_areas.cpp src/formats/pokemon.cpp src/formats/places.cpp src/formats/arceus_tables.cpp src/formats/arceus_items.cpp src/formats/trtml.cpp src/formats/bseq.cpp src/formats/terrain.cpp src/formats/luadec.cpp src/formats/events.cpp src/formats/za_events.cpp src/formats/quests.cpp src/formats/evrun.cpp src/formats/gltf.cpp src/formats/importer.cpp src/formats/rig.cpp src/fb/raw.cpp src/fb/builder.cpp src/fb/grow.cpp src/fb/doc.cpp src/core/json.cpp
   third_party/lz4/lz4.c third_party/miniz/miniz.c
   src/formats/luadec54.cpp src/formats/za_lua.cpp src/formats/za_evrun.cpp src/formats/lua54c.cpp src/formats/za_save.cpp
   src/vfs/codec.cpp src/vfs/nso.cpp src/vfs/trinity.cpp src/vfs/gfpak.cpp src/vfs/names.cpp src/vfs/game.cpp src/vfs/installs.cpp)
 target_include_directories(lscore PUBLIC src third_party/lz4 third_party/miniz)
-target_link_libraries(lscore PUBLIC SDL3::SDL3 lua53 ${CMAKE_DL_LIBS})
+target_link_libraries(lscore PUBLIC SDL3::SDL3 lua53 recast ${CMAKE_DL_LIBS})
 target_compile_options(lscore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
 add_executable(legends-studio-cli src/cli.cpp)

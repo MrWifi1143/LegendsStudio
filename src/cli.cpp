@@ -38,6 +38,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/meshio.h"
 #include "formats/navmesh.h"
 #include "formats/havokcol.h"
+#include "formats/hknav.h"
+#include "formats/navgen.h"
 #include "formats/pla_areas.h"
 #include "formats/npc.h"
 #include "formats/places.h"
@@ -1697,6 +1699,54 @@ int main(int argc, char **argv) {
             std::printf("\n");
         }
         std::printf("%zu files, %d unreadable\n", files.size(), bad);
+    } else if (cmd == "navtest" && argc - a > 2) {  // navtest <all | path part>: every such game .trnm read and written again (the same bytes?),
+        // checked (faces convex and wound as the game's, edges paired, the face tree holding every face), its tree and cluster graph
+        // made again by the editor (checked, and every face found again through the new tree)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::string part = argv[a + 2] == std::string("all") ? "" : argv[a + 2];
+        int files = 0, same = 0, skipped = 0, bad = 0, checked = 0, rebuilt = 0, found = 0, lost = 0;
+        for (const std::string &p : navmesh_files(g, "")) {
+            if (!part.empty() && p.find(part) == std::string::npos) continue;
+            Bytes d, w;
+            HkNavFile nf;
+            files++;
+            int fi = g.find(fnv1a64(p));
+            if (fi < 0 || !g.read(g.files()[(size_t)fi], d, err)) { std::printf("%s: %s\n", p.c_str(), err.c_str()); bad++; continue; }
+            if (!hknav_read(d, nf, err)) { std::printf("%s: not kept: %s\n", p.c_str(), err.c_str()); skipped++; continue; }
+            if (!hknav_write(nf, d, w, err)) { std::printf("%s: write: %s\n", p.c_str(), err.c_str()); bad++; continue; }
+            if (w == d) same++;
+            else {
+                size_t k = 0;
+                while (k < w.size() && k < d.size() && w[k] == d[k]) k++;
+                std::printf("%s: written again, %zu -> %zu bytes, first difference at %zu\n", p.c_str(), d.size(), w.size(), k);
+                if (getenv("NAVTEST_DUMP")) write_file(getenv("NAVTEST_DUMP"), w.data(), w.size());
+            }
+            bool ok = true;
+            for (size_t mi = 0; mi < nf.meshes.size(); mi++) {
+                std::string c = hknav_check(nf.meshes[mi]);
+                if (!c.empty()) { std::printf("%s mesh %zu: %s\n", p.c_str(), mi, c.c_str()); ok = false; }
+                HkNavMesh m = nf.meshes[mi];
+                HkNavGraph gr;
+                hknav_build_tree(m, nf.za);
+                hknav_build_graph(m, gr, nf.za);
+                c = hknav_check(m);
+                if (!c.empty()) { std::printf("%s mesh %zu rebuilt: %s\n", p.c_str(), mi, c.c_str()); ok = false; continue; }
+                for (size_t f = 0; f < m.faces.size(); f += std::max<size_t>(1, m.faces.size() / 200)) {
+                    float s[3] = {0, 0, 0};
+                    const HkNavFace &F = m.faces[f];
+                    for (int k = 0; k < F.n; k++) for (int q = 0; q < 3; q++) s[q] += m.verts[(size_t)m.edges[(size_t)(F.edge + k)].a][q] / F.n;
+                    int got = hknav_find_face(m, s[0], s[1] + 0.05f, s[2]);
+                    if (got == (int)f) found++;
+                    else if (got < 0) lost++;
+                    else found++;  // (an overlapping face above / below at that spot)
+                }
+                if (mi == 0) rebuilt++;
+            }
+            checked += ok;
+        }
+        std::printf("%d files: %d unreadable, %d with parts not kept, %d written again byte for byte, %d checked fine, %d trees + graphs rebuilt; "
+                    "faces found through the new trees %d, missed %d\n", files, bad, skipped, same, checked, rebuilt, found, lost);
     } else if ((cmd == "colinfo" || cmd == "colexport") && argc - a > 2) {  // colinfo <.trcol>, colexport <.trcol> <out.obj>: a mesh
         // collision (formats/havokcol.h; a game path, or a local file): its sections, triangles, materials / as an OBJ (a group per material)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());

@@ -431,7 +431,8 @@ File > Settings:
 
 File formats were worked out from public community documentation; no code from GPL projects was copied.
 References: pkNX (kwsch), gftool / Trinity Mod Loader (pkZukan), PokeDocs (pkZukan), Switch-Toolbox (KillzXGaming),
-project-arceus. In `third_party`: Dear ImGui (MIT, docking branch), ImGuizmo (MIT), LZ4 (BSD-2), miniz (MIT).
+project-arceus. In `third_party`: Dear ImGui (MIT, docking branch), ImGuizmo (MIT), LZ4 (BSD-2), miniz (MIT), Recast 1.6.0
+(zlib, recastnavigation: builds navigation meshes; its License.txt kept beside it).
 
 This is an unofficial fan project, not affiliated with Nintendo, The Pokémon Company, Game Freak or Creatures.
 
