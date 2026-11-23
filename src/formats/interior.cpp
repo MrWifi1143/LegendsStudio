@@ -107,6 +107,44 @@ bool set_option(Bytes &tr, uint32_t mi, const std::string &name, const std::stri
     return false;
 }
 
+// material `mi`'s int parameter `name` (field 9: [{0 name, 1 value}]) set: in place when its value is stored, else (a default 0
+// is left out) a new entry {name, value} appended to the buffer and the list's slot pointed at it (offsets point forward)
+bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t value) {
+    fb::Table r = fb::Table::root({tr.data(), tr.size()});
+    fb::Vec mats = r.vec(1);
+    if (mi >= mats.count || !mats.fits(4)) return false;
+    fb::Vec in = mats.table(mi).vec(9);
+    for (uint32_t k = 0; k < in.count && in.fits(4); k++) {
+        fb::Table t = in.table(k);
+        if (std::string(t.string(0)) != name) continue;
+        uint16_t fo = t.field_off(1);
+        if (fo && t.pos + fo + 4 <= tr.size()) {
+            std::memcpy(tr.data() + t.pos + fo, &value, 4);
+            return true;
+        }
+        size_t slot = in.pos + 4 * (size_t)k;
+        while (tr.size() % 4) tr.push_back(0);
+        size_t vt = tr.size();
+        const uint16_t vtab[4] = {8, 12, 4, 8};  // (vtable: its size, the table's, field 0 at +4, field 1 at +8)
+        tr.insert(tr.end(), (const uint8_t *)vtab, (const uint8_t *)vtab + 8);
+        size_t tb = tr.size();
+        int32_t so = (int32_t)(tb - vt);
+        uint32_t str_rel = 12 - 4;  // (the name: right after the table, from field 0's spot)
+        tr.insert(tr.end(), (const uint8_t *)&so, (const uint8_t *)&so + 4);
+        tr.insert(tr.end(), (const uint8_t *)&str_rel, (const uint8_t *)&str_rel + 4);
+        tr.insert(tr.end(), (const uint8_t *)&value, (const uint8_t *)&value + 4);
+        uint32_t n = (uint32_t)name.size();
+        tr.insert(tr.end(), (const uint8_t *)&n, (const uint8_t *)&n + 4);
+        tr.insert(tr.end(), name.begin(), name.end());
+        tr.push_back(0);
+        while (tr.size() % 4) tr.push_back(0);
+        uint32_t rel = (uint32_t)(tb - slot);
+        std::memcpy(tr.data() + slot, &rel, 4);
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 // a model file: .glb / .gltf / .obj as Studio reads them; .fbx (and .dae, .3ds, .blend) through Blender, when it's installed,
@@ -340,6 +378,12 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         for (const Job &j : opts)
             if (!set_option(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s option " + j.slot + " can't be set"; return false; }
             else out.log += "  material " + std::to_string(j.mi) + ": " + j.slot + " = " + j.name + "\n";
+        if (bake && bake_own.cast_shadows) {  // (the baked room casts the game's real-time shadows too: people in its shade get shaded)
+            int n = 0;
+            for (const Job &j : jobs)
+                if (j.slot == "LightMap") n += set_int_param(tr, j.mi, "CastShadow", 1);
+            out.log += "  " + std::to_string(n) + " materials cast real-time shadows\n";
+        }
         out.files.emplace_back(dir + tagged(mt, tag), std::move(tr));
     }
     for (auto &[n, b] : made) out.files.emplace_back(dir + n, std::move(b));

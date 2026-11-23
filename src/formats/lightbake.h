@@ -50,6 +50,7 @@ struct BakeSettings {
     float albedo_scale = 1;      // the bounce colour: base colour x this (clamped 0.95)
     float layer1 = 0.012f;       // layer 1 = direct light x this
     bool probe = true;           // (a diffuse probe of the room too: BakeOutput::probe)
+    bool cast_shadows = true;    // (the room's materials get CastShadow 1: the game's real-time shadows from it fall on people)
     float probe_level = 0.77f;   // its mean
     bool denoise = true;
     int threads = 0;             // 0: all cores
@@ -92,7 +93,7 @@ bool za_probe_file(Game &g, const BakeOutput &b, Bytes &out, std::string &err);
 // room.json's "bake" object -> settings ({"lights": [{"type": "point", "pos": [..], "color": [..], "intensity": 20,
 // "radius": 0.1, "range": 0, "dir": [..], "cone": 45, "cone_inner": 30}], "density", "max_size", "bounces", "samples",
 // "light_samples", "sky": [r, g, b], "exposure", "emissive", "emissive_materials": {"name": [r, g, b]}, "albedo",
-// "layer1", "probe", "probe_level", "denoise", "threads", "focus": {"min", "max", "outside"}, "previews": [{"name", "pos", "at", "fov", "w", "h"}]})
+// "layer1", "probe", "probe_level", "cast_shadows", "denoise", "threads", "focus": {"min", "max", "outside"}, "previews": [{"name", "pos", "at", "fov", "w", "h"}]})
 struct Json;
 bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err);
 

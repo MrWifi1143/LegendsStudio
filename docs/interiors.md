@@ -130,11 +130,14 @@ of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" 
   rays leaving the room), `emissive_materials` {material: [r, g, b]} (glTF emissive factors count too, x `emissive`),
   `density` (texels per metre, 12), `max_size` (2048), `focus` {`min`, `max`, `outside`: density factor outside the box
   - for big outdoor maps}, `bounces` (3), `samples` (rays per texel per bounce, 256), `light_samples` (24), `exposure`,
-  `albedo`, `layer1`, `probe` / `probe_level`, `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
+  `albedo`, `layer1`, `probe` / `probe_level`, `cast_shadows`, `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
 - **CLI**: `lightbake <model.glb> <bake.json> <out dir>` bakes on its own (`lightmap0.png`, `lightmap1.png`,
   `lightmap.bntx`, previews); `lightmapinfo <file.bntx> [prefix]` shows a light map's layers (PNG + PFM) and how well
   our encoder keeps it. A 12 x 10 m room bakes in about 2 s on 24 threads; gm_flatgrass (780 m, 16 texels/m in a
   90 m focus box, 2688 x 2668) in about 20 s.
+- The baked room's materials also get `CastShadow` 1 (`cast_shadows`, on by default): the game's real-time shadows
+  from the room fall on people in it (the arch's shade over the player). Its sun is the game's own (its time of day),
+  not the bake's; a baked map doesn't follow the day either.
 - Outdoor maps (`lightFile` empty, weather_table_main): the weather's cloud shadows still pass over a baked map, and the
   outdoor exposure is brighter than a room's - bake outdoor maps at about half the light.
 

@@ -1032,6 +1032,7 @@ bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err) {
     s.albedo_scale = (float)j["albedo"].number(s.albedo_scale), s.layer1 = (float)j["layer1"].number(s.layer1);
     if (j.has("denoise")) s.denoise = j["denoise"].b;
     if (j.has("probe")) s.probe = j["probe"].b;
+    if (j.has("cast_shadows")) s.cast_shadows = j["cast_shadows"].b;
     s.probe_level = (float)j["probe_level"].number(s.probe_level);
     if (j["focus"].type == Json::Obj) {  // ({"min": [..], "max": [..], "outside": 0.25})
         s.focus = v3(j["focus"]["min"], s.focus_lo) && v3(j["focus"]["max"], s.focus_hi);
