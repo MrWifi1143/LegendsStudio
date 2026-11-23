@@ -1,4 +1,5 @@
 #include "interior.h"
+#include "navgen.h"
 
 #include <algorithm>
 #include <cmath>
@@ -671,13 +672,15 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         std::string path = "field/navmesh/navmesh/" + s.map + "_navmesh.trnm";
         for (SceneNode &k : o.kids)
             if (k.type == "trinity_NavmeshComponent") nested_set_string(k.data, 0, path), nested_set_string(k.data, 1, s.map + "_navmesh");
-        Bytes nm;
-        if (!za_navmesh_rect(g, s.navmesh_lo, s.navmesh_hi, s.navmesh_y, nm, err)) return false;
+        Bytes nm = s.navmesh_file;
+        if (nm.empty() && !za_navmesh_rect(g, s.navmesh_lo, s.navmesh_hi, s.navmesh_y, nm, err)) return false;
+        char ln[160];
+        if (s.navmesh_file.empty())
+            std::snprintf(ln, sizeof ln, "  navmesh %s: %.1f..%.1f x %.1f..%.1f z at %.2f\n", path.c_str(), s.navmesh_lo[0], s.navmesh_hi[0], s.navmesh_lo[1],
+                          s.navmesh_hi[1], s.navmesh_y);
+        else std::snprintf(ln, sizeof ln, "  navmesh %s: generated (%zu bytes)\n", path.c_str(), nm.size());
         files.emplace_back(path, std::move(nm));
         es.push_back(std::move(o));
-        char ln[160];
-        std::snprintf(ln, sizeof ln, "  navmesh %s: %.1f..%.1f x %.1f..%.1f z at %.2f\n", path.c_str(), s.navmesh_lo[0], s.navmesh_hi[0], s.navmesh_lo[1],
-                      s.navmesh_hi[1], s.navmesh_y);
         log += ln;
     }
     std::string imap_rel;
@@ -1067,7 +1070,40 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         sp.props.push_back(p);
     }
     if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
-    if (room["navmesh"].type == Json::Obj) {  // ({"min": [x, z], "max": [x, z], "y": floor})
+    const Json &nvj = room["navmesh"];
+    bool nav_auto = (nvj.type == Json::Str && nvj.string() == "auto") || (nvj.type == Json::Obj && nvj["auto"].b);
+    if (nav_auto) {  // ("auto": generated from the collision - boxes, solid props, a mesh - cut around walls and obstacles, formats/navgen.h)
+        NavGenInput ni;
+        NavAgent ag;
+        ag.radius = (float)nvj["radius"].number(ag.radius), ag.height = (float)nvj["height"].number(ag.height);
+        ag.climb = (float)nvj["climb"].number(ag.climb), ag.slope = (float)nvj["slope"].number(ag.slope), ag.cell = (float)nvj["cell"].number(0);
+        for (const auto &bx : sp.boxes) navgen_box(bx, ni.tris);
+        if (nvj["mesh"].type == Json::Str && !navgen_load(rel_to(dir, nvj["mesh"].string()), 1.f, ni.tris, err)) { err = "navmesh mesh: " + err; return false; }
+        // seeds: where people come in and stand - only the floor reached from them is kept (not box tops, the sky's roof...)
+        auto seed = [&](const float p[3]) { ni.seeds.push_back({p[0], p[1], p[2]}); };
+        for (size_t i = 0; i < nvj["seeds"].size(); i++) { float p[3]; if (vec3(nvj["seeds"][i], p)) seed(p); }
+        if (ni.seeds.empty()) {
+            float yaw = sp.exit.yaw * 3.14159265f / 180.f, p[3] = {sp.exit.pos[0] + 2 * std::sin(yaw), sp.exit.pos[1], sp.exit.pos[2] + 2 * std::cos(yaw)};
+            seed(p);  // (the player arrives 2 m in front of the way out)
+            for (size_t i = 0; i < room["npcs"].size(); i++) if (vec3(room["npcs"][i]["pos"], p)) seed(p);
+            for (size_t i = 0; i < room["pokemon"].size(); i++) if (vec3(room["pokemon"][i]["pos"], p)) seed(p);
+        }
+        if (nvj["clip"].type == Json::Obj && vec3(nvj["clip"]["min"], ni.lo) && vec3(nvj["clip"]["max"], ni.hi)) ni.clip = true;
+        HkNavMesh nm;
+        std::string nlog, e2;
+        if (!navgen_build(ni, ag, true, nm, nlog, err)) {  // (the seeds may sit inside a radius of a wall: then everything)
+            ni.seeds.clear(), nlog.clear();
+            if (!navgen_build(ni, ag, true, nm, nlog, e2)) { err = "navmesh: " + err; return false; }
+            nlog += "  (no seed on the walkable area: every part kept)\n";
+        }
+        if (!navgen_file(g, std::move(nm), sp.navmesh_file, err)) { err = "navmesh: " + err; return false; }
+        sp.navmesh = true;
+        log += "  " + nlog;
+        if (nvj["obj"].type == Json::Str) {  // (an OBJ of it to look at)
+            HkNavFile back;
+            if (hknav_read(sp.navmesh_file, back, e2)) navgen_obj(back.meshes[0], rel_to(dir, nvj["obj"].string()));
+        }
+    } else if (nvj.type == Json::Obj) {  // ({"min": [x, z], "max": [x, z], "y": floor})
         const Json &nj = room["navmesh"];
         sp.navmesh = nj["min"].size() >= 2 && nj["max"].size() >= 2;
         for (int k = 0; k < 2 && sp.navmesh; k++) sp.navmesh_lo[k] = (float)nj["min"][(size_t)k].number(), sp.navmesh_hi[k] = (float)nj["max"][(size_t)k].number();

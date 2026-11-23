@@ -14,7 +14,7 @@
    0.8
   ]
  },
- "navmesh": true,
+ "navmesh": "auto",
  "minimap": true,
  "collision": "collision.json",
  "exit": {

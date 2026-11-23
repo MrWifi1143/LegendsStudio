@@ -1699,6 +1699,75 @@ int main(int argc, char **argv) {
             std::printf("\n");
         }
         std::printf("%zu files, %d unreadable\n", files.size(), bad);
+    } else if (cmd == "navbuild" && argc - a > 3) {  // [--mod <dir>] navbuild <in> <out> [radius= height= climb= slope= cell= scale=
+        // seed=x,y,z... clip=x0,y0,z0,x1,y1,z1 obj=<file> local=<file>]: a navmesh generated from collision (formats/navgen.h) - in: .glb /
+        // .gltf / .obj / .trcol, or a .json list of solid boxes [{"min": [x,y,z], "max": [x,y,z]}] (several inputs: in1+in2). out: a game
+        // path (into the mod) or, without --mod, a local file
+        NavGenInput ni;
+        NavAgent ag;
+        float scale = 1;
+        std::string objf, local;
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            auto val = [&](const char *key) { return o.rfind(key, 0) == 0 ? o.c_str() + std::strlen(key) : nullptr; };
+            float v[6];
+            if (auto x = val("radius=")) ag.radius = (float)std::atof(x);
+            else if (auto x2 = val("height=")) ag.height = (float)std::atof(x2);
+            else if (auto x3 = val("climb=")) ag.climb = (float)std::atof(x3);
+            else if (auto x4 = val("slope=")) ag.slope = (float)std::atof(x4);
+            else if (auto x5 = val("cell=")) ag.cell = (float)std::atof(x5);
+            else if (auto x6 = val("scale=")) scale = (float)std::atof(x6);
+            else if (auto x7 = val("obj=")) objf = x7;
+            else if (auto x8 = val("local=")) local = x8;
+            else if (auto x9 = val("seed="); x9 && std::sscanf(x9, "%f,%f,%f", &v[0], &v[1], &v[2]) == 3) ni.seeds.push_back({v[0], v[1], v[2]});
+            else if (auto xa = val("clip="); xa && std::sscanf(xa, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+                ni.clip = true;
+                for (int q = 0; q < 3; q++) ni.lo[q] = v[q], ni.hi[q] = v[3 + q];
+            } else { std::fprintf(stderr, "navbuild: what is %s?\n", o.c_str()); return 2; }
+        }
+        std::string ins = argv[a + 2];
+        for (size_t at = 0; at <= ins.size();) {
+            size_t e = ins.find('+', at);
+            if (e == std::string::npos) e = ins.size();
+            std::string in = ins.substr(at, e - at);
+            at = e + 1;
+            if (in.size() > 5 && in.compare(in.size() - 5, 5, ".json") == 0) {
+                Bytes jb;
+                Json j;
+                if (!read_file(in, jb) || !Json::parse(std::string(jb.begin(), jb.end()), j, err)) { std::fprintf(stderr, "%s: %s\n", in.c_str(), err.c_str()); return 1; }
+                for (size_t i = 0; i < j.size(); i++) {
+                    std::array<float, 6> b;
+                    for (int q = 0; q < 3; q++) b[(size_t)q] = (float)j[i]["min"][(size_t)q].number() * scale, b[(size_t)q + 3] = (float)j[i]["max"][(size_t)q].number() * scale;
+                    navgen_box(b, ni.tris);
+                }
+            } else if (!navgen_load(in, scale, ni.tris, err)) { std::fprintf(stderr, "%s: %s\n", in.c_str(), err.c_str()); return 1; }
+        }
+        HkNavMesh m;
+        std::string log;
+        Bytes file;
+        if (!navgen_build(ni, ag, g.kind() == GameKind::ZA, m, log, err)) { std::fprintf(stderr, "%s%s\n", log.c_str(), err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        if (!objf.empty()) navgen_obj(m, objf);
+        if (!navgen_file(g, m, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%zu bytes\n", file.size());
+        std::string out = argv[a + 3];
+        if (!local.empty() && !write_file(local, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", local.c_str()); return 1; }
+        if (g.mod().empty()) { if (!write_file(out, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", out.c_str()); return 1; } }
+        else {
+            g.names().add(out), g.refresh_names();
+            const char *sib = g.kind() == GameKind::ZA ? "field/navmesh/navmesh/t1_i003_navmesh.trnm" : "bin/field/terrain/ha_area00_s09/navmesh/navmesh.trnm";
+            if (!g.put_mod_file(sib, out, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s into the mod\n", out.c_str());
+        }
+    } else if (cmd == "navexport" && argc - a > 3) {  // navexport <.trnm: a local file or a game / mod path> <out.obj> [mesh #]: its faces as an OBJ
+        Bytes d;
+        HkNavFile nf;
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        if (!(fi >= 0 ? g.read(g.files()[(size_t)fi], d, err) : read_file(argv[a + 2], d)) || !hknav_read(d, nf, err)) { std::fprintf(stderr, "%s: %s\n", argv[a + 2], err.c_str()); return 1; }
+        size_t mi = argc - a > 4 ? (size_t)std::atoi(argv[a + 4]) : 0;
+        if (mi >= nf.meshes.size() || !navgen_obj(nf.meshes[mi], argv[a + 3])) { std::fprintf(stderr, "no mesh %zu / can't write\n", mi); return 1; }
+        std::string c = hknav_check(nf.meshes[mi]);
+        std::printf("%zu faces, %zu vertices; check: %s\n", nf.meshes[mi].faces.size(), nf.meshes[mi].verts.size(), c.empty() ? "fine" : c.c_str());
     } else if (cmd == "navtest" && argc - a > 2) {  // navtest <all | path part>: every such game .trnm read and written again (the same bytes?),
         // checked (faces convex and wound as the game's, edges paired, the face tree holding every face), its tree and cluster graph
         // made again by the editor (checked, and every face found again through the new tree)
@@ -1962,7 +2031,8 @@ int main(int argc, char **argv) {
         // the model's row, a placement file of it, the area row (its terrain pack copied), a place name box and text, and two
         // doors: a way in standing in the outside area at x y z facing yaw, and the way out standing where the studio's own does
         // (its navmesh places the player: the room is moved so that its exit point - exit=, in the glTF's frame, the player
-        // coming out facing +x - lands there)
+        // coming out facing +x - lands there). The area's navmesh is generated from the collision (walls and obstacles cut out,
+        // slopes and steps followed; navagent=radius,height,climb,slope), nav=rect: the old one rectangle
         if (g.kind() != GameKind::Arceus) { std::fprintf(stderr, "plainterior: Arceus only (Z-A: interior)\n"); return 1; }
         if (g.mod().empty()) { std::fprintf(stderr, "plainterior needs --mod\n"); return 1; }
         g.names().load_list(names_default_pla());
@@ -1971,12 +2041,18 @@ int main(int argc, char **argv) {
         float in[4] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8])};
         std::string outside = "ha_area00", place, tag = area.rfind("ha_", 0) == 0 ? area.substr(3) : area;
         float ex[3] = {0, 0, 0};
+        bool navrect_only = false;
+        NavAgent ag;
+        std::string navobj;
         for (int k = a + 9; k < argc; k++) {
             std::string o = argv[k];
             if (o.rfind("exit=", 0) == 0) std::sscanf(o.c_str() + 5, "%f,%f,%f", &ex[0], &ex[1], &ex[2]);
             else if (o.rfind("outside=", 0) == 0) outside = o.substr(8);
             else if (o.rfind("name=", 0) == 0) place = o.substr(5);
             else if (o.rfind("tag=", 0) == 0) tag = o.substr(4);
+            else if (o == "nav=rect") navrect_only = true;  // (the old one-rectangle navmesh)
+            else if (o.rfind("navobj=", 0) == 0) navobj = o.substr(7);  // (an OBJ of the navmesh, to look at)
+            else if (o.rfind("navagent=", 0) == 0) std::sscanf(o.c_str() + 9, "%f,%f,%f,%f", &ag.radius, &ag.height, &ag.climb, &ag.slope);
             else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
         }
         const std::string copy = "ha_area00_s09", base = "bin/field/model/pack/room_area00_s09.trmdl", model = "room_area00_s09_" + tag;
@@ -2081,8 +2157,23 @@ int main(int argc, char **argv) {
         int nfi = g.find(fnv1a64(nvsrc));
         float flo[3] = {1e30f, 1e30f, 1e30f}, fhi[3] = {-1e30f, -1e30f, -1e30f};
         for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) flo[q] = std::min(flo[q], v[q] + T[q]), fhi[q] = std::max(fhi[q], v[q] + T[q]);
+        std::string navlog;
+        if (!navrect_only) {  // generated from the collision (formats/navgen.h): walls and obstacles cut out, slopes and steps followed
+            NavGenInput ni;
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) ni.tris.push_back(v[q] + T[q]);
+            ni.seeds.push_back({door[0] + 2.2f, door[1], door[2]});  // (where the player comes in: the floor reached from there)
+            HkNavMesh nm;
+            std::string e2;
+            if (!navgen_build(ni, ag, false, nm, navlog, err)) {
+                ni.seeds.clear(), navlog.clear();
+                if (!navgen_build(ni, ag, false, nm, navlog, e2)) return fail("navmesh");
+            }
+            if (!navobj.empty()) navgen_obj(nm, navobj);
+            if (!navgen_file(g, std::move(nm), nav, err)) return fail("navmesh");
+            std::printf("  %s", navlog.c_str());
+        }
         if (!read_file(g.romfs() + "/" + tp, tb) || nfi < 0 || !g.read(g.files()[(size_t)nfi], navtpl, err) ||
-            !hknav_rect(navtpl, flo[0] + 0.3f, flo[2] + 0.3f, fhi[0] - 0.3f, fhi[2] - 0.3f, door[1] + 0.12f, nav, err) ||
+            (navrect_only && !hknav_rect(navtpl, flo[0] + 0.3f, flo[2] + 0.3f, fhi[0] - 0.3f, fhi[2] - 0.3f, door[1] + 0.12f, nav, err)) ||
             !Gfpak::build(tb, fnv1a64(nvdir), {Gfpak::NewEntry{fnv1a64(nvdir + "navmesh.trnm"), fnv1a64("navmesh.trnm"), nav}}, pack, err) ||
             !write_file(g.mod() + "/" + tn, pack.data(), pack.size())) { if (err.empty()) err = tp; return fail("terrain pack"); }
         std::string up = tag;
@@ -2096,8 +2187,8 @@ int main(int argc, char **argv) {
         log.clear();
         fi = g.find(kPlaDoorTable);
         if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
-        std::printf("%s  %s: its navmesh, %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), flo[0] + 0.3f, fhi[0] - 0.3f,
-                    flo[2] + 0.3f, fhi[2] - 0.3f, area.c_str());
+        std::printf("%s  %s: its navmesh (%s), %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), navrect_only ? "one rectangle" : "generated",
+                    flo[0], fhi[0], flo[2], fhi[2], area.c_str());
     } else if (cmd == "plaempty" && argc - a > 3) {  // --mod <dir> plaempty <new path> <copy of>: an empty placement file (copy_of's
         // list left empty), into the mod beside copy_of
         Bytes out;
@@ -2910,6 +3001,10 @@ int main(int argc, char **argv) {
             if (o == "half") sp.half_extents = true;
             else if (o.rfind("model=", 0) == 0) sp.extra_models.push_back(o.substr(6));
             else if (o.rfind("mesh=", 0) == 0) sp.mesh_col = o.substr(5);
+            else if (o.rfind("navmesh=", 0) == 0) {  // (a navmesh file made already - navbuild ... local=<file>)
+                if (!read_file(o.substr(8), sp.navmesh_file)) { std::fprintf(stderr, "can't read %s\n", o.c_str() + 8); return 1; }
+                sp.navmesh = true;
+            }
         }
         std::vector<std::pair<std::string, Bytes>> files;
         std::string log;

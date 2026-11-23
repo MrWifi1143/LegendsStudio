@@ -82,6 +82,7 @@ struct InteriorSpec {
     std::vector<InteriorPokemon> pokemon;    // wild Pokemon spawners (objects here; za_room_build writes their rows)
     bool navmesh = false;                    // a navigation mesh over navmesh_lo..hi (x, z) at navmesh_y: people and Pokemon walk
     float navmesh_lo[2] = {0, 0}, navmesh_hi[2] = {0, 0}, navmesh_y = 0;
+    Bytes navmesh_file;                      // (when made already - generated from the collision, formats/navgen.h: used as it is)
 };
 // (the spawner object names a map's npcs get: "spawner_lz_<map>_<i>", their NPC ids "npc_lz_<map>_<i>")
 std::string za_npc_object(const std::string &map, size_t i);

@@ -73,7 +73,7 @@ std::string to_json(const Room &r) {
     if (!r.time.empty()) s += ", \"time\": " + q(r.time);
     s += "},\n";
     if (r.light) s += "  \"light\": {\"brightness\": " + fl(r.brightness) + ", \"tint\": " + f3(r.tint) + "},\n";
-    s += "  \"navmesh\": " + std::string(r.navmesh ? "true" : "false") + ",\n  \"minimap\": " + (r.minimap ? "true" : "false") + ",\n";
+    s += "  \"navmesh\": " + std::string(r.navmesh ? "\"auto\"" : "false") + ",\n  \"minimap\": " + (r.minimap ? "true" : "false") + ",\n";
     if (r.sky) s += "  \"sky\": true,\n";
     s += "  \"collision\": [";
     for (size_t i = 0; i < r.boxes.size(); i++) s += std::string(i ? ",\n    " : "\n    ") + "{\"min\": " + f3(r.boxes[i].lo) + ", \"max\": " + f3(r.boxes[i].hi) + "}";
@@ -114,7 +114,7 @@ bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err)
     r.ambience = st["ambience"].string(), r.weather = st["weather"].string(), r.time = st["time"].string();
     r.outdoor = st["outdoor"].type == Json::Num ? st["outdoor"].num != 0 : st["outdoor"].b;
     if (j["light"].type == Json::Obj) r.light = true, r.brightness = (float)j["light"]["brightness"].number(1), rd3(j["light"]["tint"], r.tint);
-    r.navmesh = j["navmesh"].type == Json::Null || j["navmesh"].b || j["navmesh"].type == Json::Obj;
+    r.navmesh = j["navmesh"].type == Json::Null || j["navmesh"].b || j["navmesh"].type == Json::Obj || j["navmesh"].string() == "auto";
     r.minimap = j["minimap"].type == Json::Null || j["minimap"].b;
     r.sky = j["sky"].b;
     Json cj;
@@ -390,6 +390,7 @@ void editor(Game &g) {
         if (ImGui::Checkbox("Sky model", &r.sky)) g_r.dirty = true;
         ImGui::SameLine();
         if (ImGui::Checkbox("Navigation mesh", &r.navmesh)) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where people and Pokemon walk: made from the room's collision (walls, solid props cut out)");
         ImGui::SameLine();
         if (ImGui::Checkbox("Minimap", &r.minimap)) g_r.dirty = true;
         combo("Music", r.music, g_r.music), combo("Ambience", r.ambience, g_r.ambience);

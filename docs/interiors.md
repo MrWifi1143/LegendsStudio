@@ -92,8 +92,12 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
   npc_asset_data, `lines` said in the game's own window (every language).
 - **Item balls**: the game's own (picked up once, kept in the save); `item` is the item number.
 - **Wild Pokemon**: a spawner box with an encounter of its own (species, form, levels, how many).
-- **navmesh**: `true` fits the game's one-face arena navmesh to the floor (the widest low box, in from its walls); or
-  `{"min": [x, z], "max": [x, z], "y": 0}`. Obstacles inside aren't cut out.
+- **navmesh**: `"auto"` (or `{"auto": true, ...}`) generates it from the room's collision - its boxes, the solid props' boxes
+  and an optional `"mesh": "<.glb/.obj/.trcol>"` - as Hammer makes a Source map's nav (see *Navigation meshes* below):
+  walls, counters and tables cut out, slopes and steps followed. Options: `radius` (0.3), `height` (1.8), `climb` (0.4),
+  `slope` (45), `cell` (voxel size, 0.1 m for a room), `seeds` ([[x, y, z]...]: only the floor reached from these is kept;
+  default the player's arrival, the people and the Pokemon), `clip` ({min, max}), `obj` (an OBJ of it, to look at).
+  The older `true` fits the game's one-face arena navmesh to the floor; `{"min": [x, z], "max": [x, z], "y": 0}` a rectangle.
 - **light**: the room's two light files copied and edited (`brightness` scales the lights' intensities, `tint` their
   colours, `set` any value of the files: `group/param` or `p1:` / `p2:` for one file).
 - **minimap**: a picture of the room from above (`mods/<mod>/minimap/<map>.png`) and `lua/lz_minimap.lua`, which draws it in
@@ -101,6 +105,28 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 - The mod's `maps.ini` gets where to stand outside each room's door (saves made inside a room whose mod is gone load there).
 - Runtime merges (ZARecomp `runtime/modmerge.c`): the map rows, door scenes, place names, spawner / encounter / item ball /
   transform tables and the people's talk, so several room mods work together.
+
+## Navigation meshes
+
+People and Pokemon find their way on a navmesh (`.trnm`, Havok AI `hkaiNavMesh`). `formats/hknav.h` reads and writes the
+whole file - faces, edges with their opposites, vertices, face data, the face tree (`hkcdStaticAabbTree` of
+`Aabb6BytesCodec` nodes) and the cluster graph (Z-A `hkaiClusterGraph`, Arceus `hkaiDirectedGraphExplicitCost`) plus Z-A's
+traversal annotations - in Havok's own item order: `navtest` writes 95 of Z-A's 97 game files back byte for byte (the two
+Lumiose files with streaming sets aren't kept) and all 63 of Arceus's, and checks each (faces convex and wound as the
+game's, edges paired, every face inside its tree leaf).
+
+`formats/navgen.h` makes one from collision with Recast (third_party/recastnavigation, zlib): the triangles voxelized, what an
+agent of `radius` / `height` can stand on kept (slopes up to `slope`, steps up to `climb`), eroded by the radius - so walls
+and solid props are cut out -, traced into convex polygons of up to 12 corners, their heights from Recast's detail mesh. The
+polygons become Havok faces (wound x z' - x' z negative, as the game's), shared edges get their opposites, and the editor
+builds the face tree and a cluster graph (groups of ~20 faces, costs = the walk between them).
+
+    navbuild <in[+in2...]> <out> [radius= height= climb= slope= cell= scale= seed=x,y,z clip=x0,y0,z0,x1,y1,z1 obj=<file> local=<file>]
+
+`in`: a .glb / .gltf / .obj / .trcol, or a .json list of solid boxes; with `--mod`, `out` is the game path the file goes to.
+`navexport <.trnm> <out.obj>` writes any navmesh's faces as an OBJ; `interior ... navmesh=<file.trnm>` uses a made one.
+A big map (gm_flatgrass, 800 m) gets 0.4 m voxels (Recast's watershed gives up past ~3000 cells a side); `seed=` keeps
+only the floor reached from where people are (not box tops or the sky's roof).
 
 ## Arceus interiors
 
@@ -119,7 +145,9 @@ as a copy of the photo studio (`ha_area00_s09`):
   (`plalocation`) and its text;
 - the area row (`plaareaadd`): its bounds (fields 52 / 53, min and max corner - the player is kept inside them, and an
   arrival outside them fails), and its terrain pack `bin/archive/field/terrain/<area>.gfpak` with a navmesh of its own
-  (`navrect`: one rectangle over the room - the game opens that pack for every area, and needs a navmesh in it);
+  (the game opens that pack for every area and keeps the player on its navmesh): generated from the collision
+  (*Navigation meshes* above; `navagent=radius,height,climb,slope`, `navobj=<file.obj>`), or `nav=rect` for the old one
+  rectangle over the room (`navrect`);
 - two doors (`pladooradd`): the way in standing in the outside area at x y z facing yaw, the way out where the studio's
   stands (`exit=` is that spot in the glTF's frame; you come out facing +x).
 
