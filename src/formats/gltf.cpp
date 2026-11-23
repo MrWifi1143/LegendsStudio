@@ -726,6 +726,13 @@ static void read_rig(GltfFile &gf, GltfRig &rig) {
             if (tx.has("source")) img = tx["source"].integer(-1);
         }
         rig.material_image.emplace_back(mt["name"].string(), img);
+        GltfRig::MaterialLight ml;
+        ml.name = mt["name"].string();
+        const Json &bf = mt["pbrMetallicRoughness"]["baseColorFactor"], &ef = mt["emissiveFactor"];
+        for (size_t k = 0; k < 4 && bf.size() >= 4; k++) ml.base[k] = (float)bf[k].number(1);
+        float es = (float)mt["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].number(1);
+        for (size_t k = 0; k < 3 && ef.size() >= 3; k++) ml.emissive[k] = (float)ef[k].number(0) * es;
+        rig.material_light.push_back(ml);
     }
 }
 

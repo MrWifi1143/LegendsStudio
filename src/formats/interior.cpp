@@ -1,6 +1,8 @@
 #include "interior.h"
+#include "lightbake.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -140,10 +142,12 @@ bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &e
 }
 
 bool za_interior_model(Game &g, const std::string &base, const std::string &glb, const std::string &tag, InteriorModel &out,
-                       std::string &err, int lightmap_level) {
+                       std::string &err, const BakeSettings *bake, const std::vector<BakeOccluder> *occluders) {
     out = InteriorModel();
     ImportScene sc;
     if (glb != "-" && !load_fbx_or_import(glb, sc, err)) return false;
+    BakeSettings bake_own;
+    if (bake) bake_own = *bake;
     if (glb != "-") {  // materials named otherwise than the base's (any glTF / OBJ / FBX): each given one of the base's opaque slots, in order
         Bytes mb;
         std::vector<std::string> slots;
@@ -176,7 +180,63 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
             for (size_t i = 0; i < mine.size(); i++) to[mine[i]] = slots[i], out.log += "  material " + mine[i] + " -> " + slots[i] + "\n";
             for (ImportPrim &p : sc.prims) p.material = to[p.material];
             for (auto &mi : sc.rig.material_image) if (to.count(mi.first)) mi.first = to[mi.first];
+            for (auto &ml : sc.rig.material_light) if (to.count(ml.name)) ml.name = to[ml.name];
+            if (bake) {  // (the bake's emissive materials by their new names)
+                std::map<std::string, std::array<float, 3>> em;
+                for (auto &[k, v] : bake_own.emissive_materials) em[to.count(k) ? to[k] : k] = v;
+                bake_own.emissive_materials = em;
+            }
         }
+    }
+    // the light baked (the prims get their light map uvs before the import writes them)
+    Bytes lightmap;
+    if (bake) {
+        if (glb == "-") { err = "a bake needs the room's own model (a glTF)"; return false; }
+        std::set<std::string> takes;  // (the base's materials with a light map)
+        Bytes mb;
+        if (read_orig(g, base, mb, err))
+            for (const std::string &mt : names_with(mb, ".trmtr")) {
+                Bytes tr;
+                std::string e2;
+                if (!read_orig(g, path_dir(base) + mt, tr, e2)) continue;
+                fb::Table r = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec mats = r.vec(1);
+                for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
+                    fb::Vec tex = mats.table(i).vec(2);
+                    for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
+                        if (std::string(tex.table(t).string(0)) == "LightMap") takes.insert(std::string(mats.table(i).string(0)));
+                }
+            }
+        err.clear();
+        BakeOutput bo;
+        static const std::vector<BakeOccluder> none;
+        if (!light_bake(sc, [&](const std::string &m) { return takes.count(m) > 0; }, occluders ? *occluders : none, bake_own, bo, err)) {
+            err = "light bake: " + err;
+            return false;
+        }
+        if (!za_lightmap_file(g, bo, lightmap, err)) { err = "light map: " + err; return false; }
+        for (std::string line; !bo.log.empty();) {
+            size_t nl = bo.log.find('\n');
+            line = bo.log.substr(0, nl), bo.log.erase(0, nl == std::string::npos ? std::string::npos : nl + 1);
+            out.log += "  bake: " + line + "\n";
+        }
+        auto pic = [&](const std::string &name, const std::vector<uint8_t> &rgba, uint32_t w, uint32_t h) {
+            std::string tmp = (std::filesystem::temp_directory_path() / ("ls_bake_" + std::to_string(std::rand()) + ".png")).string();
+            Bytes f;
+            if (png_write(tmp, rgba.data(), w, h) && read_file(tmp, f)) out.pictures.emplace_back(name, std::vector<uint8_t>(f.begin(), f.end()));
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+        };
+        std::vector<uint8_t> px((size_t)bo.w * bo.h * 4, 255);
+        for (size_t i = 0; i < (size_t)bo.w * bo.h; i++)
+            for (int c = 0; c < 3; c++) {
+                float v = bo.l0[i * 3 + c];
+                px[i * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+            }
+        pic("lightmap.png", px, bo.w, bo.h);
+        for (auto &[n, img] : bo.previews)
+            for (const auto &c : bake->previews)
+                if (c.name == n) pic(n + ".png", img, (uint32_t)c.w, (uint32_t)c.h);
     }
     ImportOptions opt;
     ImportResult ir;
@@ -246,6 +306,11 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
             fb::Table m = mats.table(i);
             std::string mname(m.string(0));
+            if (bake) {  // (every material with a light map: the baked one)
+                fb::Vec tex = m.vec(2);
+                for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
+                    if (std::string(tex.table(t).string(0)) == "LightMap") jobs.push_back({i, "LightMap", tag + "_lgt.bntx"});
+            }
             auto p = pic.find(mname);
             if (p == pic.end() || p->second < 0 || p->second >= (int)sc.rig.images.size()) continue;
             std::vector<uint8_t> px;
@@ -257,8 +322,8 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
                 std::string like = path_normalize(dir + old), nn;
                 bool ok = true;
                 if (slot == "BaseColorMap") nn = tag + "_" + mname + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h);
-                else if (slot == "LightMap") { (void)lightmap_level; opts.push_back({i, "EnableLightMap", "False"}); }  // (an array texture: the
-                // baked light is turned off instead - the material's shader variant without it, lit by the scene)
+                else if (slot == "LightMap") { if (!bake) opts.push_back({i, "EnableLightMap", "False"}); }  // (no bake: the base's map
+                // doesn't fit the room - turned off, the material's shader variant without it, lit by the scene)
                 else if (slot == "NormalMap") nn = tag + "_nrm.bntx", ok = plain(like, nn, 128, 128, 255, 255);
                 else if (slot == "RoughnessMap") nn = tag + "_rgn.bntx", ok = plain(like, nn, 230, 230, 230, 255);
                 else if (slot == "MetallicMap") nn = tag + "_mtl.bntx", ok = plain(like, nn, 0, 0, 0, 255);
@@ -277,6 +342,7 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         out.files.emplace_back(dir + tagged(mt, tag), std::move(tr));
     }
     for (auto &[n, b] : made) out.files.emplace_back(dir + n, std::move(b));
+    if (bake) out.files.emplace_back(dir + tag + "_lgt.bntx", std::move(lightmap));
     return true;
 }
 
@@ -1005,18 +1071,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     // ---- the model
     const std::string base = room.has("base") ? room["base"].string() : "field/model/t1/t1_i/t1_i003/t1_i003.trmdl";
     std::string tag = room.has("tag") ? room["tag"].string() : sp.map.substr(sp.map.find('_') + 1);
-    if (room.has("model") && !room["model"].string().empty()) {
-        std::string m = room["model"].string();
-        if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
-        else {
-            InteriorModel im;
-            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err)) { err = "the model: " + err; return false; }
-            for (auto &[path, data] : im.files)
-                if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
-            sp.model = im.trmdl;
-            log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
-        }
-    } else { err = "the room has no \"model\" (a .glb / .gltf, or a .trmdl)"; return false; }
+    if (!room.has("model") || room["model"].string().empty()) { err = "the room has no \"model\" (a .glb / .gltf, or a .trmdl)"; return false; }
     // ---- collision boxes ([{min, max}] here or in a file)
     Json cj;
     const Json *col = &room["collision"];
@@ -1065,6 +1120,45 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             sp.boxes.push_back({lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]});
         }
         sp.props.push_back(p);
+    }
+    // ---- the model (after the props: a bake's shadows include them)
+    {
+        std::string m = room["model"].string();
+        if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
+        else {
+            BakeSettings bs;
+            std::vector<BakeOccluder> occ;
+            bool bk = room["bake"].type == Json::Obj;
+            if (bk) {
+                if (!bake_settings_from_json(room["bake"], bs, err)) { err = "bake: " + err; return false; }
+                for (const InteriorProp &p : sp.props) {  // (the props in the room, placed)
+                    Model md;
+                    std::string e2;
+                    if (!load_model(g, p.model, md, e2)) continue;
+                    BakeOccluder o;
+                    float c = std::cos(p.yaw * 3.14159265f / 180.f), sn = std::sin(p.yaw * 3.14159265f / 180.f);
+                    for (size_t v = 0; v + 2 < md.pos.size(); v += 3) {
+                        float x = md.pos[v] * p.scale, y = md.pos[v + 1] * p.scale, z = md.pos[v + 2] * p.scale;
+                        o.pos.insert(o.pos.end(), {p.pos[0] + x * c + z * sn, p.pos[1] + y, p.pos[2] - x * sn + z * c});
+                    }
+                    o.idx = md.idx;
+                    occ.push_back(std::move(o));
+                }
+            }
+            InteriorModel im;
+            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr)) { err = "the model: " + err; return false; }
+            for (auto &[path, data] : im.files)
+                if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
+            sp.model = im.trmdl;
+            log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
+            if (!im.pictures.empty()) {  // (the bake's pictures beside the room file: <map>_bake/)
+                std::string pd = rel_to(dir, sp.map + "_bake");
+                std::error_code ec;
+                std::filesystem::create_directories(pd, ec);
+                for (auto &[n, f] : im.pictures) write_file(pd + "/" + n, f.data(), f.size());
+                log += "  bake pictures: " + pd + "/\n";
+            }
+        }
     }
     if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
     if (room["navmesh"].type == Json::Obj) {  // ({"min": [x, z], "max": [x, z], "y": floor})
