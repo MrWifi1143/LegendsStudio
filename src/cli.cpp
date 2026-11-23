@@ -1193,6 +1193,14 @@ int main(int argc, char **argv) {
             for (const EvAction &a : t.actions) { s += " ->"; for (const std::string &x : a.args) s += " " + x; }
             return s;
         };
+        if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "describe") {  // (events describe [filter]: every trigger in words)
+            std::string f = argc - a > 3 ? argv[a + 3] : "";
+            for (const EvTrigger &t : ed.triggers()) {
+                std::string d = ed.describe(t);
+                if (f.empty() || d.find(f) != std::string::npos) std::printf("[%s] %s\n", t.file.c_str(), d.c_str());
+            }
+            return 0;
+        }
         if (cmd == "events" && argc - a > 3 && std::string(argv[a + 2]) == "users") {  // (events users <name>: the scripts naming it)
             for (const std::string &u : ed.users(argv[a + 3])) {
                 std::printf("%s\n", u.c_str());
