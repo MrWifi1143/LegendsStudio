@@ -73,6 +73,7 @@ struct InteriorSpec {
     std::vector<std::string> extra_models;  // more models placed at the origin (the outdoor sky: field/model/env/sky/sky1/sky1.trmdl)
     std::vector<InteriorDoor> doors;         // more doors in the map (to other maps: room A <-> room B)
     std::vector<InteriorProp> props;         // models placed in the map
+    std::string imap;                        // an AI influence map to use: a game interior's ("t1_i003": its imap scene by reference)
     std::vector<InteriorNpc> npcs;           // people (their spawner objects here; za_room_build writes their table rows and lines)
     std::vector<InteriorItem> items;         // item balls (their spawner objects here; za_room_build writes their rows)
     std::vector<InteriorPokemon> pokemon;    // wild Pokemon spawners (objects here; za_room_build writes their rows)

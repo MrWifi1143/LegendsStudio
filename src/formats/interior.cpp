@@ -662,6 +662,7 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                       s.navmesh_hi[1], s.navmesh_y);
         log += ln;
     }
+    std::string imap_rel;
     SceneNode sub;
     sub.type = "SubScene", sub.has_type = true;
     {
@@ -670,6 +671,16 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         sub.data = fb::build(*r), sub.has_data = true;
     }
     es.push_back(std::move(sub));
+    if (!s.imap.empty()) {  // (an AI influence map: a game interior's own, by reference - what its people's AI reads)
+        SceneNode is;
+        is.type = "SubScene", is.has_type = true;
+        std::string rel = "../" + s.imap + "/sub_scene/" + s.imap + "_imap_/" + s.imap + "_imap.trscn";
+        fb::NodeP r = fb::node();
+        r->string(0, rel).u32(1, 4);
+        is.data = fb::build(*r), is.has_data = true;
+        es.push_back(std::move(is));
+        imap_rel = rel;
+    }
     if (!s.npcs.empty()) {
         SceneNode ps;
         ps.type = "SubScene", ps.has_type = true;
@@ -682,6 +693,7 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
     t.name = s.map;
     t.refs = {gim_rel}, t.has_refs = true;
     if (!s.npcs.empty()) t.refs.push_back(npc_rel);
+    if (!imap_rel.empty()) t.refs.push_back(imap_rel);
     files.emplace_back(area + s.map + "_/" + s.map + "_0.trscn", t.write());
     char ln[200];
     std::snprintf(ln, sizeof ln, "  area %s: model %s, %zu collision boxes, way out %s -> %s %s\n", s.map.c_str(), s.model.c_str(), s.boxes.size(),
@@ -1062,6 +1074,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         sp.navmesh_lo[0] = lo[0] + 0.8f, sp.navmesh_lo[1] = lo[1] + 0.8f, sp.navmesh_hi[0] = hi[0] - 0.8f, sp.navmesh_hi[1] = hi[1] - 0.8f;
         sp.navmesh_y = f[4];
     }
+    sp.imap = room.has("imap") ? room["imap"].string() : (room["npcs"].size() ? "t1_i003" : "");  // (people: Quasartico's by default)
     for (size_t i = 0; i < room["pokemon"].size(); i++) {
         const Json &pj = room["pokemon"][i];
         InteriorPokemon p;
