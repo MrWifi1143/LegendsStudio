@@ -2568,7 +2568,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                << "-- trigger_teleport). Made again on every room build from its room file.\n"
                << "local MAP = \"" << sp.map << "\"\nlocal BOXES = {\n" << tab << "}\n"
                << "local wait = 0\n"
-               << "every(0.1, function()\n"
+               << "timer.every(0.1, function()\n"
                << "  if not game.level or game.level() ~= MAP then return end\n"
                << "  if wait > 0 then wait = wait - 1 return end\n"
                << "  local p = player.pos()\n"
