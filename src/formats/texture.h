@@ -41,6 +41,11 @@ struct Bntx {
     bool rgba(int t, int mip, std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, std::string &err) const;
     // one mip of one layer written back from its unswizzled form (as mip_linear gives it), in place: same size
     bool mip_store(int t, int mip, int layer, const Bytes &linear, std::string &err);
+    // one mip of one layer as RGB floats (BC6H, the HDR light maps; other formats as 0..1)
+    bool rgb_float(int t, int mip, int layer, std::vector<float> &out, uint32_t &w, uint32_t &h, std::string &err) const;
+    // the file with texture t replaced by block data of the same format (a BC6H light map array): w x h, one mip, one entry
+    // of `layers` per array layer, each in rows of blocks (as mip_linear gives them)
+    bool replaced_layers(int t, uint32_t w, uint32_t h, const std::vector<Bytes> &layers, Bytes &out, std::string &err) const;
     // the file with texture t replaced by an RGBA image (mips generated, as many as the original has room for)
     bool replaced(int t, const uint8_t *rgba, uint32_t w, uint32_t h, Bytes &out, std::string &err) const;
 };

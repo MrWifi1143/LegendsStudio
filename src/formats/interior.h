@@ -21,13 +21,19 @@ struct InteriorModel {
     std::vector<std::pair<std::string, Bytes>> files;  // game path -> contents (all new files)
     std::string trmdl;                                  // the new model's path
     std::string log;
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> pictures;
+    Bytes probe;  // (a bake's diffuse probe: probemain_diffuse.bntx for the room's light files)  // (a bake's: name -> PNG file bytes - the light map, previews)
 };
 struct ImportScene;
 // a model file for a room: .glb / .gltf / .obj, or .fbx / .dae / .3ds / .blend through Blender (when installed)
 bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &err);
-// (lightmap_level: unused - kept for a later white / baked light map of the model's own)
+// bake: the room's light baked into a light map of its own (formats/lightbake.h) - the materials keep EnableLightMap with
+// it (otherwise light maps are turned off); occluders: the props standing in the room (they cast shadows)
+struct BakeSettings;
+struct BakeOccluder;
 bool za_interior_model(Game &g, const std::string &base_trmdl, const std::string &glb, const std::string &tag,
-                       InteriorModel &out, std::string &err, int lightmap_level = 255);
+                       InteriorModel &out, std::string &err, const BakeSettings *bake = nullptr,
+                       const std::vector<BakeOccluder> *occluders = nullptr);
 
 // A new interior's scenes (Z-A): world/ik_scene/field/area/<map>_/<map>_0.trscn - one object with the model, one per collision
 // box, a sub scene with the way out (a map change door, as the game's own interiors have) - copied from the game's own

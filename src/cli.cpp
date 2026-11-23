@@ -17,6 +17,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,6 +49,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/terrain.h"
 #include "formats/texpack.h"
 #include "formats/texture.h"
+#include "formats/bc6h.h"
+#include "formats/lightbake.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
 #include "formats/events.h"
@@ -3081,11 +3084,21 @@ int main(int argc, char **argv) {
         }
         for (auto &[k, v] : kinds) std::printf("%6d  %s   (%s)\n", v.first, k.c_str(), v.second.c_str());
         std::printf("%zu files\n", nf);
-    } else if (cmd == "interiormodel" && argc - a > 4) {  // --mod <dir> interiormodel <base.trmdl> <in.glb> <tag> [lightmap 0-255]: a model of
+    } else if (cmd == "interiormodel" && argc - a > 4) {  // --mod <dir> interiormodel <base.trmdl> <in.glb> <tag> [bake.json]: a model of
         // the interior's own beside a static field model (formats/interior.h): glTF materials named as the base's go to their parts
         InteriorModel im;
-        int lm = argc - a > 5 ? std::atoi(argv[a + 5]) : 255;
-        if (!za_interior_model(g, argv[a + 2], argv[a + 3], argv[a + 4], im, err, lm)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        BakeSettings bs;
+        bool bk = false;
+        if (argc - a > 5) {  // ([bake.json]: the light baked - formats/lightbake.h)
+            Bytes jb;
+            Json js;
+            if (!read_file(argv[a + 5], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err) || !bake_settings_from_json(js.has("bake") ? js["bake"] : js, bs, err)) {
+                std::fprintf(stderr, "%s: %s\n", argv[a + 5], err.c_str());
+                return 1;
+            }
+            bk = true;
+        }
+        if (!za_interior_model(g, argv[a + 2], argv[a + 3], argv[a + 4], im, err, bk ? &bs : nullptr)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s", im.log.c_str());
         for (auto &[path, data] : im.files) {
             if (!g.put_mod_file(argv[a + 2], path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
@@ -3151,6 +3164,113 @@ int main(int argc, char **argv) {
             std::string o = std::string(argv[a + 3]) + "." + std::to_string(k) + ".png";
             png_write(o.c_str(), px.data(), w, h);
             std::printf("%s: %ux%u %s -> %s\n", t.tex[k].name.c_str(), w, h, tex_format(t.tex[k].format).name, o.c_str());
+        }
+    } else if (cmd == "lightbake" && argc - a > 4) {  // lightbake <model.glb> <bake.json | room.json> <out dir>: a light bake on its own (formats/lightbake.h) -
+        // the light map as pictures (<out>/lightmap0.png, lightmap1.png: x / (1 + x)), the game's file (<out>/lightmap.bntx), the bake's previews
+        ImportScene sc;
+        Bytes jb;
+        Json js;
+        if (!load_import(argv[a + 2], sc, err) || !read_file(argv[a + 3], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) {
+            std::fprintf(stderr, "%s\n", err.empty() ? "can't read the settings" : err.c_str());
+            return 1;
+        }
+        BakeSettings bs;
+        if (!bake_settings_from_json(js.has("bake") ? js["bake"] : js, bs, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        BakeOutput bo;
+        std::string last;
+        auto t0 = std::chrono::steady_clock::now();
+        bool ok = light_bake(sc, [](const std::string &) { return true; }, {}, bs, bo, err, [&](const std::string &st, float f) {
+            if (st != last || f >= 1) {
+                auto t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::printf("  [%6.1f s] %s\n", t, st.c_str()), std::fflush(stdout), last = st;
+            }
+        });
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", bo.log.c_str());
+        std::string od = argv[a + 4];
+        std::filesystem::create_directories(od);
+        for (int L = 0; L < 2; L++) {
+            const std::vector<float> &src = L ? bo.l1 : bo.l0;
+            std::vector<uint8_t> px((size_t)bo.w * bo.h * 4, 255);
+            float k = L ? 1 / std::max(1e-6f, bs.layer1) : 1;
+            for (size_t i = 0; i < (size_t)bo.w * bo.h; i++)
+                for (int c = 0; c < 3; c++) {
+                    float v = src[i * 3 + c] * k;
+                    px[i * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+                }
+            png_write(od + "/lightmap" + std::to_string(L) + ".png", px.data(), bo.w, bo.h);
+        }
+        for (auto &[n, img] : bo.previews) {
+            for (const BakeSettings::Camera &c : bs.previews)
+                if (c.name == n) png_write(od + "/" + n + ".png", img.data(), (uint32_t)c.w, (uint32_t)c.h);
+        }
+        Bytes lmf;
+        if (!za_lightmap_file(g, bo, lmf, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        write_file(od + "/lightmap.bntx", lmf.data(), lmf.size());
+        Bntx back;  // (read back: the encoded map against the baked one)
+        std::vector<float> px;
+        uint32_t w, h;
+        double e2 = 0, ref = 0;
+        if (back.parse(lmf, err) && back.rgb_float(0, 0, 0, px, w, h, err))
+            for (size_t i = 0; i < px.size(); i++) e2 += (px[i] - bo.l0[i]) * (px[i] - bo.l0[i]), ref += bo.l0[i] * bo.l0[i];
+        auto t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("%s/lightmap.bntx: %zu bytes, BC6H error %.2f%%; %.1f s in all\n", od.c_str(), lmf.size(), 100 * std::sqrt(e2 / std::max(ref, 1e-30)), t);
+    } else if (cmd == "lightmapinfo" && argc - a > 2) {  // lightmapinfo <file.bntx> [out prefix]: a (BC6H array) light map - each layer's
+        // range and mean, written as PNGs (<prefix>_<layer>.png, x / (1 + x)) and as floats (<prefix>_<layer>.pfm); BC6H re-encoded, the error
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        Bntx t;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !t.parse(b, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        for (size_t k = 0; k < t.tex.size(); k++) {
+            const TexInfo &ti = t.tex[k];
+            std::printf("%s: %ux%u %s (0x%04x) tile %u, %u mips, %u layers, depth %u, image %u bytes\n", ti.name.c_str(), ti.width, ti.height,
+                        tex_format(ti.format).name, ti.format, ti.tile, ti.mips, ti.layers, ti.depth, ti.image_size);
+            for (uint32_t L = 0; L < ti.layers; L++) {
+                std::vector<float> px;
+                uint32_t w, h;
+                if (!t.rgb_float((int)k, 0, (int)L, px, w, h, err)) { std::printf("  layer %u: %s\n", L, err.c_str()); continue; }
+                float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+                double sum[3] = {0, 0, 0};
+                size_t zero = 0;
+                for (size_t i = 0; i < (size_t)w * h; i++) {
+                    for (int c = 0; c < 3; c++) mn[c] = std::min(mn[c], px[i * 3 + c]), mx[c] = std::max(mx[c], px[i * 3 + c]), sum[c] += px[i * 3 + c];
+                    zero += px[i * 3] == 0 && px[i * 3 + 1] == 0 && px[i * 3 + 2] == 0;
+                }
+                double n = (double)w * h;
+                std::printf("  layer %u: min %.4g %.4g %.4g  max %.4g %.4g %.4g  mean %.4g %.4g %.4g  black %.1f%%\n", L, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2],
+                            sum[0] / n, sum[1] / n, sum[2] / n, 100.0 * zero / n);
+                if (tex_format(ti.format).kind == TexFormat::BC6H) {  // (our encoder on the decoded pixels: its error)
+                    Bytes lin;
+                    t.mip_linear((int)k, 0, (int)L, lin, w, h, err);
+                    double e2 = 0, ref = 0;
+                    for (size_t bk = 0; bk < lin.size() / 16; bk++) {
+                        float in[48], back[48];
+                        uint8_t enc[16];
+                        bc6h_decode_block(lin.data() + bk * 16, in);
+                        bc6h_encode_block(in, enc);
+                        bc6h_decode_block(enc, back);
+                        for (int q = 0; q < 48; q++) e2 += (back[q] - in[q]) * (back[q] - in[q]), ref += in[q] * in[q];
+                    }
+                    std::printf("           our BC6H re-encode: rms error %.3g%% of the signal\n", 100.0 * std::sqrt(e2 / std::max(ref, 1e-30)));
+                }
+                if (argc - a > 3) {
+                    std::string pre = std::string(argv[a + 3]) + "_" + std::to_string(L);
+                    std::vector<uint8_t> rgba((size_t)w * h * 4, 255);
+                    for (size_t i = 0; i < (size_t)w * h; i++)
+                        for (int c = 0; c < 3; c++) {
+                            float v = std::max(0.0f, px[i * 3 + c]);
+                            rgba[i * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+                        }
+                    png_write(pre + ".png", rgba.data(), w, h);
+                    std::string hdr = "PF\n" + std::to_string(w) + " " + std::to_string(h) + "\n-1.0\n";
+                    Bytes pf(hdr.begin(), hdr.end());
+                    for (uint32_t y = h; y-- > 0;) {
+                        const uint8_t *r = (const uint8_t *)&px[(size_t)y * w * 3];
+                        pf.insert(pf.end(), r, r + w * 12);
+                    }
+                    write_file(pre + ".pfm", pf.data(), pf.size());
+                }
+            }
         }
     } else if (cmd == "texput" && argc - a > 3) {  // --mod <dir> texput <file.bntx> <in.png>: a custom texture in its place
         int fi = g.find(fnv1a64(argv[a + 2]));

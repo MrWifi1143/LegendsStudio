@@ -28,9 +28,18 @@ struct RNpc { float pos[3] = {0, 0, 0}, yaw = 0; std::string look = "npc_main_t1
 struct RItem { float pos[3] = {0, 0, 0}; int item = 17; };
 struct RPoke { float pos[3] = {0, 0, 0}, yaw = 0; int species = 25, level = 5, count = 1; };
 
+struct RLight { int type = 0; float pos[3] = {0, 3.5f, 0}, dir[3] = {0, -1, 0}, color[3] = {1, 0.9f, 0.75f}, intensity = 9, radius = 0.15f; };  // (0 point, 1 spot, 2 sun)
+struct RBake {
+    std::vector<RLight> lights;
+    float sky[3] = {0, 0, 0}, density = 12, exposure = 1;
+    int bounces = 3, samples = 256;
+    Json rest;  // (the room file's other bake keys, kept as they are: emissive_materials, focus, previews...)
+};
+
 struct Room {
     std::string map = "t1_lzroom", model, name = "My Room", copy = "t1_i003", music, ambience, weather, time;
-    bool outdoor = false, navmesh = true, minimap = true, sky = false, light = false;
+    bool outdoor = false, navmesh = true, minimap = true, sky = false, light = false, bake = false;
+    RBake bk;
     float brightness = 1, tint[3] = {1, 1, 1};
     std::vector<RBox> boxes;
     RDoor exit;
@@ -48,6 +57,51 @@ std::string q(const std::string &s) { return json_escape(s); }  // (quoted)
 std::string f3(const float *v) { char b[96]; std::snprintf(b, sizeof b, "[%.3f, %.3f, %.3f]", v[0], v[1], v[2]); return b; }
 std::string fl(float v) { char b[32]; std::snprintf(b, sizeof b, "%.3f", v); return b; }
 void rd3(const Json &j, float *v) { for (size_t k = 0; k < 3 && k < j.size(); k++) v[k] = (float)j[k].number(); }
+std::string json_text(const Json &j) {  // (a value written back as JSON)
+    switch (j.type) {
+    case Json::Bool: return j.b ? "true" : "false";
+    case Json::Num: { char b[40]; std::snprintf(b, sizeof b, "%.6g", j.num); return b; }
+    case Json::Str: return q(j.str);
+    case Json::Arr: { std::string s = "["; for (size_t i = 0; i < j.arr.size(); i++) s += (i ? ", " : "") + json_text(j.arr[i]); return s + "]"; }
+    case Json::Obj: { std::string s = "{"; for (size_t i = 0; i < j.obj.size(); i++) s += (i ? ", " : "") + q(j.obj[i].first) + ": " + json_text(j.obj[i].second); return s + "}"; }
+    default: return "null";
+    }
+}
+std::string bake_json(const RBake &b) {
+    static const char *types[] = {"point", "spot", "sun"};
+    std::string s = "{\"lights\": [";
+    for (size_t i = 0; i < b.lights.size(); i++) {
+        const RLight &l = b.lights[i];
+        s += std::string(i ? ",\n    " : "\n    ") + "{\"type\": \"" + types[l.type] + "\"";
+        if (l.type != 2) s += ", \"pos\": " + f3(l.pos);
+        if (l.type != 0) s += ", \"dir\": " + f3(l.dir);
+        s += ", \"color\": " + f3(l.color) + ", \"intensity\": " + fl(l.intensity) + ", \"radius\": " + fl(l.radius) + "}";
+    }
+    s += "],\n    \"sky\": " + f3(b.sky) + ", \"density\": " + fl(b.density) + ", \"exposure\": " + fl(b.exposure) +
+         ", \"bounces\": " + std::to_string(b.bounces) + ", \"samples\": " + std::to_string(b.samples);
+    for (const auto &[k, v] : b.rest.obj) s += ", " + q(k) + ": " + json_text(v);
+    return s + "}";
+}
+RBake bake_of(const Json &j) {
+    RBake b;
+    for (size_t i = 0; i < j["lights"].size(); i++) {
+        const Json &l = j["lights"][i];
+        RLight x;
+        std::string t = l["type"].string();
+        x.type = t == "spot" ? 1 : t == "sun" ? 2 : 0;
+        rd3(l["pos"], x.pos), rd3(l["dir"], x.dir);
+        if (l.has("color")) rd3(l["color"], x.color);
+        x.intensity = (float)l["intensity"].number(x.type == 2 ? 1 : 9), x.radius = (float)l["radius"].number(x.type == 2 ? 0.5f : 0.15f);
+        b.lights.push_back(x);
+    }
+    rd3(j["sky"], b.sky);
+    b.density = (float)j["density"].number(12), b.exposure = (float)j["exposure"].number(1);
+    b.bounces = j["bounces"].integer(3), b.samples = j["samples"].integer(256);
+    b.rest.type = Json::Obj;
+    for (const auto &[k, v] : j.obj)
+        if (k != "lights" && k != "sky" && k != "density" && k != "exposure" && k != "bounces" && k != "samples") b.rest.obj.emplace_back(k, v);
+    return b;
+}
 
 std::string door_json(const RDoor &d, bool entrance) {
     std::string s = "{\"name\": " + q(d.name) + ", \"pos\": " + f3(d.pos) + ", \"yaw\": " + fl(d.yaw);
@@ -75,6 +129,7 @@ std::string to_json(const Room &r) {
     if (r.light) s += "  \"light\": {\"brightness\": " + fl(r.brightness) + ", \"tint\": " + f3(r.tint) + "},\n";
     s += "  \"navmesh\": " + std::string(r.navmesh ? "\"auto\"" : "false") + ",\n  \"minimap\": " + (r.minimap ? "true" : "false") + ",\n";
     if (r.sky) s += "  \"sky\": true,\n";
+    if (r.bake) s += "  \"bake\": " + bake_json(r.bk) + ",\n";
     s += "  \"collision\": [";
     for (size_t i = 0; i < r.boxes.size(); i++) s += std::string(i ? ",\n    " : "\n    ") + "{\"min\": " + f3(r.boxes[i].lo) + ", \"max\": " + f3(r.boxes[i].hi) + "}";
     s += "],\n  \"exit\": " + door_json(r.exit, false) + ",\n  \"doors\": [";
@@ -117,6 +172,7 @@ bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err)
     r.navmesh = j["navmesh"].type == Json::Null || j["navmesh"].b || j["navmesh"].type == Json::Obj || j["navmesh"].string() == "auto";
     r.minimap = j["minimap"].type == Json::Null || j["minimap"].b;
     r.sky = j["sky"].b;
+    if (j["bake"].type == Json::Obj) r.bake = true, r.bk = bake_of(j["bake"]);
     Json cj;
     const Json *col = &j["collision"];
     if (j["collision"].type == Json::Str) {
@@ -401,6 +457,63 @@ void editor(Game &g) {
             if (ImGui::SliderFloat("Brightness", &r.brightness, 0.2f, 3)) g_r.dirty = true;
             ImGui::SameLine(), ImGui::SetNextItemWidth(160);
             if (ImGui::ColorEdit3("Tint", r.tint, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+        }
+        if (ImGui::Checkbox("Baked light (light maps)", &r.bake)) {
+            g_r.dirty = true;
+            if (r.bake && r.bk.lights.empty() && !r.boxes.empty()) {  // (a start: a lamp every ~4 m under the ceiling)
+                float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+                for (const RBox &b : r.boxes)
+                    for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], b.lo[k]), hi[k] = std::max(hi[k], b.hi[k]);
+                float top = hi[1];
+                for (const RBox &b : r.boxes)  // (the ceiling: the lowest box bottom above head height)
+                    if (b.lo[1] > lo[1] + 2.2f) top = std::min(top, b.lo[1]);
+                int nx = std::max(1, (int)std::lround((hi[0] - lo[0]) / 4)), nz = std::max(1, (int)std::lround((hi[2] - lo[2]) / 4));
+                for (int x = 0; x < nx; x++)
+                    for (int z = 0; z < nz; z++) {
+                        RLight l;
+                        l.pos[0] = lo[0] + (hi[0] - lo[0]) * (x + 0.5f) / nx, l.pos[1] = top - 0.4f, l.pos[2] = lo[2] + (hi[2] - lo[2]) * (z + 0.5f) / nz;
+                        r.bk.lights.push_back(l);
+                    }
+            }
+        }
+        ImGui::SameLine(), ImGui::TextDisabled("(our own baker: shadows and bounce light, baked into the room's light map when it's built)");
+        if (r.bake) {
+            RBake &b = r.bk;
+            ImGui::Indent();
+            ImGui::SetNextItemWidth(120);
+            if (ImGui::SliderFloat("Texels per metre", &b.density, 2, 40, "%.0f")) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(100);
+            if (ImGui::SliderInt("Bounces", &b.bounces, 0, 6)) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(120);
+            if (ImGui::SliderInt("Rays", &b.samples, 16, 1024)) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(120);
+            if (ImGui::SliderFloat("Exposure", &b.exposure, 0.1f, 4)) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(160);
+            if (ImGui::ColorEdit3("Sky", b.sky, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float)) g_r.dirty = true;
+            for (size_t i = 0; i < b.lights.size(); i++) {
+                RLight &l = b.lights[i];
+                ImGui::PushID((int)(5000 + i));
+                ImGui::SetNextItemWidth(70);
+                if (ImGui::Combo("##t", &l.type, "point\0spot\0sun\0")) g_r.dirty = true;
+                ImGui::SameLine(), ImGui::SetNextItemWidth(190);
+                if (l.type != 2 && ImGui::DragFloat3("pos", l.pos, 0.05f)) g_r.dirty = true;
+                if (l.type != 0) {
+                    ImGui::SameLine(), ImGui::SetNextItemWidth(150);
+                    if (ImGui::DragFloat3("dir", l.dir, 0.01f, -1, 1)) g_r.dirty = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::ColorEdit3("##c", l.color, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+                ImGui::SameLine(), ImGui::SetNextItemWidth(90);
+                if (ImGui::DragFloat("intensity", &l.intensity, 0.1f, 0, 1000)) g_r.dirty = true;
+                ImGui::SameLine(), ImGui::SetNextItemWidth(70);
+                if (ImGui::DragFloat("size", &l.radius, 0.01f, 0, 5)) g_r.dirty = true;
+                ImGui::SameLine();
+                if (ImGui::SmallButton("x")) b.lights.erase(b.lights.begin() + (long)i), g_r.dirty = true;
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton("Add lamp")) b.lights.push_back(RLight()), g_r.dirty = true;
+            ImGui::SameLine(), ImGui::TextDisabled("lamp intensity 9 = a ceiling lamp 2.5 m up lights the floor as the game's rooms are lit; sun: intensity = the light on a face turned to it");
+            ImGui::Unindent();
         }
     }
     if (ImGui::CollapsingHeader("Doors", ImGuiTreeNodeFlags_DefaultOpen)) {
