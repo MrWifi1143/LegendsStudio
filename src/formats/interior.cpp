@@ -174,6 +174,29 @@ bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t valu
 
 }  // namespace
 
+// a game path as seen from folder `from` ("a/b/c/" + "a/x/y.bntx" -> "../../x/y.bntx")
+static std::string rel_path(const std::string &from, const std::string &to) {
+    std::vector<std::string> f, t;
+    for (size_t a = 0, b; (b = from.find('/', a)) != std::string::npos; a = b + 1) f.push_back(from.substr(a, b - a));
+    size_t a = 0;
+    for (size_t b; (b = to.find('/', a)) != std::string::npos; a = b + 1) t.push_back(to.substr(a, b - a));
+    size_t c = 0;
+    while (c < f.size() && c < t.size() && f[c] == t[c]) c++;
+    std::string r;
+    for (size_t i = c; i < f.size(); i++) r += "../";
+    for (size_t i = c; i < t.size(); i++) r += t[i] + "/";
+    return r + to.substr(a);
+}
+
+// "<mesh>#lod<k>" -> "<mesh>" (and k; 0 for a mesh without it): a lower level of detail of that mesh's model (group_by_mesh)
+static std::string lod_key(const std::string &mesh, int *lod = nullptr) {
+    size_t at = mesh.rfind("#lod");
+    if (lod) *lod = 0;
+    if (at == std::string::npos || at + 4 >= mesh.size()) return mesh;
+    if (lod) *lod = std::atoi(mesh.c_str() + at + 4);
+    return mesh.substr(0, at);
+}
+
 // a model file: .glb / .gltf / .obj as Studio reads them; .fbx (and .dae, .3ds, .blend) through Blender, when it's installed,
 // converted to a GLB beside the system's temporary files first
 bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &err) {
@@ -237,8 +260,9 @@ struct MtrCopy {
     const Bytes *src = nullptr;  // (the template's .trmtr when it's another file's - a game water material: its textures' paths are
                                  // relative to its folder, ../../../../share_tex/..., the same from every field/model/<a>/<b>/<c>/)
 };
-static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::string &err) {
-    if (clones.empty()) return true;
+// (keep: only the materials named in it stay - the base's own that no part uses would each load their textures with every model)
+static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::string &err, const std::set<std::string> *keep = nullptr) {
+    if (clones.empty() && !keep) return true;
     static const fb::RawShape shape = [] {
         fb::RawShape opt, shader, tex, named, mat, r;
         opt.str(0).str(1);
@@ -277,6 +301,14 @@ static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::stri
         nf.kind = fb::Field::String, nf.id = 0, nf.str = name;
         fb::raw_set(*c, nf);
         mats->tables.push_back(c);
+    }
+    if (keep) {
+        std::vector<fb::NodeP> kept;
+        for (const fb::NodeP &m : mats->tables) {
+            const fb::Field *nf = fb::raw_field(*m, 0);
+            if (nf && keep->count(nf->str)) kept.push_back(m);
+        }
+        if (!kept.empty()) mats->tables = std::move(kept);
     }
     tr = fb::build(*r);
     return true;
@@ -419,13 +451,42 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
     // imported over a copy of the base ("<base>_<tag>", then "<base>_<tag>_2"...), its prims in parts of their own
     if (per_model < 1) per_model = 64;
     std::vector<std::vector<std::string>> groups(1);
-    for (const std::string &m : order) {
-        if (!clone_of.count(m)) { groups[0].push_back(m); continue; }
-        size_t nc = 0;
-        for (const std::string &x : groups.back()) nc += clone_of.count(x);
-        if (nc >= (size_t)per_model) groups.emplace_back();
-        groups.back().push_back(m);
-    }
+    std::vector<std::string> group_key, group_mesh;  // (group_by_mesh: each group's mesh name with its chunk's suffix, and without)
+    std::map<std::pair<std::string, std::string>, size_t> group_of_mm;  // ((mesh, material) -> group)
+    if (topt.group_by_mesh && have) {
+        groups.clear();
+        std::vector<std::string> keys;
+        std::map<std::string, std::vector<std::string>> mats;
+        for (const ImportPrim &p : sc.prims) {
+            const std::string pk = lod_key(p.mesh);
+            auto it = mats.find(pk);
+            if (it == mats.end()) keys.push_back(pk), it = mats.emplace(pk, std::vector<std::string>()).first;
+            if (std::find(it->second.begin(), it->second.end(), p.material) == it->second.end()) it->second.push_back(p.material);
+        }
+        for (const std::string &k : keys) {
+            size_t first = groups.size(), nc = 0;
+            groups.emplace_back();
+            for (const std::string &m : mats[k]) {
+                if (clone_of.count(m) && nc >= (size_t)per_model) groups.emplace_back(), nc = 0;
+                nc += clone_of.count(m);
+                groups.back().push_back(m);
+                group_of_mm[{k, m}] = groups.size() - 1;
+            }
+            std::string safe = k;  // (in file names: letters, digits, _)
+            for (char &c : safe) c = std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+            for (size_t gi = first; gi < groups.size(); gi++)
+                group_key.push_back(gi == first ? safe : safe + "_" + std::to_string(gi - first + 1)), group_mesh.push_back(k);
+        }
+        if (groups.empty()) groups.emplace_back(), group_key.push_back(""), group_mesh.push_back("");
+    } else
+        for (const std::string &m : order) {
+            if (!clone_of.count(m)) { groups[0].push_back(m); continue; }
+            size_t nc = 0;
+            for (const std::string &x : groups.back()) nc += clone_of.count(x);
+            if (nc >= (size_t)per_model) groups.emplace_back();
+            groups.back().push_back(m);
+        }
+    const bool quiet = groups.size() > 8;  // (a big map: a line per model, not per material)
     std::map<std::string, int> pic;  // (material name -> image)
     for (auto &[n, i] : sc.rig.material_image) pic[n] = i;
     std::map<std::string, std::array<float, 4>> factor;  // (material name -> base colour factor: a plain colour map without a picture)
@@ -438,7 +499,7 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
         Bytes ob, nb;
         Bntx bx;
         if (!read_orig(g, like, ob, err) || !bx.parse(ob, err) || bx.tex.empty() || !bx.replaced(0, px, w, h, nb, err, bc7) ||
-            !bntx_rename(nb, bntx_unique_name(bx.tex[0].name, path_dir(base) + name), err)) {  // (a name of its own: below)
+            !bntx_rename(nb, bntx_unique_name(bx.tex[0].name, (topt.out_dir.empty() ? path_dir(base) : topt.out_dir) + name), err)) {  // (a name of its own: below)
             err = like + ": " + err;
             return false;
         }
@@ -475,32 +536,45 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                        std::to_string((int)total(cap)) + " MB" + (topt.bc7 ? " BC7" : " RGBA8") + ")\n";
     }
     std::string dir = path_dir(base);
+    const std::string odir = topt.out_dir.empty() ? dir : (topt.out_dir.back() == '/' ? topt.out_dir : topt.out_dir + "/");
     if (bake) {  // (the light map's texture named after its file too: the game keeps textures by their name inside the file)
         Bntx lb;
         std::string e2;
-        if (lb.parse(lightmap, e2) && !lb.tex.empty() && !bntx_rename(lightmap, bntx_unique_name(lb.tex[0].name, dir + tag + "_lgt.bntx"), e2))
+        if (lb.parse(lightmap, e2) && !lb.tex.empty() && !bntx_rename(lightmap, bntx_unique_name(lb.tex[0].name, odir + tag + "_lgt.bntx"), e2))
             out.log += "  (light map not renamed: " + e2 + ")\n";
     }
     std::vector<ImportScene> parts(groups.size());  // (each model's prims; the pictures stay in sc)
+    std::vector<std::map<int, ImportScene>> lod_parts(groups.size());  // (group_by_mesh: "<mesh>#lod<k>" prims - its lower levels of detail)
     {
         std::map<std::string, size_t> group_of;
         for (size_t gi = 0; gi < groups.size(); gi++)
             for (const std::string &m : groups[gi]) group_of[m] = gi;
-        for (ImportPrim &p : sc.prims) parts[group_of.count(p.material) ? group_of[p.material] : 0].prims.push_back(std::move(p));
+        for (ImportPrim &p : sc.prims) {
+            size_t gi = 0;
+            int lod = 0;
+            if (!group_key.empty()) {
+                const std::string pk = lod_key(p.mesh, &lod);
+                auto it = group_of_mm.find({pk, p.material});
+                gi = it == group_of_mm.end() ? 0 : it->second;
+            } else gi = group_of.count(p.material) ? group_of[p.material] : 0;
+            if (lod > 0) lod_parts[gi][lod].prims.push_back(std::move(p));
+            else parts[gi].prims.push_back(std::move(p));
+        }
         sc.prims.clear();
     }
     for (size_t gi = 0; gi < groups.size(); gi++) {
-        const std::string ctag = gi ? tag + "_" + std::to_string(gi + 1) : tag;
+        const std::string ctag = !group_key.empty() ? tag + "_" + group_key[gi] : gi ? tag + "_" + std::to_string(gi + 1) : tag;
         std::set<std::string> here(groups[gi].begin(), groups[gi].end());
         ImportScene &part = parts[gi];
         ImportOptions opt;
         opt.new_parts = true;
+        opt.drop_unused = true;  // (the base's own parts nothing went to: out - each would be an empty draw call)
         ImportResult ir;
         if (have) {  // (none: the base's own geometry - a renamed copy of the model)
             if (!import_model(g, base, part, opt, ir, err)) return false;
         }
         part.prims.clear(), part.prims.shrink_to_fit();
-        for (const std::string &n : ir.notes) out.log += "  " + n + "\n";
+        if (!quiet) for (const std::string &n : ir.notes) out.log += "  " + n + "\n";
         std::map<std::string, Bytes> mine;
         for (auto &[p, b] : ir.files) mine[p] = std::move(b);
         auto load = [&](const std::string &p, Bytes &o) {
@@ -515,9 +589,49 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
         for (const std::string &n : meshes) ren[n] = tagged(n, ctag);
         for (const std::string &n : mtrs) ren[n] = tagged(n, ctag);
         fb_rename(mdl, ren);
-        std::string trmdl = tagged(base, ctag);
+        // its lower levels of detail ("<mesh>#lod<k>"): each imported over the base too, its mesh files "..._lod<k>", listed in the
+        // model after the most detailed one with one LOD entry naming them all - the game switches at its ModelLodSetting's distances
+        if (!lod_parts[gi].empty() && meshes.size() == 1) {
+            std::vector<std::string> names = {tagged(meshes[0], ctag)};
+            for (auto &[k, lsc] : lod_parts[gi]) {
+                ImportResult lr;
+                if (!import_model(g, base, lsc, opt, lr, err)) { err = "LOD " + std::to_string(k) + ": " + err; return false; }
+                lsc.prims.clear();
+                const std::string lt = ctag + "_lod" + std::to_string(k);
+                for (auto &[p, b] : lr.files) {
+                    if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmsh") == 0) {
+                        std::map<std::string, std::string> bufs;
+                        for (const std::string &n : names_with(b, ".trmbf")) bufs[n] = tagged(n, lt);
+                        fb_rename(b, bufs);
+                        out.files.emplace_back(odir + tagged(meshes[0], lt), std::move(b));
+                    } else if (p.size() > 6 && p.compare(p.size() - 6, 6, ".trmbf") == 0)
+                        out.files.emplace_back(odir + tagged(p.substr(p.rfind('/') + 1), lt), std::move(b));
+                }
+                names.push_back(tagged(meshes[0], lt));
+            }
+            // .trmdl {1 [mesh {0 file}], 2 skeleton, 3 [material files], 4 [lod {0 [{0 mesh index}], 1 kind}], 5 bounds, 6 sphere}
+            fb::Table root = fb::Table::root(fb::Buf{mdl.data(), mdl.size()});
+            fb::RawShape mesh, skel, lod, entry, bounds, r;
+            mesh.str(0), skel.str(0), lod.tabs(0, entry).str(1);
+            r.tabs(1, mesh).tab(2, skel).strs(3).tabs(4, lod).tab(5, bounds);
+            fb::NodeP n = fb::raw_read(root, r);
+            std::vector<fb::NodeP> ms, idx;
+            for (size_t i = 0; i < names.size(); i++) {
+                fb::NodeP m = fb::node(), e = fb::node();
+                m->string(0, names[i]), e->u32(0, (uint32_t)i);
+                ms.push_back(m), idx.push_back(e);
+            }
+            fb::NodeP l = fb::node();
+            l->tables(0, idx).string(1, "Custom");
+            fb::Field f1, f4;
+            f1.kind = f4.kind = fb::Field::Tables, f1.id = 1, f4.id = 4, f1.tables = ms, f4.tables = {l};
+            fb::raw_set(*n, f1), fb::raw_set(*n, f4);
+            mdl = fb::build(*n);
+        }
+        std::string trmdl = odir + tagged(base.substr(dir.size()), ctag);
         if (gi == 0) out.trmdl = trmdl;
         else out.more_trmdl.push_back(trmdl);
+        if (!group_key.empty()) out.groups.emplace_back(group_mesh[gi], trmdl);
         out.files.emplace_back(trmdl, mdl);
         for (const std::string &ms : meshes) {
             Bytes sh;
@@ -525,11 +639,11 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
             std::map<std::string, std::string> bufs;
             for (const std::string &n : names_with(sh, ".trmbf")) bufs[n] = tagged(n, ctag);
             fb_rename(sh, bufs);
-            out.files.emplace_back(dir + tagged(ms, ctag), sh);
+            out.files.emplace_back(odir + tagged(ms, ctag), sh);
             for (auto &[bf, nb] : bufs) {
                 Bytes bb;
                 if (!load(dir + bf, bb)) return false;
-                out.files.emplace_back(dir + nb, std::move(bb));
+                out.files.emplace_back(odir + nb, std::move(bb));
             }
         }
         // the materials: the group's copies added (to the .trmtr holding their template), then every one that got a picture
@@ -559,7 +673,7 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                     if (k >= sm.count) { err = f->second.first + " has no material " + f->second.second; return false; }
                     cl.push_back({k, m, &src});
                 }
-                if (!trmtr_clone(tr, cl, err)) { err = mt + ": " + err; return false; }
+                if (!trmtr_clone(tr, cl, err, have ? &here : nullptr)) { err = mt + ": " + err; return false; }
             }
             fb::Table r = fb::Table::root({tr.data(), tr.size()});
             fb::Vec mats = r.vec(1);
@@ -607,16 +721,22 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                     if (!nn.empty()) jobs.push_back({i, slot, nn});
                 }
                 pictured++;
-                if (here.size() <= 16) out.log += "  " + mname + ": " + std::to_string(w) + "x" + std::to_string(h) + (has_pic ? " picture\n" : " colour\n");
+                if (here.size() <= 16 && !quiet) out.log += "  " + mname + ": " + std::to_string(w) + "x" + std::to_string(h) + (has_pic ? " picture\n" : " colour\n");
             }
-            if (here.size() > 16 && pictured) out.log += "  " + tagged(mt, ctag) + ": " + std::to_string(pictured) + " materials with textures of their own\n";
+            if (here.size() > 16 && pictured && !quiet) out.log += "  " + tagged(mt, ctag) + ": " + std::to_string(pictured) + " materials with textures of their own\n";
             for (const Job &j : jobs)
                 if (!retex(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s " + j.slot + " can't be repointed"; return false; }
             size_t nopt = 0;
             for (const Job &j : opts)
                 if (!set_option(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s option " + j.slot + " can't be set"; return false; }
                 else nopt++;
-            if (nopt) out.log += "  " + std::to_string(nopt) + " materials: EnableLightMap = False\n";
+            if (nopt && !quiet) out.log += "  " + std::to_string(nopt) + " materials: EnableLightMap = False\n";
+            if (topt.distance_dither >= 0) {  // (EnableDistanceDither: the game's own props dither out near their culling distance)
+                fb::Table r2 = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec ms = r2.vec(1);
+                for (uint32_t i = 0; i < ms.count && ms.fits(4); i++)
+                    if (here.count(std::string(ms.table(i).string(0)))) set_int_param(tr, i, "EnableDistanceDither", topt.distance_dither);
+            }
             if (!topt.params.empty()) {  // (values set on every material of the group: a room's "water": {"params": {...}})
                 fb::Table r2 = fb::Table::root({tr.data(), tr.size()});
                 fb::Vec ms = r2.vec(1);
@@ -632,13 +752,76 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                     if (j.slot == "LightMap") n += set_int_param(tr, j.mi, "CastShadow", 1);
                 out.log += "  " + std::to_string(n) + " materials cast real-time shadows\n";
             }
-            out.files.emplace_back(dir + tagged(mt, ctag), std::move(tr));
+            if (odir != dir) {  // (textures it doesn't write: pointed at from its own folder - "../" back to the base's)
+                fb::Table r3 = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec ms3 = r3.vec(1);
+                std::vector<Job> re;
+                for (uint32_t i = 0; i < ms3.count && ms3.fits(4); i++) {
+                    fb::Vec tex = ms3.table(i).vec(2);
+                    for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
+                        std::string slot(tex.table(t).string(0)), file(tex.table(t).string(1));
+                        if (made.count(file) || (bake && file == tag + "_lgt.bntx")) continue;
+                        re.push_back({i, slot, rel_path(odir, path_normalize(dir + file))});
+                    }
+                }
+                for (const Job &j : re)
+                    if (!retex(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s " + j.slot + " can't be repointed"; return false; }
+            }
+            out.files.emplace_back(odir + tagged(mt, ctag), std::move(tr));
         }
     }
-    if (groups.size() > 1) out.log += "  " + std::to_string(clone_of.size()) + " materials in " + std::to_string(groups.size()) + " models (" + std::to_string(per_model) + " each)\n";
-    for (auto &[n, b] : made) out.files.emplace_back(dir + n, std::move(b));
-    if (bake) out.files.emplace_back(dir + tag + "_lgt.bntx", std::move(lightmap));
+    if (!group_key.empty()) out.log += "  " + std::to_string(clone_of.size()) + " materials, " + std::to_string(groups.size()) + " models (one per mesh / tile)\n";
+    else if (groups.size() > 1) out.log += "  " + std::to_string(clone_of.size()) + " materials in " + std::to_string(groups.size()) + " models (" + std::to_string(per_model) + " each)\n";
+    for (auto &[n, b] : made) out.files.emplace_back(odir + n, std::move(b));
+    if (bake) out.files.emplace_back(odir + tag + "_lgt.bntx", std::move(lightmap));
     return true;
+}
+
+size_t split_tiles(ImportScene &sc, float size, bool keep_mesh) {
+    if (size <= 0) return 0;
+    std::vector<ImportPrim> out;
+    std::set<std::pair<int, int>> all;
+    std::vector<int64_t> remap;  // (a prim's vertex -> the tile prim's; stamped per tile)
+    std::vector<uint32_t> stamp;
+    uint32_t cur = 0;
+    auto num = [](int v) { return v < 0 ? "m" + std::to_string(-v) : std::to_string(v); };
+    for (ImportPrim &p : sc.prims) {
+        const size_t nv = p.verts();
+        std::map<std::pair<int, int>, std::vector<uint32_t>> by;  // (tile -> its triangles' first index)
+        for (size_t t = 0; t + 2 < p.idx.size(); t += 3) {
+            float cx = 0, cz = 0;
+            for (int j = 0; j < 3; j++) cx += p.pos[3 * (size_t)p.idx[t + j]], cz += p.pos[3 * (size_t)p.idx[t + j] + 2];
+            by[{(int)std::floor(cx / 3 / size), (int)std::floor(cz / 3 / size)}].push_back((uint32_t)t);
+        }
+        if (remap.size() < nv) remap.resize(nv), stamp.resize(nv, 0);
+        auto copy = [&](const std::vector<float> &src, std::vector<float> &dst, size_t v, int n) {
+            if (src.size() >= (v + 1) * n) dst.insert(dst.end(), src.begin() + (long)(v * n), src.begin() + (long)((v + 1) * n));
+        };
+        auto copy16 = [&](const std::vector<uint16_t> &src, std::vector<uint16_t> &dst, size_t v) {
+            if (src.size() >= (v + 1) * 4) dst.insert(dst.end(), src.begin() + (long)(v * 4), src.begin() + (long)((v + 1) * 4));
+        };
+        for (auto &[k, tris] : by) {
+            all.insert(k);
+            cur++;
+            ImportPrim q;
+            q.mesh = (keep_mesh ? p.mesh : std::string("t")) + "_x" + num(k.first) + "z" + num(k.second);
+            q.material = p.material, q.skin_joints = p.skin_joints;
+            for (uint32_t t : tris)
+                for (int j = 0; j < 3; j++) {
+                    uint32_t v = p.idx[t + j];
+                    if (stamp[v] != cur) {
+                        stamp[v] = cur, remap[v] = (int64_t)q.verts();
+                        copy(p.pos, q.pos, v, 3), copy(p.nrm, q.nrm, v, 3), copy(p.uv0, q.uv0, v, 2), copy(p.uv1, q.uv1, v, 2);
+                        copy(p.col, q.col, v, 4), copy16(p.joints, q.joints, v), copy(p.weights, q.weights, v, 4);
+                    }
+                    q.idx.push_back((uint32_t)remap[v]);
+                }
+            out.push_back(std::move(q));
+        }
+        p = ImportPrim();  // (freed as we go: a big map's world is millions of vertices)
+    }
+    sc.prims = std::move(out);
+    return all.size();
 }
 
 }  // namespace ls
@@ -806,6 +989,10 @@ static const char *kDoorTemplate = "mj_t1_1a";  // (Hotel Z's front door: its gl
 static const char *kBoxScene = "world/ik_scene/field/area/t1/sub_scene/t1_bk04_subq01_sa_replace01_/t1_bk04_subq01_sa_replace01_0.trscn";
 static const char *kBoxObject = "bk_subq01_sa_replace01_col";  // (a solid box: a cafe table's)
 static const char *kTemplateArea = "world/ik_scene/field/area/t1_i003_/t1_i003_0.trscn";
+static const char *kInsScene = "world/ik_scene/field/unity_output/t1_lb_bk17_streaming_s_/t1_lb_bk17_streaming_s_0.trscn";
+static const char *kInsObject = "ins_root_t1_pl010_010_X00_Z00";  // (a plant's instancer: ModelComponent + ModelInstancerComponent)
+static const char *kInsObjectOwn = "ins_root_t1_ar041_000_X00_Z00";  // (a column's: its ModelComponent has field 4 set and distances of its own)
+static const char *kResidentScene = "world/ik_scene/parts/common_resident_/common_resident_0.trscn";  // (model culling / LOD settings)
 
 bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy_of, const InteriorDoor &d, Bytes &out, std::string &log,
                  std::string &err) {
@@ -1041,6 +1228,70 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         }
     }
     if (es.empty()) { err = "the template area has no model object"; return false; }
+    if (!s.instancers.empty()) {  // (repeated models: copies of a Lumiose block's instancer object - a plant's, ModelComponent + ModelInstancerComponent)
+        SceneTree is;
+        if (!read_scene(g, kInsScene, is, err)) return false;
+        SceneNode *isrc = find_named(is.entries, "trinity_SceneObject", kInsObject);
+        SceneNode *isrc2 = find_named(is.entries, "trinity_SceneObject", kInsObjectOwn);
+        if (!isrc || !isrc2) { err = std::string("no ") + kInsObject; return false; }
+        for (const InteriorInstancer &in : s.instancers) {
+            const bool own = in.lod[0] > 0;
+            SceneNode o = own ? *isrc2 : *isrc;
+            nested_set_string(o.data, 0, in.name);
+            o.id = fnv1a64("lz_ins_" + in.name);
+            if (!set_floats(o.data, {1, 2}, in.center, 3) || !set_floats(o.data, {9, 1}, &in.radius, 1)) { err = "the instancer's place can't be set"; return false; }
+            for (SceneNode &k : o.kids) {
+                if (k.type == "trinity_ModelComponent") {
+                    if (!nested_set_string(k.data, 0, in.model) || !nested_set_string(k.data, 1, in.name + "_ModelComponentT") ||
+                        !nested_set_string(k.data, 22, in.name)) { err = "the instancer's model can't be set"; return false; }
+                    for (int f = 0; f < 3 && own; f++)
+                        if (!set_floats(k.data, {5 + f}, &in.lod[f], 1)) { err = "the instancer's distances can't be set"; return false; }
+                } else if (k.type == "trinity_ModelInstancerComponent" && !nested_set_string(k.data, 0, in.trins)) {
+                    err = "the instancer's file can't be set";
+                    return false;
+                }
+            }
+            es.push_back(std::move(o));
+        }
+    }
+    if (!s.culls.empty() || !s.lods.empty()) {  // (drawing distances: copies of common_resident's settings, first in the scene)
+        SceneTree rs;
+        if (!read_scene(g, kResidentScene, rs, err)) return false;
+        const SceneNode *cs = nullptr, *ls_ = nullptr;
+        for (const SceneNode &e : rs.entries) {
+            if (!cs && e.type == "trinity_ModelCullingSetting") cs = &e;
+            if (!ls_ && e.type == "trinity_ModelLodSetting") ls_ = &e;
+        }
+        if ((!s.culls.empty() && !cs) || (!s.lods.empty() && !ls_)) { err = "common_resident has no model culling / LOD setting to copy"; return false; }
+        std::vector<SceneNode> settings;
+        for (size_t i = 0; i < s.culls.size(); i++) {
+            SceneNode n = *cs;
+            std::string nm = s.map + "_cull" + std::to_string(i);
+            if (!nested_set_string(n.data, 0, nm) || !nested_set_string(n.data, 1, s.culls[i].first) || !set_floats(n.data, {2}, &s.culls[i].second, 1)) {
+                err = "the culling setting can't be set";
+                return false;
+            }
+            n.id = fnv1a64("lz_cull_" + nm);
+            settings.push_back(std::move(n));
+        }
+        for (size_t i = 0; i < s.lods.size(); i++) {
+            SceneNode n = *ls_;
+            std::string nm = s.map + "_lod" + std::to_string(i);
+            fb::Table r = fb::Table::root(fb::Buf{n.data.data(), n.data.size()});
+            fb::Vec v = r.vec(2);
+            if (!nested_set_string(n.data, 0, nm) || !nested_set_string(n.data, 1, s.lods[i].first) || !v || v.count != 3) {
+                err = "the LOD setting can't be set";
+                return false;
+            }
+            std::memcpy(n.data.data() + v.pos, s.lods[i].second.data(), 12);
+            n.id = fnv1a64("lz_lod_" + nm);
+            settings.push_back(std::move(n));
+        }
+        es.insert(es.begin(), settings.begin(), settings.end());
+        char ln[96];
+        std::snprintf(ln, sizeof ln, "  %zu drawing distances, %zu LOD distances\n", s.culls.size(), s.lods.size());
+        log += ln;
+    }
     for (size_t i = 0; i < s.boxes.size(); i++) {
         const auto &b = s.boxes[i];
         SceneNode o = *bsrc;
@@ -1590,6 +1841,109 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         }
         model_sc.prims = std::move(rest);
     }
+    // ---- a big map: its triangles in tiles ("tiles": 64 or {"size": 64, "meshes": true}), each tile a model of its own (the game leaves
+    // out what's off screen by each model's bounds); "cull": {"<mesh name prefix>": metres} - models of those meshes aren't drawn past it
+    const Json &tlj = room["tiles"];
+    const float tile_size = (float)(tlj.type == Json::Obj ? tlj["size"].number(0) : tlj.number(0));
+    bool grouped = false;
+    std::vector<std::pair<std::string, float>> cull_prefix;
+    for (auto &[k, v] : room["cull"].obj) cull_prefix.emplace_back(k, (float)v.number(0));
+    if (model_glb && tile_size > 0) {
+        size_t n = split_tiles(model_sc, tile_size, tlj.type == Json::Obj && tlj["meshes"].b);
+        char ln[128];
+        std::snprintf(ln, sizeof ln, "tiles: %.0f m, %zu tiles, %zu pieces\n", tile_size, n, model_sc.prims.size());
+        log += ln;
+        grouped = true;
+    }
+    // ---- repeated models ("instances": {"models": <glb: a mesh per model, in its own space>, "placements": <json>, "tile": 128,
+    // "fade_scale": 1}): placements {"instances": [{"model": <mesh name>, "m": [16 floats, column-major, the map's frame], "fade": metres}]}
+    // - each model (per drawing distance) a model of its own, placed by the game's instancing ("ins" objects with .trins files, a tile's
+    // copies each), and a culling setting per distance: farther copies aren't drawn
+    struct InstSet { std::vector<std::array<float, 16>> m; float radius = 0; };
+    std::map<std::string, InstSet> inst;          // (key "<band>_<model>" -> its copies)
+    std::map<std::string, float> band_dist;       // (band -> metres)
+    size_t lod_models = 0;                        // (lower levels of detail given)
+    const Json &ij = room["instances"];
+    // (each model's copies in one instancer by default - the game culls every copy by itself; "tile" > 0 groups them per tile of that
+    // size instead. Every instancer's materials take slots of a fixed GPU buffer pool: ~3000 instancers aborted the load, 1421 didn't)
+    const float ins_tile = (float)ij["tile"].number(0);
+    if (ij.type == Json::Obj && model_glb) {
+        ImportScene ps;
+        if (!load_import(rel_to(dir, ij["models"].string()), ps, err)) { err = "instances: " + err; return false; }
+        Json pj;
+        Bytes jb;
+        if (!read_file(rel_to(dir, ij["placements"].string()), jb) || !Json::parse(std::string(jb.begin(), jb.end()), pj, err)) {
+            err = "instances: the placements file: " + err;
+            return false;
+        }
+        std::map<std::string, std::vector<size_t>> prims_of;
+        std::map<std::string, float> radius_of;
+        for (size_t i = 0; i < ps.prims.size(); i++) {
+            prims_of[ps.prims[i].mesh].push_back(i);
+            if (ps.prims[i].mesh.find("#lod") != std::string::npos) continue;  // (the radius: the most detailed mesh's)
+            float &r = radius_of[ps.prims[i].mesh];
+            for (size_t v = 0; v + 2 < ps.prims[i].pos.size(); v += 3)
+                r = std::max(r, std::sqrt(ps.prims[i].pos[v] * ps.prims[i].pos[v] + ps.prims[i].pos[v + 1] * ps.prims[i].pos[v + 1] + ps.prims[i].pos[v + 2] * ps.prims[i].pos[v + 2]));
+        }
+        const float fscale = (float)ij["fade_scale"].number(1);
+        const Json &list = pj["instances"];
+        size_t missing = 0;
+        for (size_t i = 0; i < list.size(); i++) {
+            const Json &e = list[i];
+            const std::string mdl = e["model"].string();
+            if (!prims_of.count(mdl) || e["m"].size() != 16) { missing++; continue; }
+            float fade = (float)e["fade"].number(0) * fscale;
+            std::string band = fade > 0 ? "f" + std::to_string((int)std::lround(fade)) : "fall";
+            if (fade > 0) band_dist[band] = (float)std::lround(fade);
+            std::string key = band + "_" + mdl;
+            InstSet &st = inst[key];
+            std::array<float, 16> m;
+            for (int k = 0; k < 16; k++) m[(size_t)k] = (float)e["m"][(size_t)k].number();
+            float sc = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+            st.radius = std::max(st.radius, radius_of[mdl] * sc);
+            st.m.push_back(m);
+        }
+        for (auto &[key, st] : inst) {  // (the models: copies of their meshes' prims, named by key - and their levels of detail, "<mesh>#lod<k>")
+            const std::string mdl = key.substr(key.find('_') + 1);
+            for (int k = 0; k < 8; k++) {
+                auto it = prims_of.find(k ? mdl + "#lod" + std::to_string(k) : mdl);
+                if (it == prims_of.end()) { if (k) break; continue; }
+                for (size_t pi : it->second) {
+                    ImportPrim q = ps.prims[pi];
+                    q.mesh = k ? key + "#lod" + std::to_string(k) : key;
+                    model_sc.prims.push_back(std::move(q));
+                }
+                if (k) lod_models++;
+            }
+        }
+        model_sc.rig.images.insert(model_sc.rig.images.end(), ps.rig.images.begin(), ps.rig.images.end());  // (their pictures: indices moved)
+        {
+            const int off = (int)(model_sc.rig.images.size() - ps.rig.images.size());
+            for (auto &[mn, im] : ps.rig.material_image)
+                if (!std::any_of(model_sc.rig.material_image.begin(), model_sc.rig.material_image.end(), [&](auto &x) { return x.first == mn; }))
+                    model_sc.rig.material_image.emplace_back(mn, im < 0 ? im : im + off);
+            for (auto &ml : ps.rig.material_light)
+                if (!std::any_of(model_sc.rig.material_light.begin(), model_sc.rig.material_light.end(), [&](auto &x) { return x.name == ml.name; }))
+                    model_sc.rig.material_light.push_back(ml);
+        }
+        size_t copies = 0;
+        for (auto &[k, st] : inst) copies += st.m.size();
+        char ln[200];
+        std::snprintf(ln, sizeof ln, "instances: %zu models (%zu with their drawing distance), %zu copies, %zu distances%s\n", inst.size(), prims_of.size(),
+                      copies, band_dist.size(), missing ? (" (" + std::to_string(missing) + " placements of unknown models left out)").c_str() : "");
+        log += ln;
+        grouped = true;
+    }
+    // (a tiled / instanced map's models in a folder of their own: field/lzmdl/<the base's folders>/<map>/ - the game's "Field" LOD
+    // setting (^field/model/, 50 / 100 / 150 m) would otherwise win over the map's own LOD distances; "model_dir" sets another)
+    std::string model_dir;
+    if (room["model_dir"].type == Json::Str) model_dir = room["model_dir"].string();
+    else if (grouped && base.rfind("field/model/", 0) == 0) {
+        std::string d = path_dir(base);
+        d = d.substr(0, d.size() - 1);
+        model_dir = "field/lzmdl/" + d.substr(12, d.rfind('/') + 1 - 12) + sp.map + "/";
+    }
+    if (!model_dir.empty() && model_dir.back() != '/') model_dir += '/';
     // ---- collision boxes ([{min, max}] here or in a file)
     Json cj;
     const Json *col = &room["collision"];
@@ -1713,13 +2067,79 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             const Json &tj = room["textures"];
             tx.max_side = (uint32_t)tj["max"].number(tx.max_side), tx.budget_mb = (int)tj["budget_mb"].number(tx.budget_mb);
             if (tj.has("bc7")) tx.bc7 = tj["bc7"].b;
+            tx.group_by_mesh = grouped;
+            tx.out_dir = model_dir;
+            if (room.has("distance_dither")) tx.distance_dither = room["distance_dither"].b ? 1 : 0;
             if (!za_interior_model(g, base, &model_sc, tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr,
                                    (int)room["model_materials"].number(64), tx)) { err = "the model: " + err; return false; }
             for (auto &[path, data] : im.files)
                 if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
-            sp.model = im.trmdl;
-            more_models = im.more_trmdl;
-            sp.extra_models.insert(sp.extra_models.end(), im.more_trmdl.begin(), im.more_trmdl.end());
+            if (im.groups.empty()) {
+                sp.model = im.trmdl;
+                more_models = im.more_trmdl;
+                sp.extra_models.insert(sp.extra_models.end(), im.more_trmdl.begin(), im.more_trmdl.end());
+            } else {  // (a model per tile / repeated model: tiles placed at the origin, repeated ones by instancing)
+                const std::string mdir = path_dir(base);
+                std::map<std::string, std::vector<std::string>> inst_models;
+                for (auto &[key, trmdl] : im.groups) {
+                    if (inst.count(key)) { inst_models[key].push_back(trmdl); continue; }
+                    if (sp.model.empty()) sp.model = trmdl;
+                    else sp.extra_models.push_back(trmdl), more_models.push_back(trmdl);
+                }
+                if (sp.model.empty()) sp.model = im.trmdl;
+                // instancers: each model's copies in tiles of ins_tile metres (a .trins each)
+                size_t nfile = 0;
+                for (auto &[key, st] : inst) {
+                    std::map<std::pair<int, int>, std::vector<size_t>> by;
+                    for (size_t i = 0; i < st.m.size(); i++)
+                        by[ins_tile > 0 ? std::make_pair((int)std::floor(st.m[i][12] / ins_tile), (int)std::floor(st.m[i][14] / ins_tile))
+                                        : std::make_pair(0, 0)].push_back(i);
+                    for (auto &[tk, ids] : by) {
+                        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+                        Bytes mats(ids.size() * 64);
+                        for (size_t j = 0; j < ids.size(); j++) {
+                            const auto &m = st.m[ids[j]];
+                            std::memcpy(mats.data() + j * 64, m.data(), 64);
+                            for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], m[(size_t)(12 + c)]), hi[c] = std::max(hi[c], m[(size_t)(12 + c)]);
+                        }
+                        InteriorInstancer in;
+                        float r2 = 0;
+                        for (int c = 0; c < 3; c++) in.center[c] = (lo[c] + hi[c]) / 2, r2 += (hi[c] - lo[c]) * (hi[c] - lo[c]) / 4;
+                        in.radius = std::sqrt(r2) + st.radius;
+                        fb::NodeP r = fb::node(), mt = fb::node();
+                        mt->bytes(0, mats.data(), mats.size(), 4);
+                        r->string(0, "SrtInstanceBuffer").u32(1, 1).u32(2, (uint32_t)ids.size()).table(4, mt);
+                        Bytes file = fb::build(*r);
+                        for (const std::string &trmdl : inst_models[key]) {  // (a model split by its materials: each placed the same)
+                            char nm[48];
+                            std::snprintf(nm, sizeof nm, "ins_%zu", nfile++);
+                            in.name = sp.map + "_" + nm;
+                            in.model = trmdl;
+                            in.trins = "world/ik_scene/field/area/" + sp.map + "_/" + in.name + ".trins";
+                            for (size_t f = 0; f < 3 && f < ij["component_distances"].size(); f++)
+                                in.lod[f] = (float)ij["component_distances"][f].number(0);
+                            g.names().add(in.trins);
+                            if (!g.put_mod_file(in.trins, in.trins, file, err)) return false;
+                            sp.instancers.push_back(in);
+                        }
+                    }
+                }
+                // drawing distances: per band of the repeated models, and the file's own mesh prefixes ("cull")
+                std::string stem = base.substr(mdir.size());
+                stem = stem.substr(0, stem.rfind('.'));
+                std::string odir = model_dir.empty() ? mdir : model_dir;
+                const std::string pre = "^" + odir + stem + "_" + tag + "_";
+                for (auto &[band, d] : band_dist) sp.culls.emplace_back(pre + band + "_.*", d);
+                if (lod_models) {  // (levels of detail: switched at fractions of each band's distance - "lod": [0.25, 0.5, 0.75])
+                    std::array<float, 3> fr = {0.25f, 0.5f, 0.75f};
+                    for (size_t k = 0; k < 3 && k < ij["lod"].size(); k++) fr[k] = (float)ij["lod"][k].number(fr[k]);
+                    for (auto &[band, d] : band_dist) sp.lods.emplace_back(pre + band + "_.*", std::array<float, 3>{d * fr[0], d * fr[1], d * fr[2]});
+                }
+                for (auto &[p, d] : cull_prefix) if (d > 0) sp.culls.emplace_back(pre + p + ".*", d);
+                char ln[160];
+                std::snprintf(ln, sizeof ln, "  %zu models: %zu placed whole, %zu instancers\n", im.groups.size(), more_models.size() + 1, sp.instancers.size());
+                log += ln;
+            }
             room_probe = im.probe;
             log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
             if (!im.pictures.empty()) {  // (the bake's pictures beside the room file: <map>_bake/)
@@ -2126,6 +2546,44 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         }
     }
     if (!mi.empty()) log += "maps.ini: " + mi + "\n";
+    // ---- teleports ("teleports": [{"min": [x, y, z], "max": [x, y, z], "to": [x, y, z]}] - a Source map's trigger_teleport): a box the
+    // player walking into is moved to "to", by the mod's script lua/lz_tp_<map>.lua (Legends Lua; checked 10 times a second)
+    if (!g.mod().empty()) {
+        const std::string lp = g.mod() + "/../lua/lz_tp_" + sp.map + ".lua";
+        std::error_code ec;
+        if (room["teleports"].size()) {
+            std::string tab;
+            for (size_t i = 0; i < room["teleports"].size(); i++) {
+                const Json &t = room["teleports"][i];
+                float lo[3], hi[3], to[3];
+                if (!vec3(t["min"], lo) || !vec3(t["max"], hi) || !vec3(t["to"], to)) { err = "a teleport needs min, max and to"; return false; }
+                char e[300];
+                std::snprintf(e, sizeof e, "  {lo = {%.3f, %.3f, %.3f}, hi = {%.3f, %.3f, %.3f}, to = {%.3f, %.3f, %.3f}},\n", lo[0], lo[1], lo[2],
+                              hi[0], hi[1], hi[2], to[0], to[1], to[2]);
+                tab += e;
+            }
+            std::filesystem::create_directories(g.mod() + "/../lua", ec);
+            std::ofstream lf(lp, std::ios::trunc);
+            lf << "-- Legends Studio (room builder): " << sp.map << "'s teleports - walking into a box moves the player (a Source map's\n"
+               << "-- trigger_teleport). Made again on every room build from its room file.\n"
+               << "local MAP = \"" << sp.map << "\"\nlocal BOXES = {\n" << tab << "}\n"
+               << "local wait = 0\n"
+               << "every(0.1, function()\n"
+               << "  if not game.level or game.level() ~= MAP then return end\n"
+               << "  if wait > 0 then wait = wait - 1 return end\n"
+               << "  local p = player.pos()\n"
+               << "  if not p then return end\n"
+               << "  for _, b in ipairs(BOXES) do\n"
+               << "    if p.x >= b.lo[1] and p.x <= b.hi[1] and p.y >= b.lo[2] - 0.5 and p.y <= b.hi[2] and p.z >= b.lo[3] and p.z <= b.hi[3] then\n"
+               << "      player.teleport(b.to[1], b.to[2], b.to[3])\n"
+               << "      wait = 10  -- (a second before the next: the player lands clear of the box)\n"
+               << "      return\n"
+               << "    end\n"
+               << "  end\n"
+               << "end)\n";
+            log += "  " + std::to_string(room["teleports"].size()) + " teleports: " + lp + "\n";
+        } else std::filesystem::remove(lp, ec);
+    }
     // ---- its minimap: a picture from above (mods/<mod>/minimap/<map>.png) drawn over the game's minimap there by the mod's script
     if (!g.mod().empty() && !(room.has("minimap") && room["minimap"].type == Json::Bool && !room["minimap"].b)) {
         std::vector<MinimapDoor> md;

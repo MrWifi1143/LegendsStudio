@@ -26,6 +26,7 @@ struct InteriorModel {
     std::string log;
     std::vector<std::pair<std::string, std::vector<uint8_t>>> pictures;
     std::vector<std::string> more_trmdl;                // (more models, when the file has more materials than one takes: placed with it)
+    std::vector<std::pair<std::string, std::string>> groups;  // (InteriorTextures::group_by_mesh: each model made - its glTF mesh name, .trmdl)
     Bytes probe;  // (a bake's diffuse probe: probemain_diffuse.bntx for the room's light files)  // (a bake's: name -> PNG file bytes - the light map, previews)
 };
 struct ImportScene;
@@ -45,7 +46,18 @@ struct InteriorTextures {
     // water material): file material -> {that .trmtr, its material}
     std::map<std::string, std::pair<std::string, std::string>> foreign;
     std::map<std::string, std::vector<float>> params;  // (material values set on every material: float, int or vector of 4)
+    // a model of its own per glTF mesh name (ImportPrim::mesh: a map's tiles, its props), named "<base>_<tag>_<mesh>" - each split
+    // further when it has more than per_model materials. The pictures stay shared (one texture file per material).
+    bool group_by_mesh = false;
+    // (the models' folder: "" = beside the base. A folder outside field/model/ escapes the game's "Field" LOD setting
+    // (^field/model/, 50 / 100 / 150 m - matched before a map's own), so the map's own LOD distances count; same depth as the base's)
+    std::string out_dir;
+    int distance_dither = -1;  // (EnableDistanceDither set on every material: 1 fades a model out by dithering near its culling distance)
 };
+// A big map's triangles cut into square tiles (x, z) of `size` metres, each triangle by its centre: every prim split into one per tile,
+// its mesh name "<mesh>_x<i>z<j>" (keep_mesh) or "t_x<i>z<j>" - za_interior_model's group_by_mesh then makes each tile a model of its own
+// with tight bounds, which the game leaves out when it's off screen. Returns the number of tiles.
+size_t split_tiles(ImportScene &sc, float size, bool keep_mesh);
 bool za_interior_model(Game &g, const std::string &base_trmdl, const std::string &glb, const std::string &tag,
                        InteriorModel &out, std::string &err, const BakeSettings *bake = nullptr,
                        const std::vector<BakeOccluder> *occluders = nullptr, int per_model = 64,
@@ -121,6 +133,15 @@ struct InteriorPokemon {             // wild Pokemon appearing at a spot (the ga
     float pos[3] = {0, 0, 0}, yaw = 0;
     int species = 25, form = 0, min_level = 5, max_level = 5, count = 1;
 };
+// Many copies of one model (the game's own way to place repeated props: a SceneObject with a trinity_ModelInstancerComponent
+// naming a .trins - {0 "SrtInstanceBuffer", 1 1, 2 count, 4 {0 [ubyte] a column-major 4 x 4 world matrix each}} - beside its
+// trinity_ModelComponent; the object stands at the copies' middle, field 9 {1 radius} around them all)
+struct InteriorInstancer {
+    std::string name;            // the object's name
+    std::string model, trins;    // its .trmdl and its instance file's path (the file itself: za_room_build writes it)
+    float center[3] = {0, 0, 0}, radius = 1;
+    float lod[3] = {0, 0, 0};    // (> 0: its ModelComponent's own distances, fields 5 / 6 / 7 with field 4 set - a Lumiose prop's instancer copied)
+};
 struct InteriorSpec {
     std::string map;               // new area name ("t1_lzfg")
     std::string model;             // its .trmdl (za_interior_model)
@@ -144,6 +165,12 @@ struct InteriorSpec {
     bool navmesh = false;                    // a navigation mesh over navmesh_lo..hi (x, z) at navmesh_y: people and Pokemon walk
     float navmesh_lo[2] = {0, 0}, navmesh_hi[2] = {0, 0}, navmesh_y = 0;
     Bytes navmesh_file;                      // (when made already - generated from the collision, formats/navgen.h: used as it is)
+    std::vector<InteriorInstancer> instancers;   // repeated models (a big map's props)
+    // drawing distances for the map's own models, by a regex over their paths (as the game's common_resident scene has them):
+    // trinity_ModelCullingSetting {0 name, 1 regex, 2 metres} - a model farther than that isn't drawn;
+    // trinity_ModelLodSetting {0 name, 1 regex, 2 [3 metres]} - where a model's lower levels of detail take over
+    std::vector<std::pair<std::string, float>> culls;
+    std::vector<std::pair<std::string, std::array<float, 3>>> lods;
 };
 // (the spawner object names a map's npcs get: "spawner_lz_<map>_<i>", their NPC ids "npc_lz_<map>_<i>")
 std::string za_npc_object(const std::string &map, size_t i);

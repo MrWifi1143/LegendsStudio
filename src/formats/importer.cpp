@@ -336,9 +336,12 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
                 if (name_key(m.shapes[s].name) == k || (!m.shapes[s].mesh_name.empty() && name_key(m.shapes[s].mesh_name) == k)) { dst = s; break; }
             to[dst].push_back(&p);
         }
+        size_t filled = 0;
+        for (size_t si = 0; si < m.shapes.size(); si++) filled += !to[si].empty();
         for (size_t si = 0; si < m.shapes.size(); si++) {
             Shape &s = m.shapes[si];
             if (to[si].empty() && opt.keep_unmatched) continue;
+            if (to[si].empty() && opt.new_parts && opt.drop_unused && filled) { s.dropped = true; continue; }  // (an emptied shape: out)
             // the parts' triangles: imported primitives by material name
             std::vector<std::vector<uint32_t>> part_idx(s.parts.size());
             std::vector<std::vector<float>> data(s.attrs.size());
@@ -391,8 +394,14 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             if (!skinned_shape && !to[si].empty() && std::any_of(to[si].begin(), to[si].end(), [](const Prepared *p) { return !p->joints.empty(); }))
                 out.notes.push_back(s.name + " has no skin weights in the game: its imported weights were left out");
             // parts nothing went to (and emptied shapes) keep one degenerate triangle, so their records stay valid
+            if (opt.new_parts && opt.drop_unused) {  // (parts nothing went to: out of the mesh - at least one kept)
+                size_t used = 0;
+                for (size_t k = 0; k < s.parts.size(); k++) used += !part_idx[k].empty();
+                for (size_t k = 0; k < s.parts.size() && used; k++)
+                    if (part_idx[k].empty() && !s.parts[k].added) s.parts[k].dropped = true;
+            }
             for (size_t k = 0; k < s.parts.size(); k++)
-                if (part_idx[k].empty()) {
+                if (part_idx[k].empty() && !s.parts[k].dropped) {
                     if (!nv) {
                         for (size_t a = 0; a < s.attrs.size(); a++) {
                             float x[4] = {0, 0, 0, s.attrs[a].kind == 8 ? 0.0f : 0.0f};
@@ -418,7 +427,7 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
         if (li == 0) {  // the model's own bounds from its most detailed mesh
             float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
             for (const Shape &s : m.shapes)
-                if (const std::vector<float> *pos = s.find(1))
+                if (const std::vector<float> *pos = s.dropped ? nullptr : s.find(1))
                     for (uint32_t v = 0; v < s.nverts; v++)
                         for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], (*pos)[v * 4 + c]), hi[c] = std::max(hi[c], (*pos)[v * 4 + c]);
             if (lo[0] <= hi[0]) {

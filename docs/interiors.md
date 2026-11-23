@@ -115,6 +115,37 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 - Runtime merges (ZARecomp `runtime/modmerge.c`): the map rows, door scenes, place names, spawner / encounter / item ball /
   transform tables and the people's talk, so several room mods work together.
 
+## Big maps (tiles, drawing distances, instancing, levels of detail)
+
+A map merged into a few huge models is drawn whole every frame (a converted Source map with 13,206 props, 14 M triangles: 10 fps,
+GPU ~97 ms). Room file keys for big maps (all of them: GPU ~3 ms on the same map, the 60 fps cap):
+
+- `"tiles": 64` or `{"size": 64, "meshes": true}`: the model's triangles cut into square tiles (x, z) by each triangle's centre, each
+  tile a model of its own (with `meshes`: per glTF mesh name too) - the game leaves out models whose bounds are off screen.
+- `"cull": {"<mesh name prefix>": metres}`: models of those meshes aren't drawn farther away - a `trinity_ModelCullingSetting` (a regex
+  over model paths and a distance, as the game's `common_resident` scene has them: 65 / 100 / 130 / 250 m) in the map's own scene.
+  Checked in game: it counts per copy and per tile; the Detail draw distance setting scales it (x4 at most).
+- `"instances": {"models": "<props.glb>", "placements": "<json>", "tile": 0, "fade_scale": 1, "lod": [0.25, 0.5, 0.75]}`: repeated
+  models placed by the game's own instancing (a SceneObject with `trinity_ModelInstancerComponent` naming a `.trins`: `{0
+  "SrtInstanceBuffer", 1 1, 2 count, 4 {0 [ubyte]: column-major 4 x 4 world matrices}}`, the object at the copies' middle, field 9
+  their radius - copied from a Lumiose plant's). `props.glb`: a mesh per model in its own space; `"<mesh>#lod<k>"` meshes are its
+  lower levels of detail. Placements: `{"instances": [{"model": "<mesh>", "m": [16 floats], "fade": metres}]}`. Each model per
+  distance band (`f<metres>`) is a model of its own with a culling setting; `tile` 0 = one instancer per model (the game culls and
+  picks the level of detail per copy). **Limit**: every instancer's materials take slots of a fixed GPU buffer pool - 2,980 instancers
+  (128 m tiles) aborted the load, 1,421 loaded; 907 tile models aborted it too (the 4 GB game heap), 350 loaded.
+- Levels of detail: the model's `.trmdl` lists its LOD meshes (`{1 [meshes], 4 [{0 [{0 index}], 1 "Custom"}]}`), switched at a
+  `trinity_ModelLodSetting` per band (`lod` x its distance). The game's own "Field" setting (`^field/model/`, 50 / 100 / 150 m) is
+  matched first, so a tiled / instanced map's models go to a folder of their own: `field/lzmdl/<the base's folders>/<map>/`
+  (`"model_dir"` sets another; textures the models don't write are pointed back with `../`). In game: Source LOD 0 near and its
+  lowest far cost the same GPU time as the lowest everywhere (3 ms); under `field/model/` (Field's 50 m) it was 44 ms.
+- `"distance_dither": true`: EnableDistanceDither on every material (the game's props fade out by dithering).
+- Every room model now leaves out the base's parts and shapes nothing went to (each was an empty draw call) and the base's
+  materials no part uses.
+- `"teleports": [{"min", "max", "to"}]`: boxes that move the player (a Source trigger_teleport): the mod's `lua/lz_tp_<map>.lua`.
+
+gmod2studio (internal): `--split instance --prop-lod 0 --prop-lods` writes `<map>_world.glb` + `<map>_props.glb` / `.json` and a room
+file with all of the above (fade distances from the sprp lump, else the map's farz).
+
 ## Materials
 
 A room model's materials are copies of the base interior's (`formats/interior.cpp` `trmtr_clone`): an opaque glTF material

@@ -35,6 +35,7 @@ struct ImportOptions {
     // a material no part of the shape uses gets a part of its own (its triangles drawn with that material - the
     // .trmtr must have it: interior.h clones the base's materials for a room's), instead of going to the first part
     bool new_parts = false;
+    bool drop_unused = false;  // (with new_parts: the shape's own parts nothing went to left out of the mesh, not kept as an empty draw)
     bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks
                             // cleared, normal maps flat and occlusion white: those were painted for the game's uvs)
 };

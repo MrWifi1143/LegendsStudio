@@ -185,6 +185,7 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
     msh = m.msh;
     std::vector<fb::NodeP> bufs;
     for (const Shape &s : m.shapes) {
+        if (s.dropped) continue;  // (its buffers left out - the .trmsh's shape list is rebuilt below)
         uint32_t maxi = 0;
         for (uint32_t i : s.idx) maxi = std::max(maxi, i);
         if (!s.idx.empty() && maxi >= s.nverts) { err = s.name + ": an index past the vertices"; return false; }
@@ -213,7 +214,7 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
         }
         // the .trmsh values: parts, bounds, sphere, influence sums
         for (const ShapePart &p : s.parts) {
-            if (p.added) continue;  // (written below, with the .trmsh rebuilt)
+            if (p.added || p.dropped) continue;  // (written below, with the .trmsh rebuilt)
             if (p.first && p.at_first < 0) { err = s.name + ": part " + p.material + " can't move (its start isn't stored)"; return false; }
             put(msh, p.at_first, &p.first, 4);
             put(msh, p.at_count, &p.count, 4);
@@ -279,8 +280,10 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
     }
     bool added = false;  // (parts of new materials: each a copy of its shape's first part, with its own material / range)
     for (const Shape &s : m.shapes)
-        for (const ShapePart &p : s.parts) added |= p.added;
-    if (rebuild || added) {
+        for (const ShapePart &p : s.parts) added |= p.added || p.dropped;
+    bool shapes_dropped = false;
+    for (const Shape &s : m.shapes) shapes_dropped |= s.dropped;
+    if (rebuild || added || shapes_dropped) {
         fb::Table mr = fb::Table::root(fb::Buf{msh.data(), msh.size()});
         fb::NodeP r = fb::raw_read(mr, trmsh_shape());
         fb::Field *shapes = fb::raw_field(*r, 1);
@@ -290,6 +293,16 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
             fb::Field *pf = fb::raw_field(*shapes->tables[si], 4);
             if (!pf || pf->tables.empty()) continue;
             fb::NodeP first = pf->tables[0];
+            {  // (dropped parts out: the file's own parts come first, in order)
+                std::vector<fb::NodeP> keep;
+                size_t own = 0;
+                for (const ShapePart &p : s.parts) {
+                    if (p.added) continue;
+                    if (own < pf->tables.size() && !p.dropped) keep.push_back(pf->tables[own]);
+                    own++;
+                }
+                pf->tables = std::move(keep);
+            }
             for (const ShapePart &p : s.parts) {
                 if (!p.added) continue;
                 fb::NodeP n = std::make_shared<fb::WNode>(*first);
@@ -301,7 +314,9 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
                 fb::raw_set(*n, c), fb::raw_set(*n, f0), fb::raw_set(*n, st);
                 pf->tables.push_back(n);
             }
-            if (pf->tables.size() != s.parts.size()) { err = m.msh_path + ": " + s.name + "'s parts don't add up"; return false; }
+            size_t kept = 0;
+            for (const ShapePart &p : s.parts) kept += !p.dropped;
+            if (pf->tables.size() != kept) { err = m.msh_path + ": " + s.name + "'s parts don't add up"; return false; }
         }
         for (size_t si = 0; si < m.shapes.size(); si++) {
             if (lists[si].empty()) continue;
@@ -314,6 +329,12 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
             fb::Field f;
             f.kind = fb::Field::Tables, f.id = 10, f.tables = std::move(infl);
             fb::raw_set(*shapes->tables[si], f);
+        }
+        if (shapes_dropped) {  // (the shapes left out: out of the list, as their buffers are)
+            std::vector<fb::NodeP> keep;
+            for (size_t si = 0; si < m.shapes.size(); si++)
+                if (!m.shapes[si].dropped) keep.push_back(shapes->tables[si]);
+            shapes->tables = std::move(keep);
         }
         msh = fb::build(*r);
     }
