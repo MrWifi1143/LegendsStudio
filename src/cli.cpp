@@ -1716,6 +1716,7 @@ int main(int argc, char **argv) {
             else if (auto x3 = val("climb=")) ag.climb = (float)std::atof(x3);
             else if (auto x4 = val("slope=")) ag.slope = (float)std::atof(x4);
             else if (auto x5 = val("cell=")) ag.cell = (float)std::atof(x5);
+            else if (auto xe = val("edge=")) ag.max_edge = (float)std::atof(xe);
             else if (auto x6 = val("scale=")) scale = (float)std::atof(x6);
             else if (auto x7 = val("obj=")) objf = x7;
             else if (auto x8 = val("local=")) local = x8;
@@ -2032,7 +2033,8 @@ int main(int argc, char **argv) {
         // doors: a way in standing in the outside area at x y z facing yaw, and the way out standing where the studio's own does
         // (its navmesh places the player: the room is moved so that its exit point - exit=, in the glTF's frame, the player
         // coming out facing +x - lands there). The area's navmesh is generated from the collision (walls and obstacles cut out,
-        // slopes and steps followed; navagent=radius,height,climb,slope), nav=rect: the old one rectangle
+        // slopes and steps followed; navagent=radius,height,climb,slope), nav=rect: the old one rectangle. Stairs get ramps laid on
+        // their step edges in the collision (the player doesn't step up 0.25 m risers; ramps=0: none)
         if (g.kind() != GameKind::Arceus) { std::fprintf(stderr, "plainterior: Arceus only (Z-A: interior)\n"); return 1; }
         if (g.mod().empty()) { std::fprintf(stderr, "plainterior needs --mod\n"); return 1; }
         g.names().load_list(names_default_pla());
@@ -2041,7 +2043,7 @@ int main(int argc, char **argv) {
         float in[4] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8])};
         std::string outside = "ha_area00", place, tag = area.rfind("ha_", 0) == 0 ? area.substr(3) : area;
         float ex[3] = {0, 0, 0};
-        bool navrect_only = false;
+        bool navrect_only = false, stair_ramps = true;
         NavAgent ag;
         std::string navobj;
         for (int k = a + 9; k < argc; k++) {
@@ -2051,6 +2053,7 @@ int main(int argc, char **argv) {
             else if (o.rfind("name=", 0) == 0) place = o.substr(5);
             else if (o.rfind("tag=", 0) == 0) tag = o.substr(4);
             else if (o == "nav=rect") navrect_only = true;  // (the old one-rectangle navmesh)
+            else if (o == "ramps=0") stair_ramps = false;   // (no ramps over stairs in the collision)
             else if (o.rfind("navobj=", 0) == 0) navobj = o.substr(7);  // (an OBJ of the navmesh, to look at)
             else if (o.rfind("navagent=", 0) == 0) std::sscanf(o.c_str() + 9, "%f,%f,%f,%f", &ag.radius, &ag.height, &ag.climb, &ag.slope);
             else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
@@ -2083,6 +2086,18 @@ int main(int argc, char **argv) {
                 t.mat = mi;
                 tris.push_back(t);
             }
+        }
+        if (stair_ramps) {  // (the player doesn't step up stairs in Arceus: ramps laid on their step edges, in the collision only)
+            std::vector<float> flat, rp;
+            for (auto &t : tris) for (auto &v : t.p) flat.insert(flat.end(), v, v + 3);
+            int cells = 0;
+            navgen_step_ramps(flat, ag.climb, 30.f, 0.1f, rp, cells);
+            for (size_t i = 0; i + 8 < rp.size(); i += 9) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = rp[i + 3 * j + q];
+                tris.push_back(t);
+            }
+            if (cells) std::printf("  stair ramps: %d grid cells lifted (%zu triangles added to the collision)\n", cells, rp.size() / 9);
         }
         HkCol hc;
         Bytes tpl, colfile;

@@ -1077,6 +1077,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         NavAgent ag;
         ag.radius = (float)nvj["radius"].number(ag.radius), ag.height = (float)nvj["height"].number(ag.height);
         ag.climb = (float)nvj["climb"].number(ag.climb), ag.slope = (float)nvj["slope"].number(ag.slope), ag.cell = (float)nvj["cell"].number(0);
+        ag.max_edge = (float)nvj["edge"].number(ag.max_edge);
         for (const auto &bx : sp.boxes) navgen_box(bx, ni.tris);
         if (nvj["mesh"].type == Json::Str && !navgen_load(rel_to(dir, nvj["mesh"].string()), 1.f, ni.tris, err)) { err = "navmesh mesh: " + err; return false; }
         // seeds: where people come in and stand - only the floor reached from them is kept (not box tops, the sky's roof...)

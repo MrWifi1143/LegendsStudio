@@ -94,7 +94,7 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 - **Wild Pokemon**: a spawner box with an encounter of its own (species, form, levels, how many).
 - **navmesh**: `"auto"` (or `{"auto": true, ...}`) generates it from the room's collision - its boxes, the solid props' boxes
   and an optional `"mesh": "<.glb/.obj/.trcol>"` - as Hammer makes a Source map's nav (see *Navigation meshes* below):
-  walls, counters and tables cut out, slopes and steps followed. Options: `radius` (0.3), `height` (1.8), `climb` (0.4),
+  walls, counters and tables cut out, slopes and steps followed. Options: `radius` (0.1, as the games' own: their runtime keeps each character off the edges by its size), `height` (1.8), `climb` (0.4),
   `slope` (45), `cell` (voxel size, 0.1 m for a room), `seeds` ([[x, y, z]...]: only the floor reached from these is kept;
   default the player's arrival, the people and the Pokemon), `clip` ({min, max}), `obj` (an OBJ of it, to look at).
   The older `true` fits the game's one-face arena navmesh to the floor; `{"min": [x, z], "max": [x, z], "y": 0}` a rectangle.
