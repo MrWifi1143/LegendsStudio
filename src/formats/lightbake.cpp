@@ -564,7 +564,8 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                 V3 w = dv * (1 / d);
                 float c = dot(n, w);
                 if (c <= 0 || dot(ng, w) <= -0.2f) break;
-                float att = 1 / std::max(d2, L.radius * L.radius + 1e-4f);
+                float den = L.atten[0] + L.atten[1] * d + L.atten[2] * d2;
+                float att = 1 / std::max(den, L.atten[2] * L.radius * L.radius + 1e-4f);
                 if (L.range > 0) {
                     float f = d / L.range;
                     if (f >= 1) break;
@@ -799,6 +800,23 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     // ---- 6. the maps: dilated over the whole atlas (BC6H blocks and filtering see no black)
     for (size_t i = 0; i < NT; i++) cur[i] = dir[i] + ind[i];
     std::vector<V3> d1 = lights_only;
+    {  // the floors' light (texels facing up): what the exposure is judged by, and "auto" sets it
+        std::vector<float> fl;
+        for (size_t i = 0; i < NT; i++)
+            if (valid[i] && tx[i].n[1] > 0.7f) fl.push_back(lum(cur[i]));
+        if (!fl.empty()) {
+            std::sort(fl.begin(), fl.end());
+            auto pc = [&](float q) { return fl[std::min(fl.size() - 1, (size_t)(q * (float)fl.size()))]; };
+            float k = 1;
+            if (s.auto_exposure && pc(0.5f) > 1e-6f) {
+                k = s.exposure_target / pc(0.5f);
+                for (size_t i = 0; i < NT; i++) cur[i] = cur[i] * k, d1[i] = d1[i] * k;
+            }
+            std::snprintf(lb, sizeof lb, "floors (%zu texels facing up): light p10 %.3f, median %.3f, p90 %.3f%s\n", fl.size(), pc(0.1f) * k,
+                          pc(0.5f) * k, pc(0.9f) * k, s.auto_exposure ? (" (auto exposure x" + std::to_string(k * s.exposure) + ")").c_str() : "");
+            out.log += lb;
+        }
+    }
     dilate(cur, valid, 64), dilate(d1, valid, 64);
     out.l0.resize(NT * 3), out.l1.resize(NT * 3);
     double mean[3] = {0, 0, 0};
@@ -1023,12 +1041,16 @@ bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err) {
         v3(l["dir"], L.dir), v3(l["color"], L.color);
         L.intensity = (float)l["intensity"].number(L.intensity), L.radius = (float)l["radius"].number(L.radius);
         L.range = (float)l["range"].number(0), L.cone = (float)l["cone"].number(45), L.cone_inner = (float)l["cone_inner"].number(L.cone * 0.7);
+        v3(l["atten"], L.atten);
         s.lights.push_back(L);
     }
     s.density = (float)j["density"].number(s.density), s.max_size = j["max_size"].integer(s.max_size);
     s.bounces = j["bounces"].integer(s.bounces), s.samples = j["samples"].integer(s.samples), s.light_samples = j["light_samples"].integer(s.light_samples);
     v3(j["sky"], s.sky);
-    s.exposure = (float)j["exposure"].number(s.exposure), s.emissive = (float)j["emissive"].number(s.emissive);
+    if (j["exposure"].type == Json::Str) s.auto_exposure = j["exposure"].string() == "auto";
+    else s.exposure = (float)j["exposure"].number(s.exposure);
+    s.exposure_target = (float)j["exposure_target"].number(s.exposure_target);
+    s.emissive = (float)j["emissive"].number(s.emissive);
     s.albedo_scale = (float)j["albedo"].number(s.albedo_scale), s.layer1 = (float)j["layer1"].number(s.layer1);
     if (j.has("denoise")) s.denoise = j["denoise"].b;
     if (j.has("probe")) s.probe = j["probe"].b;

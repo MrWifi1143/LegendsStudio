@@ -31,6 +31,8 @@ struct BakeLight {
                                  // to about 1, the game's own interiors' level); sun: the irradiance it gives (x pi)
     float radius = 0.1f;         // soft shadows: the light's size (sun: its angular radius in degrees)
     float range = 0;             // (> 0: fades to nothing there)
+    float atten[3] = {0, 0, 1};  // point / spot falloff: E = intensity x cos / (c + l d + q d^2), d in metres (Source's
+                                 // _constant/_linear/_quadratic_attn, _fifty_percent_distance - converted: gmod2studio)
     float cone = 45, cone_inner = 30;  // spot: outer / inner half-angles (degrees)
 };
 
@@ -45,6 +47,8 @@ struct BakeSettings {
     int light_samples = 24;      // shadow rays per light per texel (soft shadows)
     float sky[3] = {0, 0, 0};    // sky radiance (rays leaving the room)
     float exposure = 1;          // everything scaled
+    bool auto_exposure = false;  // ("exposure": "auto") scaled so the floors' median light (texels facing up) is exposure_target
+    float exposure_target = 0.45f;  // (the game's own rooms: light maps 0.3-0.6 - outdoor maps want about half)
     float emissive = 1;          // emissive materials' strength (glTF emissiveFactor x strength)
     std::map<std::string, std::array<float, 3>> emissive_materials;  // (more: material name -> radiance)
     float albedo_scale = 1;      // the bounce colour: base colour x this (clamped 0.95)

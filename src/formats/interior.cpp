@@ -1530,7 +1530,11 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     }
     // ---- its own light (the copied row's light files, edited: brightness, tint, any value) - light/env/<name>/<name>.trlgt
     const Json &lj = room["light"];
-    if (lj.type == Json::Obj || !room_probe.empty()) {  // (a bake's probe needs light files of the room's own)
+    // (an outdoor map on the game's clock - "time": "clock" - keeps its empty lightFile_p1: light files of its own made from
+    // env_interior_24h for the bake's probe turned its sky black (gm_construct, checked in game); its people take the clock's light)
+    bool clock = st["time"].type == Json::Str && st["time"].string() == "clock";
+    if (clock && lj.type != Json::Obj && !room_probe.empty()) log += "  (an outdoor map on the clock: the bake's probe left out, the sky kept)\n";
+    if (lj.type == Json::Obj || (!room_probe.empty() && !clock)) {  // (a bake's probe needs light files of the room's own)
         for (int slot = 1; slot <= 2; slot++) {
             std::string key = "p" + std::to_string(slot), base = lj.has(key) ? lj[key].string() : slot == 1 ? "env_interior_24h" : "env_t1_i003";
             if (base.empty()) continue;

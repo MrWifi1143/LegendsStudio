@@ -184,11 +184,21 @@ of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" 
   files, so people in the room take its tint. Pictures of the bake go to `rooms/<map>_bake/` (the map, previews).
 - **Keys**: `lights` [{`type` point / spot / sun, `pos`, `dir`, `color`, `intensity` (point / spot: E = intensity x
   cos / d^2 - 9 is a ceiling lamp 2.5 m up lighting the floor at the game's level; sun: the light on a face turned to
-  it), `radius` (soft shadows; sun: angular radius in degrees), `range`, `cone` / `cone_inner`}], `sky` (radiance of
+  it), `radius` (soft shadows; sun: angular radius in degrees), `range`, `cone` / `cone_inner`, `atten` [c, l, q]: falloff
+  1 / (c + l d + q d^2) in metres, default [0, 0, 1]}], `sky` (radiance of
   rays leaving the room), `emissive_materials` {material: [r, g, b]} (glTF emissive factors count too, x `emissive`),
   `density` (texels per metre, 12), `max_size` (2048), `focus` {`min`, `max`, `outside`: density factor outside the box
   - for big outdoor maps}, `bounces` (3), `samples` (rays per texel per bounce, 256), `light_samples` (24), `exposure`,
   `albedo`, `layer1`, `probe` / `probe_level`, `cast_shadows`, `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
+  `"exposure": "auto"` scales the bake so the floors' median light (texels facing up) is `exposure_target` (0.45); the
+  log always gives the floors' p10 / median / p90 (compare: the game's rooms 0.3-0.6).
+- **Source maps** (gmod2studio, internal): its `lights.json` converts each light as VRAD bakes it (brightness / 255 x the
+  colour's linear value, attenuation keys normalized at 100 units, `_fifty_percent_distance`, HDR values) and x 0.5 for
+  Z-A. Checked against Valve's own baked luxels (`valve_light.json`): gm_construct's sun + sky give its sunlit floor (1.64
+  vs Valve's 1.60), gm_flatgrass 1.14 vs 1.14; lamps land at 0.93-1.3 x Valve's luxel under them. In game, x 1 and x 0.5
+  look alike where the game adapts its exposure; x 1 blew out gm_construct's white room.
+- An outdoor map on the game's clock (`"time": "clock"`) keeps its empty `lightFile_p1`: the bake's probe (light files
+  copied from env_interior_24h) turned its sky black; people there take the clock's light.
 - **CLI**: `lightbake <model.glb> <bake.json> <out dir>` bakes on its own (`lightmap0.png`, `lightmap1.png`,
   `lightmap.bntx`, previews); `lightmapinfo <file.bntx> [prefix]` shows a light map's layers (PNG + PFM) and how well
   our encoder keeps it. A 12 x 10 m room bakes in about 2 s on 24 threads; gm_flatgrass (780 m, 16 texels/m in a
