@@ -5,9 +5,10 @@ the limits: `testout/interiors/RESEARCH.md` in the workspace (not in this repo).
 (`formats/interior.h`), all into a mod (`--mod <mods/<name>/romfs>`):
 
 1. `interiormodel <static field model.trmdl> <in.glb> <tag>` - the geometry as a model of the map's own, beside the base
-   model (`<name>_<tag>.trmdl/.trmsh/.trmbf/.trmtr` + textures `<tag>_*.bntx`). glTF materials named after the base's
-   materials go to their parts (field/model/t1/t1_i/t1_i003/t1_i003.trmdl has 8 opaque ones: floor01/02, wall01-04,
-   obj01, symbol01). Baked light maps are switched off (the map's own light lights it) unless a bake file is given:
+   model (`<name>_<tag>.trmdl/.trmsh/.trmbf/.trmtr` + textures `<tag>_*.bntx`). Any number of materials: each glTF
+   material becomes a material of its own (see *Materials* below); one named after a base material
+   (field/model/t1/t1_i/t1_i003/t1_i003.trmdl: floor01/02, wall01-04, obj01, symbol01...) goes to that one's part.
+   Baked light maps are switched off (the map's own light lights it) unless a bake file is given:
    `interiormodel <base> <in.glb> <tag> <bake.json>` bakes the room's light into a light map of its own (below).
 2. `sceneareaadd <map> <copy of> [areaInfo field=value...]` - the map registered in
    `world/ik_data/field/area/field_scene_area/field_scene_area_array.bin` (without a row, a door to it fades out and
@@ -86,9 +87,12 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 }
 ```
 
-- **Model**: any material names - each of up to 8 materials gets one of the base interior's (t1_i003) opaque slots and
-  its own textures (the glTF base colour picture, PNG). Light maps are turned off and the room's light lights it - or,
-  with `"bake"`, the light is baked into a light map of the room's own (see Baked light).
+- **Model**: any material names, any number of them (see *Materials*) - each with its own textures (the glTF base
+  colour picture, PNG; or its base colour factor). Light maps are turned off and the room's light lights it - or, with
+  `"bake"`, the light is baked into a light map of the room's own (see Baked light). `"textures": {"max": 1024,
+  "budget_mb": 512, "bc7": true}`: the pictures' largest side, halved further while all of them would pass the budget,
+  stored as BC7 (our encoder) or RGBA8. `"model_materials": 64`: materials per model (more: the room is split into
+  several models placed together).
 - **Doors** are triggers; `model` places one of the game's door props at the door (`za_door_models`: Hotel Z's elevator
   door, a plain interior door, the sewers' shutter, the passage gate wings). Entrances go into any map's door scene (other
   maps' doors, the lobby of Hotel Z...); `doors` lead to other new rooms (both rooms list their side).
@@ -110,6 +114,26 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
 - The mod's `maps.ini` gets where to stand outside each room's door (saves made inside a room whose mod is gone load there).
 - Runtime merges (ZARecomp `runtime/modmerge.c`): the map rows, door scenes, place names, spawner / encounter / item ball /
   transform tables and the people's talk, so several room mods work together.
+
+## Materials
+
+A room model's materials are copies of the base interior's (`formats/interior.cpp` `trmtr_clone`): an opaque glTF material
+becomes a copy of `t1_i003_floor01` (Standard shader, normal / roughness / metal / occlusion maps, light map on UV 2), a
+`MASK` or `BLEND` one a copy of `t1_i003_plant02_alp01` (alpha tested, DiscardValue 0.5: leaves and fences as cut-outs;
+BLEND is drawn as a cut-out too), named `<tag>_<n>_<glTF name>`. The `.trmtr` is written again with the copies (fb/raw),
+the mesh gets a part per material (`ImportOptions::new_parts`: a copy of the shape's first part with its own material and
+index range), and each material gets its own textures: the picture as BaseColorMap, flat normal / roughness / metal /
+emission / occlusion maps shared by the room, and the baked light map when there is one.
+
+- **The game keeps textures by the name inside the BNTX**, not by the file: copies of one template texture all showed
+  whichever was loaded first (every copied material drew `t1_i003_floor01`'s triangle tiles, checked in game). Every
+  texture Studio writes gets a name of its own (`bntx_rename`, `bntx_unique_name`: same length, the last 4 characters
+  kept, the rest a hash of its path - the dictionary's bit index worked out again).
+- **No material limit was found**: the game's own models have at most 102 materials in a `.trmtr` (sky_t4) and 77 parts in
+  a shape (`mtrstats`); a room is split into models of `model_materials` (64) materials each, placed together (the
+  scene's extra model objects; the minimap merges them). Checked in game: gm_construct 48 materials (one model),
+  gm_gmall_2 with its props 3848 materials in 61 models, 7 M triangles - every surface textured, leaves cut out.
+- Big maps: the texture budget halves the pictures (gm_gmall_2: 3848 pictures at 256 px, 231 MB BC7).
 
 ## Navigation meshes
 

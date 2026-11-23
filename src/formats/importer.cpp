@@ -345,8 +345,13 @@ bool import_model(Game &g, const std::string &trmdl, const ImportScene &in, cons
             uint32_t nv = 0;
             bool skinned_shape = s.find(7) && s.find(8);
             for (const Prepared *p : to[si]) {
-                size_t part = 0;
+                size_t part = s.parts.size();
                 for (size_t k = 0; k < s.parts.size(); k++) if (s.parts[k].material == p->p->material) { part = k; break; }
+                if (part == s.parts.size() && opt.new_parts && !s.parts.empty()) {
+                    ShapePart np;
+                    np.material = p->p->material, np.added = true;
+                    s.parts.push_back(np), part_idx.emplace_back();
+                } else if (part == s.parts.size()) part = 0;
                 if (li == 0 && part < s.parts.size()) used_materials.emplace(s.parts[part].material, p->p->material);
                 for (uint32_t x : p->p->idx) part_idx[part].push_back(nv + x);
                 size_t pv = p->p->verts();

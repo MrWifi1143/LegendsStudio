@@ -213,6 +213,7 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
         }
         // the .trmsh values: parts, bounds, sphere, influence sums
         for (const ShapePart &p : s.parts) {
+            if (p.added) continue;  // (written below, with the .trmsh rebuilt)
             if (p.first && p.at_first < 0) { err = s.name + ": part " + p.material + " can't move (its start isn't stored)"; return false; }
             put(msh, p.at_first, &p.first, 4);
             put(msh, p.at_count, &p.count, 4);
@@ -276,11 +277,32 @@ bool write_mesh(const MeshFile &m, Bytes &msh, Bytes &mbf, std::string &err) {
         }
         std::stable_sort(lists[si].begin(), lists[si].end(), [](auto &a, auto &b) { return a.second > b.second; });
     }
-    if (rebuild) {
+    bool added = false;  // (parts of new materials: each a copy of its shape's first part, with its own material / range)
+    for (const Shape &s : m.shapes)
+        for (const ShapePart &p : s.parts) added |= p.added;
+    if (rebuild || added) {
         fb::Table mr = fb::Table::root(fb::Buf{msh.data(), msh.size()});
         fb::NodeP r = fb::raw_read(mr, trmsh_shape());
         fb::Field *shapes = fb::raw_field(*r, 1);
         if (!shapes || shapes->tables.size() != m.shapes.size()) { err = m.msh_path + ": its shapes changed"; return false; }
+        for (size_t si = 0; si < m.shapes.size() && added; si++) {
+            const Shape &s = m.shapes[si];
+            fb::Field *pf = fb::raw_field(*shapes->tables[si], 4);
+            if (!pf || pf->tables.empty()) continue;
+            fb::NodeP first = pf->tables[0];
+            for (const ShapePart &p : s.parts) {
+                if (!p.added) continue;
+                fb::NodeP n = std::make_shared<fb::WNode>(*first);
+                fb::Field c, f0, st;
+                c.kind = f0.kind = fb::Field::Scalar, c.align = f0.align = 4;
+                c.id = 0, c.raw.resize(4), std::memcpy(c.raw.data(), &p.count, 4);
+                f0.id = 1, f0.raw.resize(4), std::memcpy(f0.raw.data(), &p.first, 4);
+                st.kind = fb::Field::String, st.id = 3, st.str = p.material;
+                fb::raw_set(*n, c), fb::raw_set(*n, f0), fb::raw_set(*n, st);
+                pf->tables.push_back(n);
+            }
+            if (pf->tables.size() != s.parts.size()) { err = m.msh_path + ": " + s.name + "'s parts don't add up"; return false; }
+        }
         for (size_t si = 0; si < m.shapes.size(); si++) {
             if (lists[si].empty()) continue;
             std::vector<fb::NodeP> infl;

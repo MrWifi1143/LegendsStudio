@@ -732,6 +732,9 @@ static void read_rig(GltfFile &gf, GltfRig &rig) {
         for (size_t k = 0; k < 4 && bf.size() >= 4; k++) ml.base[k] = (float)bf[k].number(1);
         float es = (float)mt["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].number(1);
         for (size_t k = 0; k < 3 && ef.size() >= 3; k++) ml.emissive[k] = (float)ef[k].number(0) * es;
+        const std::string am = mt["alphaMode"].string();
+        ml.alpha = am == "MASK" ? 1 : am == "BLEND" ? 2 : 0;
+        ml.cutoff = (float)mt["alphaCutoff"].number(0.5);
         rig.material_light.push_back(ml);
     }
 }

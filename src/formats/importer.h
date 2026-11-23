@@ -32,6 +32,9 @@ struct ImportOptions {
     bool no_new_part = false;       // (Arceus: refuse instead of giving such a part a skeleton of its own)
     int flat_new = -1;      // new bones only right under the game's own bones (1), chained as in the file (0), -1: as the
                             // game needs it - flat in Arceus (it poses new-under-new bones wrongly), chained in Z-A
+    // a material no part of the shape uses gets a part of its own (its triangles drawn with that material - the
+    // .trmtr must have it: interior.h clones the base's materials for a room's), instead of going to the first part
+    bool new_parts = false;
     bool textures = false;  // the file's base colour images (PNG) as the materials' colour maps (their layer masks
                             // cleared, normal maps flat and occlusion white: those were painted for the game's uvs)
 };

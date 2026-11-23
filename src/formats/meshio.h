@@ -23,6 +23,7 @@ struct ShapePart {
     uint32_t first = 0, count = 0;
     std::string material;
     int64_t at_first = -1, at_count = -1;  // byte offsets in the .trmsh (-1: absent, i.e. 0)
+    bool added = false;                    // (a new part: write_mesh rebuilds the .trmsh with it, a copy of the shape's first)
 };
 
 struct Influence {

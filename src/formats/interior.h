@@ -1,10 +1,12 @@
 // Interiors (Z-A): a new map's own model, made from an existing static field model and a glTF / GLB.
 //   za_interior_model: the base's .trmdl / .trmsh / .trmbf / .trmtr copied beside it as "<name>_<tag>.<ext>" (a model folder of
 //   its own is avoided: outfits found one hangs the load), the file's geometry imported over the copy (formats/importer.h:
-//   a glTF material named as one of the base's materials goes to that material's part), and every material that got a
-//   picture re-textured with files of its own: the PNG as its colour map, a flat normal map, plain roughness / metal /
-//   emission / occlusion, and its baked light map turned off (EnableLightMap False: the light maps are texture arrays, and
-//   the scene's own light then lights it) - the base's own textures are never written.
+//   a glTF material named as one of the base's materials goes to that material's part, any other gets a copy of a base
+//   material and a part of its own - docs/interiors.md "Materials"; more than per_model of them: several models), and every
+//   material that got a picture re-textured with files of its own (each texture named apart inside its BNTX: the game keeps
+//   textures by that name): the PNG as its colour map, a flat normal map, plain roughness / metal / emission / occlusion,
+//   and its baked light map turned off (EnableLightMap False: the light maps are texture arrays, and the scene's own light
+//   then lights it) unless the light is baked - the base's own textures are never written.
 //   See docs/interiors.md for the rest of a new interior (the area scene, its doors, collision).
 #pragma once
 #include <string>
@@ -22,6 +24,7 @@ struct InteriorModel {
     std::string trmdl;                                  // the new model's path
     std::string log;
     std::vector<std::pair<std::string, std::vector<uint8_t>>> pictures;
+    std::vector<std::string> more_trmdl;                // (more models, when the file has more materials than one takes: placed with it)
     Bytes probe;  // (a bake's diffuse probe: probemain_diffuse.bntx for the room's light files)  // (a bake's: name -> PNG file bytes - the light map, previews)
 };
 struct ImportScene;
@@ -31,9 +34,17 @@ bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &e
 // it (otherwise light maps are turned off); occluders: the props standing in the room (they cast shadows)
 struct BakeSettings;
 struct BakeOccluder;
+// the room's pictures in the game: at most max_side pixels a side, halved further while all of them would pass budget_mb, BC7
+// (our encoder) or RGBA8
+struct InteriorTextures {
+    uint32_t max_side = 1024;
+    int budget_mb = 512;
+    bool bc7 = true;
+};
 bool za_interior_model(Game &g, const std::string &base_trmdl, const std::string &glb, const std::string &tag,
                        InteriorModel &out, std::string &err, const BakeSettings *bake = nullptr,
-                       const std::vector<BakeOccluder> *occluders = nullptr);
+                       const std::vector<BakeOccluder> *occluders = nullptr, int per_model = 64,
+                       const InteriorTextures &tex = InteriorTextures());
 
 // A new interior's scenes (Z-A): world/ik_scene/field/area/<map>_/<map>_0.trscn - one object with the model, one per collision
 // box, a sub scene with the way out (a map change door, as the game's own interiors have) - copied from the game's own
@@ -137,7 +148,7 @@ bool za_navmesh_rect(Game &g, const float lo[2], const float hi[2], float y, Byt
 // lo/hi: the x, z the picture spans (square, a margin around the model).
 struct MinimapDoor { float x, z; };
 bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size,
-                float cut_y, std::vector<uint8_t> &rgba, float lo[2], float hi[2], std::string &err);
+                float cut_y, std::vector<uint8_t> &rgba, float lo[2], float hi[2], std::string &err, const std::vector<std::string> *more = nullptr);
 
 // A light file (.trlgt: groups {0 name, 1 kind, 3 [float {0 name, 1 value}], 4 [vec4 {0 name, 1 x y z w}], 5 [text]} - a
 // directional light "dir_0", "DirectionalMain", "GILightCommon", "ProbeMain", "Fog", "Global", "Sky"...) - one value set:

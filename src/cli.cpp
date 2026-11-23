@@ -2888,6 +2888,31 @@ int main(int argc, char **argv) {
         }
         for (auto &[k, c] : use) std::printf("%6d  %s\n", c, k.c_str());
         std::printf("%d meshes, %d buffers rebuilt identically, %d .trmsh unchanged (bounds recomputed), %d unreadable\n", n, same, msh_same, bad);
+    } else if (cmd == "mtrstats") {  // mtrstats: the most materials a .trmtr has, the most parts a mesh shape has (engine limits research)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::vector<std::pair<uint32_t, std::string>> mt, pt, st;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            bool tr = f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmtr"), ms = f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmsh");
+            if (!tr && !ms) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            fb::Table r = fb::Table::root({b.data(), b.size()});
+            if (!r.ok) continue;
+            if (tr) mt.emplace_back(r.vec(1).count, f.path);
+            else {
+                uint32_t mp = 0, tot = 0;
+                fb::Vec sh = r.vec(1);
+                for (uint32_t s = 0; s < sh.count && sh.fits(4); s++) mp = std::max(mp, sh.table(s).vec(4).count), tot += sh.table(s).vec(4).count;
+                pt.emplace_back(mp, f.path), st.emplace_back(tot, f.path);
+            }
+        }
+        for (auto *v : {&mt, &pt, &st}) {
+            std::sort(v->rbegin(), v->rend());
+            std::printf("%s (%zu files):\n", v == &mt ? "materials per .trmtr" : v == &pt ? "parts per shape" : "parts per .trmsh", v->size());
+            for (size_t i = 0; i < v->size() && i < 6; i++) std::printf("  %5u  %s\n", (*v)[i].first, (*v)[i].second.c_str());
+        }
     } else if (cmd == "export" && argc - a > 3) {  // export <model.trmdl> <out.glb | out.gltf>: for Blender and the like
         if (!export_gltf(g, argv[a + 2], argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s written\n", argv[a + 3]);
@@ -3105,6 +3130,7 @@ int main(int argc, char **argv) {
             std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
         }
         std::printf("model %s\n", im.trmdl.c_str());
+        for (const std::string &m : im.more_trmdl) std::printf("  and %s (place it with the model: interior ... model=%s)\n", m.c_str(), m.c_str());
     } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();

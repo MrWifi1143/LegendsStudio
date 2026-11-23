@@ -17,6 +17,7 @@
 
 #include "../fb/flatbuf.h"
 #include "../fb/grow.h"
+#include "../fb/raw.h"
 #include "../vfs/game.h"
 #include "../fb/doc.h"
 #include "../fb/reflection.h"
@@ -182,16 +183,76 @@ bool load_fbx_or_import(const std::string &file, ImportScene &sc, std::string &e
     return ok;
 }
 
+// a material's name made safe for the game's files ("<tag>_<n>_<name>": letters, digits and _, at most 48 characters)
+static std::string clone_name(const std::string &tag, size_t n, const std::string &name) {
+    std::string c = tag + "_" + std::to_string(n) + "_";
+    for (char ch : name) {
+        if (c.size() >= 48) break;
+        c.push_back(std::isalnum((unsigned char)ch) ? (char)std::tolower((unsigned char)ch) : '_');
+    }
+    return c;
+}
+
+// a builder tree copied whole (its tables its own: editing the copy leaves the original)
+static fb::NodeP deep_copy(const fb::NodeP &n) {
+    if (!n) return n;
+    fb::NodeP c = std::make_shared<fb::WNode>(*n);
+    for (fb::Field &f : c->fields) {
+        if (f.table) f.table = deep_copy(f.table);
+        for (fb::NodeP &t : f.tables) t = deep_copy(t);
+    }
+    return c;
+}
+
+// copies of materials added to a .trmtr: clones[k] = {template's index, new name}, each a whole copy of its template under its own
+// name. The file is written again from its tables (fb/raw.h), laid out as the game's own. (Copies drew their template's
+// textures in game until every new texture got a name of its own inside its BNTX: bntx_rename.) Material table: {0 name, 1 [shader {0 name, 1 [option {0 name, 1 value}]}], 2 [texture {0 slot, 1 file, 2 index}],
+// 3 [sampler (numbers)], 4-12 [{0 name, 1 value}] parameter lists, 13 / 14 tables, 15 render type}.
+static bool trmtr_clone(Bytes &tr, const std::vector<std::pair<uint32_t, std::string>> &clones, std::string &err) {
+    if (clones.empty()) return true;
+    static const fb::RawShape shape = [] {
+        fb::RawShape opt, shader, tex, named, mat, r;
+        opt.str(0).str(1);
+        shader.str(0).tabs(1, opt);
+        tex.str(0).str(1);
+        named.str(0);
+        mat.str(0).tabs(1, shader).tabs(2, tex).tabs(3).tab(13).tab(14).str(15);
+        for (int f : {4, 5, 6, 7, 8, 9, 10, 11, 12}) mat.tabs(f, named);
+        r.tabs(1, mat);
+        return r;
+    }();
+    fb::Table root = fb::Table::root({tr.data(), tr.size()});
+    if (!root.ok) { err = "not a material file"; return false; }
+    fb::NodeP r = fb::raw_read(root, shape);
+    fb::Field *mats = fb::raw_field(*r, 1);
+    if (!mats) { err = "no materials"; return false; }
+    size_t n0 = mats->tables.size();
+    for (auto &[ti, name] : clones) {
+        if (ti >= n0) { err = "no material " + std::to_string(ti); return false; }
+        fb::NodeP c = deep_copy(mats->tables[ti]);
+        fb::Field nf;
+        nf.kind = fb::Field::String, nf.id = 0, nf.str = name;
+        fb::raw_set(*c, nf);
+        mats->tables.push_back(c);
+    }
+    tr = fb::build(*r);
+    return true;
+}
+
 bool za_interior_model(Game &g, const std::string &base, const std::string &glb, const std::string &tag, InteriorModel &out,
-                       std::string &err, const BakeSettings *bake, const std::vector<BakeOccluder> *occluders) {
+                       std::string &err, const BakeSettings *bake, const std::vector<BakeOccluder> *occluders, int per_model,
+                       const InteriorTextures &topt) {
     out = InteriorModel();
     ImportScene sc;
     if (glb != "-" && !load_fbx_or_import(glb, sc, err)) return false;
     BakeSettings bake_own;
     if (bake) bake_own = *bake;
-    if (glb != "-") {  // materials named otherwise than the base's (any glTF / OBJ / FBX): each given one of the base's opaque slots, in order
+    // the base's materials: its opaque ones (slots a glTF material named after one goes to) and those with a light map
+    std::vector<std::string> slots;
+    std::set<std::string> takes;  // (with a light map)
+    std::vector<std::string> cutouts;  // (alpha-tested ones: templates for glTF MASK / BLEND materials)
+    {
         Bytes mb;
-        std::vector<std::string> slots;
         if (read_orig(g, base, mb, err))
             for (const std::string &mt : names_with(mb, ".trmtr")) {
                 Bytes tr;
@@ -203,52 +264,73 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
                     std::string n(mats.table(i).string(0));
                     bool alpha = n.find("_alp") != std::string::npos || n.find("glow") != std::string::npos || n.find("light") != std::string::npos || n.find("emi") != std::string::npos;
                     if (!alpha && std::find(slots.begin(), slots.end(), n) == slots.end()) slots.push_back(n);
+                    fb::Vec tex = mats.table(i).vec(2);
+                    for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
+                        if (std::string(tex.table(t).string(0)) == "LightMap") takes.insert(n);
+                    fb::Vec sh = mats.table(i).vec(1);
+                    bool at = false;
+                    for (uint32_t k = 0; k < sh.count && sh.fits(4); k++) {
+                        fb::Vec op = sh.table(k).vec(1);
+                        for (uint32_t q = 0; q < op.count && op.fits(4); q++)
+                            at |= std::string(op.table(q).string(0)) == "EnableAlphaTest" && std::string(op.table(q).string(1)) == "True";
+                    }
+                    if (at && std::string(mats.table(i).string(15)) == "Opaque") cutouts.push_back(n);
                 }
             }
         err.clear();
-        std::vector<std::string> mine;
-        for (const ImportPrim &p : sc.prims)
-            if (std::find(mine.begin(), mine.end(), p.material) == mine.end()) mine.push_back(p.material);
-        bool named = true;
-        for (const std::string &m : mine) named &= std::find(slots.begin(), slots.end(), m) != slots.end();
-        if (!named && !slots.empty()) {
-            if (mine.size() > slots.size()) {
-                err = glb + ": " + std::to_string(mine.size()) + " materials, the base model has " + std::to_string(slots.size()) +
-                      " to put them in - merge some (same texture) first";
-                return false;
+    }
+    // every other material of the file: a copy of one of the base's (the template: t1_i003_floor01, a plain opaque material with
+    // a light map - else the first opaque one) under a name of its own, with its own textures. Any number of them: the model
+    // is split into several (per_model materials each) - the game's own models have at most ~100
+    std::string tpl;
+    for (const char *want : {"t1_i003_floor01", ""})
+        for (const std::string &sl : slots)
+            if (tpl.empty() && (sl == want || (!*want && takes.count(sl)))) tpl = sl;
+    if (tpl.empty() && !slots.empty()) tpl = slots[0];
+    // (cut-outs - glTF alphaMode MASK, and BLEND drawn as cut-outs too: an alpha-tested one - t1_i003_plant02_alp01, DiscardValue
+    // 0.5 - else any alpha-tested one with a light map)
+    std::string tpl_cut;
+    for (const char *want : {"t1_i003_plant02_alp01", ""})
+        for (const std::string &c : cutouts)
+            if (tpl_cut.empty() && (c == want || (!*want && takes.count(c)))) tpl_cut = c;
+    if (tpl_cut.empty()) tpl_cut = tpl;
+    std::map<std::string, int> alpha_of;  // (the file's material -> its alphaMode)
+    for (auto &ml : sc.rig.material_light) alpha_of[ml.name] = ml.alpha;
+    size_t ncut = 0;
+    std::map<std::string, std::string> clone_of;  // (new material -> its template)
+    std::vector<std::string> order;               // (the file's materials, by their names in the game, in order)
+    if (glb != "-") {
+        std::map<std::string, std::string> to;
+        for (const ImportPrim &p : sc.prims) {
+            if (to.count(p.material)) continue;
+            bool own = std::find(slots.begin(), slots.end(), p.material) != slots.end();
+            std::string nn = own || tpl.empty() ? p.material : clone_name(tag, clone_of.size(), p.material);
+            if (!own && !tpl.empty()) {
+                bool cut = alpha_of.count(p.material) && alpha_of[p.material] > 0;
+                clone_of[nn] = cut ? tpl_cut : tpl;
+                ncut += cut;
             }
-            std::map<std::string, std::string> to;
-            for (size_t i = 0; i < mine.size(); i++) to[mine[i]] = slots[i], out.log += "  material " + mine[i] + " -> " + slots[i] + "\n";
-            for (ImportPrim &p : sc.prims) p.material = to[p.material];
-            for (auto &mi : sc.rig.material_image) if (to.count(mi.first)) mi.first = to[mi.first];
-            for (auto &ml : sc.rig.material_light) if (to.count(ml.name)) ml.name = to[ml.name];
-            if (bake) {  // (the bake's emissive materials by their new names)
-                std::map<std::string, std::array<float, 3>> em;
-                for (auto &[k, v] : bake_own.emissive_materials) em[to.count(k) ? to[k] : k] = v;
-                bake_own.emissive_materials = em;
-            }
+            to[p.material] = nn;
+            order.push_back(nn);
         }
+        for (ImportPrim &p : sc.prims) p.material = to[p.material];
+        for (auto &mi : sc.rig.material_image) if (to.count(mi.first)) mi.first = to[mi.first];
+        for (auto &ml : sc.rig.material_light) if (to.count(ml.name)) ml.name = to[ml.name];
+        if (bake) {  // (the bake's emissive materials by their new names)
+            std::map<std::string, std::array<float, 3>> em;
+            for (auto &[k, v] : bake_own.emissive_materials) em[to.count(k) ? to[k] : k] = v;
+            bake_own.emissive_materials = em;
+        }
+        for (auto &[nn, t] : clone_of)
+            if (takes.count(t)) takes.insert(nn);
+        if (!clone_of.empty())
+            out.log += "  " + std::to_string(clone_of.size()) + " materials of the file: copies of " + tpl +
+                       (ncut ? " (" + std::to_string(ncut) + " cut-outs: of " + tpl_cut + ")" : std::string()) + "\n";
     }
     // the light baked (the prims get their light map uvs before the import writes them)
     Bytes lightmap;
     if (bake) {
         if (glb == "-") { err = "a bake needs the room's own model (a glTF)"; return false; }
-        std::set<std::string> takes;  // (the base's materials with a light map)
-        Bytes mb;
-        if (read_orig(g, base, mb, err))
-            for (const std::string &mt : names_with(mb, ".trmtr")) {
-                Bytes tr;
-                std::string e2;
-                if (!read_orig(g, path_dir(base) + mt, tr, e2)) continue;
-                fb::Table r = fb::Table::root({tr.data(), tr.size()});
-                fb::Vec mats = r.vec(1);
-                for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
-                    fb::Vec tex = mats.table(i).vec(2);
-                    for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
-                        if (std::string(tex.table(t).string(0)) == "LightMap") takes.insert(std::string(mats.table(i).string(0)));
-                }
-            }
-        err.clear();
         BakeOutput bo;
         static const std::vector<BakeOccluder> none;
         if (!light_bake(sc, [&](const std::string &m) { return takes.count(m) > 0; }, occluders ? *occluders : none, bake_own, bo, err)) {
@@ -280,51 +362,30 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
             for (const auto &c : bake->previews)
                 if (c.name == n) pic(n + ".png", img, (uint32_t)c.w, (uint32_t)c.h);
     }
-    ImportOptions opt;
-    ImportResult ir;
-    if (glb != "-") {  // ("-": the base's own geometry - a renamed copy of the model)
-        if (!import_model(g, base, sc, opt, ir, err)) return false;
+    // the models: the file's materials in groups of per_model (the first model also takes the base-named ones), each group
+    // imported over a copy of the base ("<base>_<tag>", then "<base>_<tag>_2"...), its prims in parts of their own
+    if (per_model < 1) per_model = 64;
+    std::vector<std::vector<std::string>> groups(1);
+    for (const std::string &m : order) {
+        if (!clone_of.count(m)) { groups[0].push_back(m); continue; }
+        size_t nc = 0;
+        for (const std::string &x : groups.back()) nc += clone_of.count(x);
+        if (nc >= (size_t)per_model) groups.emplace_back();
+        groups.back().push_back(m);
     }
-    for (const std::string &n : ir.notes) out.log += "  " + n + "\n";
-    std::string dir = path_dir(base);
-    std::map<std::string, Bytes> mine;
-    for (auto &[p, b] : ir.files) mine[p] = std::move(b);
-    auto load = [&](const std::string &p, Bytes &o) {
-        auto m = mine.find(p);
-        if (m != mine.end()) { o = m->second; return true; }
-        return read_orig(g, p, o, err);
-    };
-    Bytes mdl;
-    if (!load(base, mdl)) return false;
-    std::map<std::string, std::string> ren;  // (file names in the model -> its own)
-    std::vector<std::string> meshes = names_with(mdl, ".trmsh"), mtrs = names_with(mdl, ".trmtr");
-    for (const std::string &n : meshes) ren[n] = tagged(n, tag);
-    for (const std::string &n : mtrs) ren[n] = tagged(n, tag);
-    fb_rename(mdl, ren);
-    out.trmdl = tagged(base, tag);
-    out.files.emplace_back(out.trmdl, mdl);
-    for (const std::string &ms : meshes) {
-        Bytes sh;
-        if (!load(dir + ms, sh)) return false;
-        std::map<std::string, std::string> bufs;
-        for (const std::string &n : names_with(sh, ".trmbf")) bufs[n] = tagged(n, tag);
-        fb_rename(sh, bufs);
-        out.files.emplace_back(dir + tagged(ms, tag), sh);
-        for (auto &[bf, nb] : bufs) {
-            Bytes bb;
-            if (!load(dir + bf, bb)) return false;
-            out.files.emplace_back(dir + nb, std::move(bb));
-        }
-    }
-    // the materials: every one that got a picture gets textures of its own
     std::map<std::string, int> pic;  // (material name -> image)
     for (auto &[n, i] : sc.rig.material_image) pic[n] = i;
-    std::map<std::string, Bytes> made;  // (new texture file name -> BNTX)
-    auto bntx = [&](const std::string &like, const std::string &name, const uint8_t *px, uint32_t w, uint32_t h) {
+    std::map<std::string, std::array<float, 4>> factor;  // (material name -> base colour factor: a plain colour map without a picture)
+    for (auto &ml : sc.rig.material_light) factor[ml.name] = {ml.base[0], ml.base[1], ml.base[2], ml.base[3]};
+    // (new texture file name -> BNTX; shared by the models). Each texture inside gets a name of its own: the game keeps textures by
+    // the name in the file, so copies of one template texture would all show whichever was loaded first
+    std::map<std::string, Bytes> made;
+    auto bntx = [&](const std::string &like, const std::string &name, const uint8_t *px, uint32_t w, uint32_t h, bool bc7 = false) {
         if (made.count(name)) return true;
         Bytes ob, nb;
         Bntx bx;
-        if (!read_orig(g, like, ob, err) || !bx.parse(ob, err) || bx.tex.empty() || !bx.replaced(0, px, w, h, nb, err)) {
+        if (!read_orig(g, like, ob, err) || !bx.parse(ob, err) || bx.tex.empty() || !bx.replaced(0, px, w, h, nb, err, bc7) ||
+            !bntx_rename(nb, bntx_unique_name(bx.tex[0].name, path_dir(base) + name), err)) {  // (a name of its own: below)
             err = like + ": " + err;
             return false;
         }
@@ -338,57 +399,168 @@ bool za_interior_model(Game &g, const std::string &base, const std::string &glb,
         for (size_t k = 0; k < px.size(); k += 4) px[k] = r, px[k + 1] = gg, px[k + 2] = b, px[k + 3] = a;
         return bntx(like, name, px.data(), ps, ps);
     };
-    for (const std::string &mt : mtrs) {
-        Bytes tr;
-        if (!read_orig(g, dir + mt, tr, err)) return false;
-        fb::Table r = fb::Table::root({tr.data(), tr.size()});
-        fb::Vec mats = r.vec(1);
-        struct Job { uint32_t mi; std::string slot, name; };
-        std::vector<Job> jobs, opts;
-        for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
-            fb::Table m = mats.table(i);
-            std::string mname(m.string(0));
-            if (bake) {  // (every material with a light map: the baked one)
-                fb::Vec tex = m.vec(2);
-                for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
-                    if (std::string(tex.table(t).string(0)) == "LightMap") jobs.push_back({i, "LightMap", tag + "_lgt.bntx"});
+    // the pictures' size: at most topt.max_side, halved further while all of them (BC7, with mips) would pass topt.budget_mb
+    uint32_t cap = topt.max_side ? topt.max_side : 8192;
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> dims;
+        for (auto &[n, i] : pic)
+            if (i >= 0 && i < (int)sc.rig.images.size() && sc.rig.images[(size_t)i].data.size() > 24) {
+                const uint8_t *d = sc.rig.images[(size_t)i].data.data();
+                dims.push_back({(uint32_t)d[16] << 24 | d[17] << 16 | d[18] << 8 | d[19], (uint32_t)d[20] << 24 | d[21] << 16 | d[22] << 8 | d[23]});
             }
-            auto p = pic.find(mname);
-            if (p == pic.end() || p->second < 0 || p->second >= (int)sc.rig.images.size()) continue;
-            std::vector<uint8_t> px;
-            uint32_t w = 0, h = 0;
-            if (!png_read(sc.rig.images[(size_t)p->second].data, px, w, h, err)) { err = mname + "'s picture: " + err + " (PNG only)"; return false; }
-            fb::Vec tex = m.vec(2);
-            for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
-                std::string slot(tex.table(t).string(0)), old(tex.table(t).string(1));
-                std::string like = path_normalize(dir + old), nn;
-                bool ok = true;
-                if (slot == "BaseColorMap") nn = tag + "_" + mname + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h);
-                else if (slot == "LightMap") { if (!bake) opts.push_back({i, "EnableLightMap", "False"}); }  // (no bake: the base's map
-                // doesn't fit the room - turned off, the material's shader variant without it, lit by the scene)
-                else if (slot == "NormalMap") nn = tag + "_nrm.bntx", ok = plain(like, nn, 128, 128, 255, 255);
-                else if (slot == "RoughnessMap") nn = tag + "_rgn.bntx", ok = plain(like, nn, 230, 230, 230, 255);
-                else if (slot == "MetallicMap") nn = tag + "_mtl.bntx", ok = plain(like, nn, 0, 0, 0, 255);
-                else if (slot == "EmissionColorMap") nn = tag + "_emv.bntx", ok = plain(like, nn, 0, 0, 0, 255);
-                else if (slot == "AOMap") nn = tag + "_ao.bntx", ok = plain(like, nn, 255, 255, 255, 255);
-                if (!ok) return false;
-                if (!nn.empty()) jobs.push_back({i, slot, nn});
+        auto total = [&](uint32_t c) {
+            double b = 0;
+            for (auto [w, h] : dims) {
+                while (std::max(w, h) > c && w > 1 && h > 1) w /= 2, h /= 2;
+                b += (double)w * h * (topt.bc7 ? 1.0 : 4.0) * 4 / 3;
             }
-            out.log += "  " + mname + ": " + std::to_string(w) + "x" + std::to_string(h) + " picture\n";
-        }
-        for (const Job &j : jobs)
-            if (!retex(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s " + j.slot + " can't be repointed"; return false; }
-        for (const Job &j : opts)
-            if (!set_option(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s option " + j.slot + " can't be set"; return false; }
-            else out.log += "  material " + std::to_string(j.mi) + ": " + j.slot + " = " + j.name + "\n";
-        if (bake && bake_own.cast_shadows) {  // (the baked room casts the game's real-time shadows too: people in its shade get shaded)
-            int n = 0;
-            for (const Job &j : jobs)
-                if (j.slot == "LightMap") n += set_int_param(tr, j.mi, "CastShadow", 1);
-            out.log += "  " + std::to_string(n) + " materials cast real-time shadows\n";
-        }
-        out.files.emplace_back(dir + tagged(mt, tag), std::move(tr));
+            return b / (1024 * 1024);
+        };
+        while (topt.budget_mb > 0 && cap > 64 && total(cap) > topt.budget_mb) cap /= 2;
+        if (!dims.empty())
+            out.log += "  textures: " + std::to_string(dims.size()) + " pictures, at most " + std::to_string(cap) + " px (" +
+                       std::to_string((int)total(cap)) + " MB" + (topt.bc7 ? " BC7" : " RGBA8") + ")\n";
     }
+    std::string dir = path_dir(base);
+    if (bake) {  // (the light map's texture named after its file too: the game keeps textures by their name inside the file)
+        Bntx lb;
+        std::string e2;
+        if (lb.parse(lightmap, e2) && !lb.tex.empty() && !bntx_rename(lightmap, bntx_unique_name(lb.tex[0].name, dir + tag + "_lgt.bntx"), e2))
+            out.log += "  (light map not renamed: " + e2 + ")\n";
+    }
+    std::vector<ImportScene> parts(groups.size());  // (each model's prims; the pictures stay in sc)
+    {
+        std::map<std::string, size_t> group_of;
+        for (size_t gi = 0; gi < groups.size(); gi++)
+            for (const std::string &m : groups[gi]) group_of[m] = gi;
+        for (ImportPrim &p : sc.prims) parts[group_of.count(p.material) ? group_of[p.material] : 0].prims.push_back(std::move(p));
+        sc.prims.clear();
+    }
+    for (size_t gi = 0; gi < groups.size(); gi++) {
+        const std::string ctag = gi ? tag + "_" + std::to_string(gi + 1) : tag;
+        std::set<std::string> here(groups[gi].begin(), groups[gi].end());
+        ImportScene &part = parts[gi];
+        ImportOptions opt;
+        opt.new_parts = true;
+        ImportResult ir;
+        if (glb != "-") {  // ("-": the base's own geometry - a renamed copy of the model)
+            if (!import_model(g, base, part, opt, ir, err)) return false;
+        }
+        part.prims.clear(), part.prims.shrink_to_fit();
+        for (const std::string &n : ir.notes) out.log += "  " + n + "\n";
+        std::map<std::string, Bytes> mine;
+        for (auto &[p, b] : ir.files) mine[p] = std::move(b);
+        auto load = [&](const std::string &p, Bytes &o) {
+            auto m = mine.find(p);
+            if (m != mine.end()) { o = m->second; return true; }
+            return read_orig(g, p, o, err);
+        };
+        Bytes mdl;
+        if (!load(base, mdl)) return false;
+        std::map<std::string, std::string> ren;  // (file names in the model -> its own)
+        std::vector<std::string> meshes = names_with(mdl, ".trmsh"), mtrs = names_with(mdl, ".trmtr");
+        for (const std::string &n : meshes) ren[n] = tagged(n, ctag);
+        for (const std::string &n : mtrs) ren[n] = tagged(n, ctag);
+        fb_rename(mdl, ren);
+        std::string trmdl = tagged(base, ctag);
+        if (gi == 0) out.trmdl = trmdl;
+        else out.more_trmdl.push_back(trmdl);
+        out.files.emplace_back(trmdl, mdl);
+        for (const std::string &ms : meshes) {
+            Bytes sh;
+            if (!load(dir + ms, sh)) return false;
+            std::map<std::string, std::string> bufs;
+            for (const std::string &n : names_with(sh, ".trmbf")) bufs[n] = tagged(n, ctag);
+            fb_rename(sh, bufs);
+            out.files.emplace_back(dir + tagged(ms, ctag), sh);
+            for (auto &[bf, nb] : bufs) {
+                Bytes bb;
+                if (!load(dir + bf, bb)) return false;
+                out.files.emplace_back(dir + nb, std::move(bb));
+            }
+        }
+        // the materials: the group's copies added (to the .trmtr holding their template), then every one that got a picture
+        // (or a colour) gets textures of its own
+        for (size_t mi_ = 0; mi_ < mtrs.size(); mi_++) {
+            const std::string &mt = mtrs[mi_];
+            Bytes tr;
+            if (!read_orig(g, dir + mt, tr, err)) return false;
+            {
+                fb::Table r = fb::Table::root({tr.data(), tr.size()});
+                fb::Vec mats = r.vec(1);
+                std::map<std::string, uint32_t> at;
+                for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) at[std::string(mats.table(i).string(0))] = i;
+                std::vector<std::pair<uint32_t, std::string>> cl;
+                for (const std::string &m : groups[gi])
+                    if (clone_of.count(m) && at.count(clone_of[m])) cl.push_back({at[clone_of[m]], m});
+                if (!trmtr_clone(tr, cl, err)) { err = mt + ": " + err; return false; }
+            }
+            fb::Table r = fb::Table::root({tr.data(), tr.size()});
+            fb::Vec mats = r.vec(1);
+            struct Job { uint32_t mi; std::string slot, name; };
+            std::vector<Job> jobs, opts;
+            size_t pictured = 0;
+            for (uint32_t i = 0; i < mats.count && mats.fits(4); i++) {
+                fb::Table m = mats.table(i);
+                std::string mname(m.string(0));
+                if (bake) {  // (every material with a light map: the baked one)
+                    fb::Vec tex = m.vec(2);
+                    for (uint32_t t = 0; t < tex.count && tex.fits(4); t++)
+                        if (std::string(tex.table(t).string(0)) == "LightMap") jobs.push_back({i, "LightMap", tag + "_lgt.bntx"});
+                }
+                auto p = pic.find(mname);
+                bool has_pic = p != pic.end() && p->second >= 0 && p->second < (int)sc.rig.images.size();
+                bool mine_ = clone_of.count(mname) > 0 || has_pic;  // (a copy without a picture: its base colour, plain)
+                if (!mine_ || !here.count(mname)) continue;
+                std::vector<uint8_t> px;
+                uint32_t w = 0, h = 0;
+                if (has_pic) {
+                    if (!png_read(sc.rig.images[(size_t)p->second].data, px, w, h, err)) { err = mname + "'s picture: " + err + " (PNG only)"; return false; }
+                    rgba_fit(px, w, h, cap, true);
+                } else {
+                    auto f = factor.count(mname) ? factor[mname] : std::array<float, 4>{0.8f, 0.8f, 0.8f, 1};
+                    w = h = ps;
+                    px.resize((size_t)w * h * 4);
+                    for (size_t k = 0; k < px.size(); k += 4)
+                        for (int c = 0; c < 4; c++) px[k + c] = (uint8_t)std::lround(std::clamp(c < 3 ? std::pow(f[c], 1 / 2.2f) : f[c], 0.f, 1.f) * 255);
+                }
+                fb::Vec tex = m.vec(2);
+                for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
+                    std::string slot(tex.table(t).string(0)), old(tex.table(t).string(1));
+                    std::string like = path_normalize(dir + old), nn;
+                    bool ok = true;
+                    if (slot == "BaseColorMap") nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7 && has_pic);
+                    else if (slot == "LightMap") { if (!bake) opts.push_back({i, "EnableLightMap", "False"}); }  // (no bake: the base's map
+                    // doesn't fit the room - turned off, the material's shader variant without it, lit by the scene)
+                    else if (slot == "NormalMap") nn = tag + "_nrm.bntx", ok = plain(like, nn, 128, 128, 255, 255);
+                    else if (slot == "RoughnessMap") nn = tag + "_rgn.bntx", ok = plain(like, nn, 230, 230, 230, 255);
+                    else if (slot == "MetallicMap") nn = tag + "_mtl.bntx", ok = plain(like, nn, 0, 0, 0, 255);
+                    else if (slot == "EmissionColorMap") nn = tag + "_emv.bntx", ok = plain(like, nn, 0, 0, 0, 255);
+                    else if (slot == "AOMap") nn = tag + "_ao.bntx", ok = plain(like, nn, 255, 255, 255, 255);
+                    if (!ok) return false;
+                    if (!nn.empty()) jobs.push_back({i, slot, nn});
+                }
+                pictured++;
+                if (here.size() <= 16) out.log += "  " + mname + ": " + std::to_string(w) + "x" + std::to_string(h) + (has_pic ? " picture\n" : " colour\n");
+            }
+            if (here.size() > 16 && pictured) out.log += "  " + tagged(mt, ctag) + ": " + std::to_string(pictured) + " materials with textures of their own\n";
+            for (const Job &j : jobs)
+                if (!retex(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s " + j.slot + " can't be repointed"; return false; }
+            size_t nopt = 0;
+            for (const Job &j : opts)
+                if (!set_option(tr, j.mi, j.slot, j.name)) { err = mt + ": material " + std::to_string(j.mi) + "'s option " + j.slot + " can't be set"; return false; }
+                else nopt++;
+            if (nopt) out.log += "  " + std::to_string(nopt) + " materials: EnableLightMap = False\n";
+            if (bake && bake_own.cast_shadows) {  // (the baked room casts the game's real-time shadows too: people in its shade get shaded)
+                int n = 0;
+                for (const Job &j : jobs)
+                    if (j.slot == "LightMap") n += set_int_param(tr, j.mi, "CastShadow", 1);
+                out.log += "  " + std::to_string(n) + " materials cast real-time shadows\n";
+            }
+            out.files.emplace_back(dir + tagged(mt, ctag), std::move(tr));
+        }
+    }
+    if (groups.size() > 1) out.log += "  " + std::to_string(clone_of.size()) + " materials in " + std::to_string(groups.size()) + " models (" + std::to_string(per_model) + " each)\n";
     for (auto &[n, b] : made) out.files.emplace_back(dir + n, std::move(b));
     if (bake) out.files.emplace_back(dir + tag + "_lgt.bntx", std::move(lightmap));
     return true;
@@ -1206,6 +1378,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     }
     // ---- the model (after the props: a bake's shadows include them)
     Bytes room_probe;
+    std::vector<std::string> more_models;  // (the model's other parts: a file with more materials than one model takes)
     {
         std::string m = room["model"].string();
         if (m.size() > 6 && m.compare(m.size() - 6, 6, ".trmdl") == 0) sp.model = m;
@@ -1230,10 +1403,17 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 }
             }
             InteriorModel im;
-            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr)) { err = "the model: " + err; return false; }
+            InteriorTextures tx;  // ("textures": {"max": 1024, "budget_mb": 512, "bc7": true})
+            const Json &tj = room["textures"];
+            tx.max_side = (uint32_t)tj["max"].number(tx.max_side), tx.budget_mb = (int)tj["budget_mb"].number(tx.budget_mb);
+            if (tj.has("bc7")) tx.bc7 = tj["bc7"].b;
+            if (!za_interior_model(g, base, rel_to(dir, m), tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr,
+                                   (int)room["model_materials"].number(64), tx)) { err = "the model: " + err; return false; }
             for (auto &[path, data] : im.files)
                 if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
             sp.model = im.trmdl;
+            more_models = im.more_trmdl;
+            sp.extra_models.insert(sp.extra_models.end(), im.more_trmdl.begin(), im.more_trmdl.end());
             room_probe = im.probe;
             log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;
             if (!im.pictures.empty()) {  // (the bake's pictures beside the room file: <map>_bake/)
@@ -1568,7 +1748,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         float lo[2], hi[2];
         float cut = 2.2f;
         g.set_mod(g.mod());  // (the files just written known by path: the model is read back)
-        if (!za_minimap(g, sp.model, sp.boxes, md, 512, cut, px, lo, hi, err)) { err = "minimap: " + err; return false; }
+        if (!za_minimap(g, sp.model, sp.boxes, md, 512, cut, px, lo, hi, err, &more_models)) { err = "minimap: " + err; return false; }
         std::string root = g.mod() + "/..";
         std::filesystem::create_directories(root + "/minimap");
         std::filesystem::create_directories(root + "/lua");
@@ -1666,9 +1846,17 @@ bool za_navmesh_rect(Game &g, const float lo[2], const float hi[2], float y, Byt
 }
 
 bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size,
-                float cut_y, std::vector<uint8_t> &px, float lo[2], float hi[2], std::string &err) {
+                float cut_y, std::vector<uint8_t> &px, float lo[2], float hi[2], std::string &err, const std::vector<std::string> *more) {
     Model md;
     if (!load_model(g, model, md, err)) return false;
+    for (size_t k = 0; more && k < more->size(); k++) {  // (the model's other parts, merged)
+        Model m2;
+        if (!load_model(g, (*more)[k], m2, err)) return false;
+        uint32_t base = (uint32_t)(md.pos.size() / 3);
+        md.pos.insert(md.pos.end(), m2.pos.begin(), m2.pos.end());
+        for (uint32_t i : m2.idx) md.idx.push_back(base + i);
+        for (int c = 0; c < 3; c++) md.lo[c] = std::min(md.lo[c], m2.lo[c]), md.hi[c] = std::max(md.hi[c], m2.hi[c]);
+    }
     return za_minimap_of(md, boxes, doors, size, cut_y, px, lo, hi);
 }
 
