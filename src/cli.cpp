@@ -2404,6 +2404,27 @@ int main(int argc, char **argv) {
         Bytes out = doc.write();
         if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
         std::printf("%s: a copy of %s's row (%zu rows, %zu -> %zu bytes)\n", nm.c_str(), from.c_str(), vals->items.size(), d.size(), out.size());
+    } else if (cmd == "interiorarea" && argc - a > 3) {  // --mod <dir> interiorarea <map> [copy=<map>] key=value...: a map's music,
+        // ambience, weather, light / time of day, place name, outdoor or room... (formats/interior.h za_area_settings); interiorarea - list
+        // <music|ambience|time|light|weather|field>: the values the game's own maps use
+        std::string map = argv[a + 2], copy;
+        if (map == "-" && !std::strcmp(argv[a + 3], "list") && argc - a > 4) {
+            for (const std::string &l : za_area_values(g, argv[a + 4], err)) std::printf("%s\n", l.c_str());
+            if (!err.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            return 0;
+        }
+        std::vector<std::pair<std::string, std::string>> kv;
+        for (int i = a + 3; i < argc; i++) {
+            std::string o = argv[i];
+            size_t eq = o.find('=');
+            if (eq == std::string::npos) { std::fprintf(stderr, "%s: key=value\n", o.c_str()); return 2; }
+            if (o.substr(0, eq) == "copy") copy = o.substr(eq + 1);
+            else kv.push_back({o.substr(0, eq), o.substr(eq + 1)});
+        }
+        std::string log;
+        bool ok = za_area_settings(g, map, copy, kv, log, err);
+        std::printf("%s", log.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
     } else if (cmd == "interior" && argc - a > 11) {  // --mod <dir> interior <map> <model.trmdl> <boxes.json> x y z yaw <to map> <to door> <door name> [full]:
         // a new interior's scenes (formats/interior.h): the model, collision boxes ([{"min":[x,y,z],"max":[x,y,z]}] in the map's frame),
         // its way out standing at x y z facing yaw (where the player arrives); register the map with sceneareaadd
@@ -2662,6 +2683,7 @@ int main(int argc, char **argv) {
         std::printf("%s added to %s\n", argv[a + 3], argv[a + 2]);
     } else if (cmd == "msg" && argc - a > 2) {  // msg <file.dat>: its lines
         g.names().add(argv[a + 2]);
+        g.names().add(std::string(argv[a + 2]).substr(0, std::strlen(argv[a + 2]) - 4) + ".tbl");  // (named: the mod's copy read, not the game's)
         g.refresh_names();
         std::string p = argv[a + 2];
         int fi = g.find(fnv1a64(p)), ti = g.find(fnv1a64(p.substr(0, p.size() - 4) + ".tbl"));

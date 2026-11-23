@@ -51,6 +51,26 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
 bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy_of, const InteriorDoor &d, Bytes &out, std::string &log,
                  std::string &err);
 
+// A map's row (world/ik_data/field/area/field_scene_area/field_scene_area_array.bin), made or changed: a copy of `copy_of`'s row
+// when the map has none yet (renamed, its scene path set), then each setting (key, value) - in words:
+//   name=<text>         its place name (PLACENAME_<map> in every language's place_name.dat; shown on its doors and on arrival)
+//   music=<bgm>         the row's bgm (A_T1_I001 ...; "none" = silence) - `interiorarea - list music` lists the game's
+//   ambience=<sound>    soundEffect (A_T1_I003 ...)
+//   weather=main|room|snowy|desert  the weather table: main = Lumiose's changing weather, room = none (indoors), snowy / desert
+//   time=clock|interior|night|<env light>  the light: clock = the sun by the time of day (lightFile_p1 ""), interior = a
+//                       building's constant light (env_interior_24h), night = Lumiose by night (env_t1_tower_bousou2, the last battle's), or any
+//                       light/env/<name> set
+//   light=<env light>   lightFile_p2: the room's own light on top of p1 ("" none)
+//   outdoor=1|0         Town (areaType 2, field shadows, not a room) / Room (areaType 4, room shadows)
+//   ride=1|0, balls=1|0, partner=1|0, safe=1|0   can ride / can throw balls / can send out the partner / a safe area
+//   start=x,y,z,yaw     its default start (a map change without a door)
+//   <areaInfo field>=<value>  any other field of the row as it is
+// Writes the table (and the place names) into the mod.
+bool za_area_settings(Game &g, const std::string &map, const std::string &copy_of, const std::vector<std::pair<std::string, std::string>> &kv,
+                      std::string &log, std::string &err);
+// the values the game's own rows use for a setting (music, ambience, time, light, weather): "value (rows...)" lines
+std::vector<std::string> za_area_values(Game &g, const std::string &what, std::string &err);
+
 // The map a door scene belongs to ("world/ik_scene/field/area/<map>/sub_scene/..." -> "<map>"; "" when not such a path)
 std::string za_door_map(const std::string &scene_path);
 // A mod's maps.ini (mods/<mod>/maps.ini): "<map> = <outside map> x y z yaw" - where to stand outside the door into each of its

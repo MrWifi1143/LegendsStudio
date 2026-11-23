@@ -10,6 +10,9 @@
 #include "../fb/flatbuf.h"
 #include "../fb/grow.h"
 #include "../vfs/game.h"
+#include "../fb/doc.h"
+#include "../fb/reflection.h"
+#include "message.h"
 #include "gltf.h"
 #include "importer.h"
 #include "model.h"
@@ -451,6 +454,130 @@ bool maps_ini_set(const std::string &path, const InteriorDoor &d, const std::str
     if (!out) { err = "can't write"; return false; }
     for (const std::string &l : keep) out << l << "\n";
     return true;
+}
+
+namespace {
+const char *kAreaTable = "world/ik_data/field/area/field_scene_area/field_scene_area_array.bin";
+const char *const kLangs[] = {"English", "French", "German", "Italian", "Spanish", "JPN", "JPN_KANJI", "Korean", "Simp_Chinese", "Trad_Chinese"};
+bool area_doc(Game &g, fb::Schema &sc, fb::Doc &doc, int &fi, std::string &err) {
+    std::string path = kAreaTable;
+    g.names().add(path), g.names().add(path.substr(0, path.rfind('.')) + ".bfbs"), g.refresh_names();
+    fi = g.find(fnv1a64(path));
+    int si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
+    Bytes d, sb;
+    if (fi < 0 || si < 0 || !g.read(g.files()[(size_t)fi], d, err) || !g.read(g.files()[(size_t)si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) {
+        if (err.empty()) err = "no map table";
+        return false;
+    }
+    return doc.read(sc, d.data(), d.size(), err);
+}
+}  // namespace
+
+bool za_area_settings(Game &g, const std::string &map, const std::string &copy_of, const std::vector<std::pair<std::string, std::string>> &kv,
+                      std::string &log, std::string &err) {
+    fb::Schema sc;
+    fb::Doc doc;
+    int fi;
+    if (!area_doc(g, sc, doc, fi, err)) return false;
+    fb::DVal *vals = doc.at("values");
+    int row = -1, src = -1;
+    for (size_t i = 0; vals && i < vals->items.size(); i++) {
+        std::string n = doc.get_string("values/" + std::to_string(i) + "/areaInfo/areaName");
+        if (n == map) row = (int)i;
+        if (n == copy_of) src = (int)i;
+    }
+    if (row < 0) {
+        if (src < 0) { err = "no map " + map + (copy_of.empty() ? "" : " and no map " + copy_of + " to copy"); return false; }
+        doc.duplicate("values", (size_t)src);
+        vals = doc.at("values");
+        fb::DVal cp = vals->items[(size_t)src + 1];  // (the copy last: the game's own rows keep their places)
+        vals->items.erase(vals->items.begin() + src + 1);
+        vals->items.push_back(cp);
+        doc.reshaped = true;
+        row = (int)vals->items.size() - 1;
+        std::string at = "values/" + std::to_string(row) + "/areaInfo/";
+        if (!doc.set_string(at + "areaName", map) || !doc.set_string(at + "scenePath", "world/ik_scene/field/area/" + map + "_/" + map + ".trscn")) {
+            err = "the copied row can't be renamed";
+            return false;
+        }
+        log += "  " + map + ": a copy of " + copy_of + "'s row\n";
+    }
+    std::string at = "values/" + std::to_string(row) + "/areaInfo/";
+    std::vector<std::pair<std::string, std::string>> raw;  // (row field, value)
+    auto flag = [](const std::string &v) { return v == "1" || v == "true" || v == "yes" || v == "on" ? std::string("true") : std::string("false"); };
+    auto notflag = [&](const std::string &v) { return flag(v) == "true" ? std::string("false") : std::string("true"); };
+    for (const auto &[k, v] : kv) {
+        if (k == "name") {
+            size_t n = 0;
+            for (const char *l : kLangs) {
+                std::string dat = std::string("ik_message/dat/") + l + "/common/place_name.dat";
+                g.names().add(dat), g.names().add(dat.substr(0, dat.size() - 4) + ".tbl");
+                g.refresh_names();
+                if (g.find(fnv1a64(dat)) < 0) continue;
+                MsgFile *m = messages().get(g, dat);
+                int i = m ? m->find("PLACENAME_" + map) : -1;
+                bool ok = i >= 0 ? messages().set(dat, (size_t)i, v) : messages().add_line(g, dat, "PLACENAME_" + map, v);
+                n += ok;
+            }
+            if (!n) { err = "no place_name.dat to write the name into"; return false; }
+            if (!messages().save(g, err)) return false;
+            raw.push_back({"mainAreaName", "PLACENAME_" + map});
+            log += "  name \"" + v + "\" (PLACENAME_" + map + ", " + std::to_string(n) + " languages)\n";
+        } else if (k == "music") raw.push_back({"bgm", v == "none" ? "" : v});
+        else if (k == "ambience") raw.push_back({"soundEffect", v == "none" ? "" : v});
+        else if (k == "weather") raw.push_back({"weatherTable", v == "main" ? "weather_table_main" : v});
+        else if (k == "time") {
+            if (v == "clock") raw.push_back({"lightFile_p1", ""});
+            else if (v == "interior") raw.push_back({"lightFile_p1", "env_interior_24h"});
+            else if (v == "night") raw.push_back({"lightFile_p1", "env_t1_tower_bousou2"});
+            else raw.push_back({"lightFile_p1", v});
+        } else if (k == "light") raw.push_back({"lightFile_p2", v == "none" ? "" : v});
+        else if (k == "outdoor") {
+            bool o = flag(v) == "true";
+            raw.push_back({"areaType", o ? "2" : "4"}), raw.push_back({"isRoom", o ? "false" : "true"});
+            raw.push_back({"shadowPresetName", o ? "field" : "room"}), raw.push_back({"areaCategory", o ? "outdoor" : "room"});
+        } else if (k == "ride") raw.push_back({"canRide", flag(v)});
+        else if (k == "balls") raw.push_back({"prohibitReadyBallThrow", notflag(v)});
+        else if (k == "partner") raw.push_back({"prohibitPartnerPutout", notflag(v)});
+        else if (k == "safe") raw.push_back({"isSafety", flag(v)});
+        else if (k == "start") {
+            float p[4] = {0, 0, 0, 0};
+            if (std::sscanf(v.c_str(), "%f,%f,%f,%f", &p[0], &p[1], &p[2], &p[3]) < 3) { err = "start=x,y,z[,yaw]"; return false; }
+            const char *ax[3] = {"x", "y", "z"};
+            for (int i = 0; i < 3; i++) raw.push_back({std::string("defaultStartPosition/") + ax[i], std::to_string(p[i])});
+            raw.push_back({"defaultStartYaw", std::to_string(p[3])});
+        } else raw.push_back({k, v});
+    }
+    for (const auto &[k, v] : raw) {
+        const fb::DVal *cur = doc.at(at + k);
+        bool ok = cur && cur->kind == fb::DVal::String ? doc.set_string(at + k, v) : doc.set_scalar(at + k, v);
+        if (!ok) { err = k + ": not a field of the row (or a bad value: " + v + ")"; return false; }
+        log += "  " + k + " = \"" + v + "\"\n";
+    }
+    Bytes out = doc.write();
+    return g.write_mod(g.files()[(size_t)fi], out, err);
+}
+
+std::vector<std::string> za_area_values(Game &g, const std::string &what, std::string &err) {
+    std::vector<std::string> out;
+    fb::Schema sc;
+    fb::Doc doc;
+    int fi;
+    if (!area_doc(g, sc, doc, fi, err)) return out;
+    std::string field = what == "music" ? "bgm" : what == "ambience" ? "soundEffect" : what == "time" ? "lightFile_p1" : what == "light" ? "lightFile_p2"
+                       : what == "weather" ? "weatherTable" : what;
+    std::map<std::string, std::vector<std::string>> by;
+    fb::DVal *vals = doc.at("values");
+    for (size_t i = 0; vals && i < vals->items.size(); i++) {
+        std::string p = "values/" + std::to_string(i) + "/areaInfo/";
+        by[doc.get_string(p + field)].push_back(doc.get_string(p + "areaName"));
+    }
+    for (auto &[v, rows] : by) {
+        std::string l = (v.empty() ? "\"\"" : v) + "  (" + std::to_string(rows.size()) + ":";
+        for (size_t i = 0; i < rows.size() && i < 6; i++) l += " " + rows[i];
+        out.push_back(l + (rows.size() > 6 ? " ...)" : ")"));
+    }
+    return out;
 }
 
 }  // namespace ls
