@@ -1819,8 +1819,11 @@ bool water_kind(Game &g, const std::string &name, WaterKind &out, std::string &e
             return true;
         }
     }
-    err = "no water kind \"" + n + "\" (pond, lake, fountain, river, stream, shore, waterfall, sea, or a game Water material's name)";
-    return false;
+    // (an unknown kind - a converted map's own material name after "water_" - is a pond: river-like names flow)
+    bool flowing = n.find("river") != std::string::npos || n.find("stream") != std::string::npos || n.find("fall") != std::string::npos;
+    out = kinds.at(flowing ? "river" : "pond");
+    (void)err;
+    return true;
 }
 
 WaterOptions water_options(const Json &wj) {
