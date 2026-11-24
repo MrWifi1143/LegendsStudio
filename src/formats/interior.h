@@ -119,7 +119,29 @@ struct InteriorProp {
     std::string model;               // any static .trmdl (field/model/...: the game's props, or one of the mod's own)
     float pos[3] = {0, 0, 0}, yaw = 0, scale = 1;  // (its own origin there; yaw in degrees)
     bool solid = false;              // a solid box around it (its bounds, turned by yaw)
+    // the game's own animation on it: an AnimationComponent naming this .tracn (its motion set, which plays a looping motion
+    // from its state machine's entry - a moving part, za_mover_files); anim_rate scales the distances where it updates less often
+    std::string anim, anim_name;
+    float anim_rate = 1;
 };
+// a particle effect of the game's standing in the map (a scene object with a ManagedParticle {0 .ptcl, 1 distance, 3 name, 4 "Field"},
+// as Lumiose's fountains have theirs)
+struct InteriorEffect {
+    std::string ptcl;
+    float pos[3] = {0, 0, 0}, yaw = 0, distance = 60, scale = 1;
+};
+// effect presets for room files: fire, smoke, steam, fountain, rain, mist (-> the game's .ptcl); "" when not one
+std::string za_effect_preset(const std::string &name);
+// a moving part's motion: "spin" round axis at speed degrees a second (signed, right-handed), or "swing" angle * sin(2 pi t / period + phase)
+struct MoverMotion {
+    std::string kind = "spin";
+    float axis[3] = {0, 1, 0}, speed = 10, angle = 30, period = 4, phase = 0;
+    float fps = 0;  // (the motion's frame rate: 0 = 30)
+    int keys = 0;   // (keys a turn: 0 = 24)
+};
+// a moving part's motion set (dir/<stem>.tracn .tracr .tracs .tranm): the files to write
+bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
+                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err);
 struct InteriorNpc {                 // a person standing in the map (a copy of a Quasartico visitor's spawner, always there)
     float pos[3] = {0, 0, 0}, yaw = 0;
     std::string look = "npc_main_t1_i003_001";  // an npc_asset_data id (NpcData::assets(): npc_schoolkids_f_02 ...)
@@ -162,6 +184,7 @@ struct InteriorSpec {
     std::vector<InteriorNpc> npcs;           // people (their spawner objects here; za_room_build writes their table rows and lines)
     std::vector<InteriorItem> items;         // item balls (their spawner objects here; za_room_build writes their rows)
     std::vector<InteriorPokemon> pokemon;    // wild Pokemon spawners (objects here; za_room_build writes their rows)
+    std::vector<InteriorEffect> effects;     // the game's particle effects placed in the map
     bool navmesh = false;                    // a navigation mesh over navmesh_lo..hi (x, z) at navmesh_y: people and Pokemon walk
     float navmesh_lo[2] = {0, 0}, navmesh_hi[2] = {0, 0}, navmesh_y = 0;
     Bytes navmesh_file;                      // (when made already - generated from the collision, formats/navgen.h: used as it is)
@@ -229,6 +252,23 @@ bool za_minimap(Game &g, const std::string &model, const std::vector<std::array<
 int za_light_set(Bytes &b, const std::string &group, const std::string &param, const std::vector<float> &v, std::string &err);
 // scaled: every float param named `param` (every group) multiplied by k; colours (vec4) named so multiplied by rgb
 int za_light_scale(Bytes &b, const std::string &param, const float k[3]);
+// One value of a light file put in place: set when the file has it, else added (its param, and its group of `type` when the
+// file has no such group - the file is written again). v: 1 float, or 3-4 (a colour). A value put loses any time-of-day
+// keys it had (it holds all day). An empty b becomes a light file of its own with only the values put.
+struct LightPut { std::string group, type, param; std::vector<float> v; };
+bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err);
+// A weather offset (light/offset/offset_<weather>/...: values the game adds while that weather lasts) added into a light file - its
+// values and every time of day key (a colour's channels each): the weather's look kept for good (the master light + offset_mist =
+// a misty day at every hour)
+bool za_light_offset(Bytes &b, const Bytes &offset, std::string &err);
+// A group's colours (and their time of day keys) turned toward tint - each value keeping its own brightness; amount 0..1
+bool za_light_tint(Bytes &b, const std::string &group, const std::vector<std::string> &params, const float tint[3], float amount, std::string &err,
+                   float scale = 1);  // (scale: their brightness too - an overcast sky is darker)
+// A room's atmosphere as light file values (Fog / Sky groups) - the room file's "atmosphere": {"fog": {color [r, g, b] (linear
+// 0-1; any part >1: 0-255 sRGB), start, end (metres), density (0-1), far_color, near_alpha, height {top, bottom, intensity,
+// color, top_color}, scattering, sky (false: the sky's haze left alone)}, "sky": {zenith, horizon, clouds, cloud_rim, fog,
+// sun_tint, coverage, sun, stars, moon}, "set": {"Group/Param": v}} ("fog" also at the room's top level)
+bool za_atmosphere_puts(const Json &room, std::vector<LightPut> &puts, std::string &err);
 
 struct Model;
 bool za_minimap_of(const Model &md, const std::vector<std::array<float, 6>> &boxes, const std::vector<MinimapDoor> &doors, int size, float cut_y,

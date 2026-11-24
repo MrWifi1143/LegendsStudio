@@ -142,6 +142,55 @@ GPU ~97 ms). Room file keys for big maps (all of them: GPU ~3 ms on the same map
 - Every room model now leaves out the base's parts and shapes nothing went to (each was an empty draw call) and the base's
   materials no part uses.
 - `"teleports": [{"min", "max", "to"}]`: boxes that move the player (a Source trigger_teleport): the mod's `lua/lz_tp_<map>.lua`.
+## Atmosphere (fog, weather, sky)
+
+The game keeps fog, sky and weather looks in its light files (`.trlgt`: groups `Fog`, `Sky`, `Global`, `dir_*`... of float and
+colour values, most of the master light's with time of day keys). A map row names two: `lightFile_p1`, the time of day's light
+(`""` = the clock's master light, `light/master/master/master.trlgt`), and `lightFile_p2`, laid over it. Weather is the master
+light plus an offset file the game adds while that weather lasts (`world/ik_data/field/environment/field_environment_table`:
+cloudy -> `light/offset/offset_cloudy`, rain, storm, mist, clear_sunny, rainbow); which weather comes is
+`field_weather_table` (its tags are a fixed enum: weather_table_main, room, snowy, desert - no new tables).
+
+    "atmosphere": {"weather": "mist",
+                   "fog": {"color": [146, 146, 146], "start": 26, "end": 96.5, "density": 1, "overcast": true},
+                   "sky": {"zenith": [..], "horizon": [..], "clouds": [..], "coverage": 1},
+                   "set": {"Fog/HeightFogIntensity": 1, "Global/CbCrScale": 0.9}}
+
+- `weather`: that weather kept for good - its offset added into a copy of the time of day's light (every value and every
+  time of day key, a colour's channels each; values that were 0 or more stay so), which becomes the map's `lightFile_p1`. The
+  copy keeps the master light's pictures (probe, atmosphere LUT, shadows) beside it. Pair it with `"settings": {"weather":
+  "room"}` so the game's own changing weather isn't added on top. `"time": "night"` copies the night set instead.
+- `fog`: the light files' `Fog` values - `start` / `end` metres (DistanceFogNear/Far and their Min and colour fades), `density`
+  (FogIntensity), `color` (0-255 sRGB or linear 0-1), `far_color`, `height` {top, bottom, intensity, color, top_color},
+  `scattering` (the sun's glow through it, 0 by default). The game lights the fog colour: `brightness` (1) scales it - with
+  `overcast` that put Blighthouse's grey (146) fog at the brightness of its sky on screen, so the map's edge walls vanish
+  into it as in Source. Values put are constant (their time of day keys dropped), so the fog keeps its colour at night.
+- `overcast` (with `fog`): clouds all over and every sky colour (zenith, horizon, clouds, haze, sun tint) turned toward the
+  fog's colour, each hour keeping its own brightness x `sky_brightness` (0.45) - a grey day, a dark night.
+- `slot`: 1 = the copy of the time of day's light (the default with a weather), 2 = a small file of its own laid over it
+  (the default without one: the fog works there, the sky doesn't take p2's values). A p1 file with only a few values turned
+  the sky black - p1 is a whole light.
+- Checked in game: gm_blighthouse_pr (internal test map) - dense grey fog, the lighthouse a silhouette from 80 m, an overcast
+  sky, the edge walls hidden. Its night version (`time: night`): a dark sky and the beam sweeping, but its dark (42) fog barely
+  shows.
+
+## Moving parts and the game's effects
+
+- `"movers": [{"model": "<glb>", "pos": [pivot], "spin": {"axis": [0, 1, 0], "speed": degrees a second}}]` (or `"swing":
+  {"axis", "angle", "period", "phase"}`): the file (modelled round its pivot) imported over a skinned Lumiose boat
+  (`t1_ar038b`, bone `joint` at its origin) with every vertex on `joint`, into `field/lzmdl/t1/t1_ar/<map>/`, and a motion set
+  of its own - the boat's `.tracn` / `.tracr` / `.tracs` / `.tracl` copied and pointed at a generated `.tranm` that turns
+  `joint` - played by the game's own `trinity_AnimationComponent` on the scene object (the boat's, `update_distance` x its
+  distances where it updates less often). Checked in game: Blighthouse's lamp turns at 5 degrees a second, its beam sweeps.
+  Gotchas: the boat's `.tracl` has no name in the game's lists - without it the map's loading waited forever; keys 90 frames
+  apart froze the motion (keys every 15 frames at most now).
+- GlTF materials named `lz_beam...` in a mover are light beams: the sewers' light shaft material (`lightshaft_glow01`, an
+  Effect shader; `"beam": {"material": "transparent"}` = their `light_blur01`), `"beam": {"color", "glow" (EmissionIntensity),
+  "opacity"}` - the templates' BaseColor alpha is 0 (unseen until set), vertex colours off (the boat's vertices have none).
+- `"effects": [{"effect": "fire" | "smoke" | "steam" | "fountain" | "rain" | "mist" | "<.ptcl path>", "pos", "yaw", "distance",
+  "scale"}]`: scene objects with the game's `ManagedParticle` (a Lumiose fountain's), the effect playing in a loop. Checked:
+  fire (`mega_yadorigi/fire.ptcl`) burns and flickers.
+
 
 gmod2studio (internal): `--split instance --prop-lod 0 --prop-lods` writes `<map>_world.glb` + `<map>_props.glb` / `.json` and a room
 file with all of the above (fade distances from the sprp lump, else the map's farz).

@@ -28,6 +28,8 @@
 #include "model.h"
 #include "texture.h"
 #include "../core/json.h"
+#include "rig.h"
+#include "skeleton.h"
 
 namespace ls {
 
@@ -1023,6 +1025,73 @@ bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy
     return true;
 }
 
+// an AnimationComponent {0 .tracn, 1 its name, 3..10 distance / update-rate pairs (20 m: every frame, 30: 2, 40: 3, 60: 5), 11}
+// - the one on a Lumiose boat (t1_ar038b_1, t1_rose_streaming_s), pointed at our motion set; rate scales its distances
+static const char *kAnimScene = "world/ik_scene/field/unity_output/t1_rose_streaming_s_/t1_rose_streaming_s_0.trscn";
+static const char *kAnimObject = "t1_ar038b_1";
+bool za_anim_component(Game &g, const std::string &tracn, const std::string &name, float rate, SceneNode &out, std::string &err) {
+    static SceneNode cached;
+    static bool have = false;
+    if (!have) {
+        SceneTree t;
+        if (!read_scene(g, kAnimScene, t, err)) return false;
+        SceneNode *o = find_named(t.entries, "trinity_ObjectTemplate", kAnimObject);
+        if (!o) { err = std::string("no ") + kAnimObject; return false; }
+        for (const SceneNode &k : o->kids)
+            if (k.type == "trinity_AnimationComponent") cached = k, have = true;
+        if (!have) { err = std::string(kAnimObject) + " has no AnimationComponent"; return false; }
+    }
+    out = cached;
+    if (!nested_set_string(out.data, 0, tracn) || !nested_set_string(out.data, 1, name)) { err = "the animation component can't be pointed at " + tracn; return false; }
+    if (rate != 1) {
+        fb::Table r = fb::Table::root(fb::Buf{out.data.data(), out.data.size()});
+        for (int f : {3, 5, 7, 9}) {
+            float d = r.ok && r.has(f) ? r.scalar<float>(f) * rate : 0;
+            if (d > 0) set_floats(out.data, {f}, &d, 1);
+        }
+    }
+    return true;
+}
+
+// a ManagedParticle {0 .ptcl, 1 distance (m), 2 1, 3 "<name>_ParticleComponentT", 4 "Field"} - a Lumiose fountain's (t1_ar007_0, t1_bk09)
+static const char *kFxScene = "world/ik_scene/field/unity_output/t1_bk09_streaming_s_/t1_bk09_streaming_s_0.trscn";
+static const char *kFxObject = "t1_ar007_0";
+bool za_particle_component(Game &g, const std::string &ptcl, float distance, SceneNode &out, std::string &err) {
+    static SceneNode cached;
+    static bool have = false;
+    if (!have) {
+        SceneTree t;
+        if (!read_scene(g, kFxScene, t, err)) return false;
+        SceneNode *o = find_named(t.entries, "trinity_ObjectTemplate", kFxObject);
+        if (!o) { err = std::string("no ") + kFxObject; return false; }
+        for (const SceneNode &k : o->kids)
+            if (k.type == "ManagedParticle") cached = k, have = true;
+        if (!have) { err = std::string(kFxObject) + " has no ManagedParticle"; return false; }
+    }
+    if (g.find(fnv1a64(ptcl)) < 0) { err = "no effect " + ptcl; return false; }
+    out = cached;
+    std::string stem = ptcl.substr(ptcl.rfind('/') + 1);
+    stem = stem.substr(0, stem.rfind('.'));
+    uint32_t d = (uint32_t)std::lround(std::max(1.f, distance));
+    if (!nested_set_string(out.data, 0, ptcl) || !nested_set_string(out.data, 3, stem + "_ParticleComponentT") || !set_floats(out.data, {1}, (const float *)&d, 1)) {
+        err = "the particle component can't be pointed at " + ptcl;
+        return false;
+    }
+    return true;
+}
+std::string za_effect_preset(const std::string &name) {
+    static const std::map<std::string, std::string> m = {
+        {"fire", "ik_effect/data/field/gimmick/mega_yadorigi/fire.ptcl"},
+        {"smoke", "ik_effect/data/field/enviroment/cmn/field_smoke_one.ptcl"},
+        {"steam", "ik_effect/data/field/event/cafe/cafe_steam01.ptcl"},
+        {"fountain", "ik_effect/data/field/enviroment/fountain/fountain02.ptcl"},
+        {"rain", "ik_effect/data/field/weather/et001/et001_rain_wide_range.ptcl"},
+        {"mist", "ik_effect/data/field/weather/et008/et008_fog_wide_range.ptcl"},
+    };
+    auto it = m.find(name);
+    return it == m.end() ? "" : it->second;
+}
+
 bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<std::string, Bytes>> &files, std::string &log, std::string &err) {
     const std::string area = "world/ik_scene/field/area/";
     std::string gim_rel = "../" + s.map + "/sub_scene/" + s.map + "_gimmick/" + s.map + "_map_change_gimmick_/" + s.map + "_map_change_gimmick.trscn";
@@ -1216,7 +1285,15 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                 std::snprintf(nm, sizeof nm, "%s_prop%03zu", s.map.c_str(), x);
                 nested_set_string(o.data, 0, nm);
                 o.id = fnv1a64(std::string("lz_prop_") + nm);
+                // (its model only - not the room's mesh collisions the model object carries)
+                o.kids.erase(std::remove_if(o.kids.begin(), o.kids.end(), [](const SceneNode &k) { return k.type != "trinity_ModelComponent"; }), o.kids.end());
                 for (SceneNode &k : o.kids) nested_set_string(k.data, 0, p.model), nested_set_string(k.data, 1, std::string(nm) + "_ModelComponentT");
+                if (!p.anim.empty()) {  // (a moving part: the game's AnimationComponent - a copy of a Lumiose boat's, t1_ar038b)
+                    SceneNode an;
+                    if (!za_anim_component(g, p.anim, p.anim_name, p.anim_rate, an, err)) return false;
+                    an.id = fnv1a64(std::string("lz_anim_") + nm);
+                    o.kids.push_back(std::move(an));
+                }
                 float sc[3] = {p.scale, p.scale, p.scale}, rot[3] = {0, p.yaw * 3.14159265f / 180.f, 0};
                 if (!set_floats(o.data, {1, 0}, sc, 3) || !set_floats(o.data, {1, 1}, rot, 3) || !set_floats(o.data, {1, 2}, p.pos, 3)) {
                     err = "the prop's place can't be set (the model object has no transform)";
@@ -1224,7 +1301,25 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
                 }
                 es.push_back(std::move(o));
             }
-            es.insert(es.end() - (long)s.extra_models.size() - (long)s.props.size(), std::move(m));
+            for (size_t x = 0; x < s.effects.size(); x++) {  // (particle effects: objects with a fountain's ManagedParticle, pointed at theirs)
+                const InteriorEffect &fx = s.effects[x];
+                SceneNode pc;
+                if (!za_particle_component(g, fx.ptcl, fx.distance, pc, err)) return false;
+                SceneNode o = m;
+                char nm[64];
+                std::snprintf(nm, sizeof nm, "%s_fx%03zu", s.map.c_str(), x);
+                nested_set_string(o.data, 0, nm);
+                o.id = fnv1a64(std::string("lz_fx_") + nm);
+                pc.id = fnv1a64(std::string("lz_fxc_") + nm);
+                o.kids = {pc};
+                float sc[3] = {fx.scale, fx.scale, fx.scale}, rot[3] = {0, fx.yaw * 3.14159265f / 180.f, 0};
+                if (!set_floats(o.data, {1, 0}, sc, 3) || !set_floats(o.data, {1, 1}, rot, 3) || !set_floats(o.data, {1, 2}, fx.pos, 3)) {
+                    err = "the effect's place can't be set";
+                    return false;
+                }
+                es.push_back(std::move(o));
+            }
+            es.insert(es.end() - (long)s.extra_models.size() - (long)s.props.size() - (long)s.effects.size(), std::move(m));
         }
     }
     if (es.empty()) { err = "the template area has no model object"; return false; }
@@ -1798,6 +1893,68 @@ bool water_model(Game &g, ImportScene &sc, const std::vector<std::string> &kinds
     return true;
 }
 
+// ---- moving parts: a model of their own on a skinned base (a Lumiose boat, t1_ar038b: nodes model / parts1 / shadow_mesh / root /
+// "joint", the joint at the model's origin, unturned) - every vertex on "joint" - and a motion set of their own that loops one
+// motion turning "joint": the boat's own set (t1_ar038b_move.tracn / .tracr / .tracs, its state machine plays the motion from
+// its entry) copied beside the model and pointed at our .tranm. The scene object gets the game's AnimationComponent.
+static const char *kMoverBase = "field/model/t1/t1_ar/t1_ar038b/t1_ar038b.trmdl";
+static const char *kMoverSet = "field/model/t1/t1_ar/t1_ar038b/t1_ar038b_move";
+static const char *kMoverMotion = "t1_ar038b_move";  // (the motion's name in the set, kept: the state machine names it)
+namespace { bool atmo_colour(const Json &j, std::vector<float> &out, float alpha); }
+static std::string mt_dir_of(const std::string &map) { return "field/lzmdl/t1/t1_ar/" + map + "/"; }
+bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
+                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err) {
+    float ax[3] = {mm.axis[0], mm.axis[1], mm.axis[2]}, al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+    if (al < 1e-6f) { err = "a mover's axis is zero"; return false; }
+    for (float &c : ax) c /= al;
+    const uint32_t fps = mm.fps > 0 ? (uint32_t)mm.fps : 30;
+    Animation an;
+    an.loops = true, an.fps = fps;
+    BoneTrack bt;
+    bt.bone = "joint";
+    bt.has_r = bt.has_t = true;
+    bt.t.v = {0, 0, 0};
+    auto key = [&](uint32_t f, float deg) {
+        float h = deg * 3.14159265f / 360.f, sn = std::sin(h);
+        bt.r.frames.push_back((uint16_t)f);
+        bt.r.q.insert(bt.r.q.end(), {ax[0] * sn, ax[1] * sn, ax[2] * sn, std::cos(h)});
+    };
+    if (mm.kind == "spin") {
+        if (std::fabs(mm.speed) < 0.35f) { err = "a mover's spin speed is under 0.35 degrees a second (one turn must fit 65535 frames)"; return false; }
+        float period = 360.f / std::fabs(mm.speed);
+        an.frames = (uint32_t)std::lround(period * fps) + 1;
+        // (a key every 15 degrees at most - the game blends the quaternions between them - and every 15 frames at most: keys 90
+        // frames apart left the motion stuck at its first stretch (checked in game: a boat at 5 degrees a second, 2161 frames))
+        int nk = mm.keys > 0 ? mm.keys : std::max(24, (int)std::ceil((an.frames - 1) / 15.0));
+        for (int k = 0; k <= nk; k++) {
+            uint32_t f = (uint32_t)std::lround((double)k * (an.frames - 1) / nk);
+            key(f, (mm.speed < 0 ? -360.f : 360.f) * (float)f / (float)(an.frames - 1));
+        }
+    } else if (mm.kind == "swing") {  // (back and forth: angle * sin(2 pi t / period + phase))
+        if (mm.period <= 0.05f || mm.period * fps > 65000) { err = "a mover's swing period must be 0.05 - 2000 s"; return false; }
+        an.frames = (uint32_t)std::lround(mm.period * fps) + 1;
+        int nk = std::max(32, (int)std::ceil((an.frames - 1) / 15.0));
+        for (int k = 0; k <= nk; k++) {
+            uint32_t f = (uint32_t)std::lround((double)k * (an.frames - 1) / nk);
+            key(f, mm.angle * std::sin(6.2831853f * (float)f / (float)(an.frames - 1) + mm.phase * 3.14159265f / 180.f));
+        }
+    } else { err = "a mover's motion is \"spin\" or \"swing\""; return false; }
+    an.tracks.push_back(bt);
+    files.emplace_back(dir + stem + ".tranm", write_animation(an));
+    // the set: .tracn {0 [{0 "resource", 1 <set>.tracr}, {"layer", .tracl}, {"state", .tracs}]}, .tracr {0 {0 [{0 motion, 3 {0 {0 .tranm}}}]}},
+    // .tracs (the state machine) and .tracl (the layers) kept as they are. Every file the .tracn names must be there: without the
+    // .tracl (a file with no name in the game's lists) the map's loading waited forever (checked in game)
+    std::string set_stem = kMoverSet + std::string(), set_name = set_stem.substr(set_stem.rfind('/') + 1);
+    for (const char *ext : {".tracn", ".tracr", ".tracs", ".tracl"}) {
+        Bytes b;
+        if (!read_orig(g, set_stem + ext, b, err)) return false;
+        fb_rename(b, {{set_name + ".tracr", stem + ".tracr"}, {set_name + ".tracl", stem + ".tracl"}, {set_name + ".tracs", stem + ".tracs"},
+                      {std::string(kMoverMotion) + ".tranm", stem + ".tranm"}});
+        files.emplace_back(dir + stem + ext, std::move(b));
+    }
+    return true;
+}
+
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
     InteriorSpec sp;
     sp.map = room["map"].string();
@@ -2333,6 +2490,18 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     }
     // ---- its own light (the copied row's light files, edited: brightness, tint, any value) - light/env/<name>/<name>.trlgt
     const Json &lj = room["light"];
+    // (the room's atmosphere - fog, the sky's look, any light value: "atmosphere" - goes into its second light file, which the
+    // game lays over the time of day's light (lightFile_p2): the light files' own Fog / Sky values, as Lumiose's light has them)
+    std::vector<LightPut> atmo;
+    bool atmo_done = false;
+    if (!za_atmosphere_puts(room, atmo, err)) return false;
+    // (which file: 1, the time of day's set (lightFile_p1 - "" = the game's clock, master.trlgt), which the game lays over its
+    // master light, or 2, the room's own on top of that)
+    // A weather kept for good ("atmosphere": {"weather": "mist" | "cloudy" | "rain" | "storm" | "clear_sunny" | "rainbow"}): the game's
+    // offset for it baked into a copy of the time of day's light (the master light on the clock) - lightFile_p1 - every hour keeps it
+    const std::string atmo_weather = room["atmosphere"]["weather"].string();
+    const int atmo_slot = (int)room["atmosphere"]["slot"].number(atmo_weather.empty() ? 2 : 1);
+    if (!atmo_weather.empty() && atmo_slot != 1) { err = "atmosphere: a weather goes into the time of day's light (slot 1)"; return false; }
     // (an outdoor map on the game's clock - "time": "clock" - keeps its empty lightFile_p1: light files of its own made from
     // env_interior_24h for the bake's probe turned its sky black (gm_construct, checked in game); its people take the clock's light)
     bool clock = st["time"].type == Json::Str && st["time"].string() == "clock";
@@ -2360,6 +2529,10 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 std::string e2;
                 n += za_light_set(lb, sl == std::string::npos ? "*" : kk.substr(0, sl), sl == std::string::npos ? kk : kk.substr(sl + 1), vals, e2);
             }
+            if (slot == atmo_slot && !atmo.empty()) {  // (the room's fog / sky on top)
+                if (!za_light_put(lb, atmo, err)) { err = "atmosphere: " + err; return false; }
+                atmo_done = true;
+            }
             std::string own = "env_" + sp.map + "_" + key;
             std::string path = "light/env/" + own + "/" + own + ".trlgt";
             if (!g.put_mod_file(path, path, lb, err)) return false;
@@ -2373,6 +2546,149 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             kv.push_back({slot == 1 ? "lightFile_p1" : "lightFile_p2", own});
             log += "  light " + path + " (from " + base + ", " + std::to_string(n) + " values changed)\n";
         }
+    }
+    // ---- the game's particle effects ("effects": [{"effect": "fire" | "smoke" | "steam" | "fountain" | "rain" | "mist" | "<.ptcl>", pos, yaw,
+    // distance (m: drawn within), scale}])
+    for (size_t i = 0; i < room["effects"].size(); i++) {
+        const Json &ej = room["effects"][i];
+        InteriorEffect fx;
+        std::string e = ej["effect"].string();
+        fx.ptcl = za_effect_preset(e).empty() ? e : za_effect_preset(e);
+        if (fx.ptcl.empty() || !vec3(ej["pos"], fx.pos)) { err = "an effect needs \"effect\" (fire, smoke, steam, fountain, rain, mist or a .ptcl) and pos"; return false; }
+        fx.yaw = (float)ej["yaw"].number(), fx.distance = (float)ej["distance"].number(60), fx.scale = (float)ej["scale"].number(1);
+        sp.effects.push_back(fx);
+    }
+    if (!sp.effects.empty()) log += "  " + std::to_string(sp.effects.size()) + " particle effects\n";
+    // ---- moving parts ("movers"): their own models turning round their pivot by the game's own animation (za_mover_files)
+    for (size_t i = 0; i < room["movers"].size(); i++) {
+        const Json &mj = room["movers"][i];
+        InteriorProp p;
+        if (!vec3(mj["pos"], p.pos)) { err = "a mover needs pos (its pivot)"; return false; }
+        p.yaw = (float)mj["yaw"].number();
+        MoverMotion mm;
+        const Json &spin = mj["spin"], &swing = mj["swing"];
+        const Json &mo = spin.type == Json::Obj ? spin : swing;
+        if (mo.type != Json::Obj) { err = "a mover needs \"spin\": {axis, speed} or \"swing\": {axis, angle, period}"; return false; }
+        mm.kind = spin.type == Json::Obj ? "spin" : "swing";
+        if (mo["axis"].size() >= 3) for (int k = 0; k < 3; k++) mm.axis[k] = (float)mo["axis"][(size_t)k].number();
+        mm.speed = (float)mo["speed"].number(10), mm.angle = (float)mo["angle"].number(30), mm.period = (float)mo["period"].number(4);
+        mm.phase = (float)mo["phase"].number(0), mm.fps = (float)mo["fps"].number(0), mm.keys = mo["keys"].integer(0);
+        std::string mfile = rel_to(dir, mj["model"].string());
+        bool animate = !mj.has("animate") || mj["animate"].b;
+        if (mj["model"].string().size() > 6 && mj["model"].string().rfind(".trmdl") == mj["model"].string().size() - 6) {
+            // (a game model as it is - one skinned on a bone "joint" at its origin, as the boat t1_ar038b: research / tests)
+            p.model = mj["model"].string();
+            std::string mdir = mt_dir_of(sp.map), stem = sp.map + "_mv" + std::to_string(i + 1);
+            std::vector<std::pair<std::string, Bytes>> af;
+            if (!za_mover_files(g, mdir, stem, mm, af, err)) return false;
+            for (auto &[path, data] : af)
+                if (!g.put_mod_file(kMoverBase, path, data, err)) { err = path + ": " + err; return false; }
+            if (animate) p.anim = mdir + stem + ".tracn", p.anim_name = stem, p.anim_rate = (float)mj["update_distance"].number(10);
+            sp.props.push_back(p);
+            log += "  mover " + std::to_string(i + 1) + ": the game's " + p.model + "\n";
+            continue;
+        }
+        ImportScene msc;
+        if (!load_fbx_or_import(mfile, msc, err)) { err = "mover " + std::to_string(i + 1) + ": " + err; return false; }
+        InteriorTextures mt;
+        const Json &tj = room["textures"];
+        mt.max_side = (uint32_t)tj["max"].number(mt.max_side), mt.budget_mb = (int)tj["budget_mb"].number(mt.budget_mb);
+        if (tj.has("bc7")) mt.bc7 = tj["bc7"].b;
+        // (its own folder, outside field/model/ - as a big map's: field/lzmdl/<the base's folders>/<map>/)
+        mt.out_dir = mt_dir_of(sp.map);
+        for (ImportPrim &pr : msc.prims) {  // (every vertex on the base's "joint")
+            size_t n = pr.verts();
+            pr.joints.assign(n * 4, 0), pr.weights.assign(n * 4, 0.f);
+            for (size_t v = 0; v < n; v++) pr.weights[v * 4] = 1;
+            pr.skin_joints = {"joint"};
+            std::string kind;
+            if (pr.material.rfind("lz_beam", 0) == 0)  // (a light beam: the game's light shaft material - the sewers' glow, an Effect shader,
+                // or their light_blur01, a Transparent one: "beam": {"material": "effect" | "transparent"})
+                mt.foreign[pr.material] = {"field/model/t3/t3_road_line/t3_road_line_g/t3_road_line_g.trmtr",
+                                           mj["beam"]["material"].string() == "transparent" ? "light_blur01" : "lightshaft_glow01"};
+        }
+        std::string mtag = tag + "_mv" + std::to_string(i + 1);
+        InteriorModel im;
+        if (!za_interior_model(g, kMoverBase, &msc, mtag, im, err, nullptr, nullptr, 64, mt)) { err = "mover " + std::to_string(i + 1) + ": " + err; return false; }
+        for (auto &[path, data] : im.files) {
+            if (path.size() > 6 && path.compare(path.size() - 6, 6, ".trmtr") == 0) {  // (a beam's material: its colour, glow, no vertex colours)
+                fb::Table r = fb::Table::root({data.data(), data.size()});
+                fb::Vec mats = r.vec(1);
+                const Json &bj = mj["beam"];
+                for (uint32_t k = 0; k < mats.count && mats.fits(4); k++) {
+                    if (std::string(mats.table(k).string(0)).rfind("lz_beam", 0) != 0) continue;
+                    if (!bj.has("vertex_color") || !bj["vertex_color"].b) set_option(data, k, "EnableVertexColor", "False");
+                    float em = (float)bj["glow"].number(3), col[4] = {1, 1, 1, 1};
+                    for (int c = 0; c < 3 && bj["color"].size() >= 3; c++) col[c] = (float)bj["color"][(size_t)c].number(1);
+                    set_param(data, k, "EmissionIntensity", &em, 1);
+                    set_param(data, k, "EmissionColor", col, 4);
+                    float bc[4] = {col[0], col[1], col[2], (float)bj["opacity"].number(0.6)};  // (the templates' BaseColor alpha is 0: unseen)
+                    set_param(data, k, "BaseColor", bc, 4);
+                    set_param(data, k, "BaseColorLayer1", bc, 4);
+                    if (bj.has("depth_fade")) set_option(data, k, "EnableDepthFade", bj["depth_fade"].b ? "True" : "False");
+                }
+            }
+            if (!g.put_mod_file(kMoverBase, path, data, err)) { err = path + ": " + err; return false; }
+        }
+        std::string mdir = mt.out_dir;
+        {  // (the base's skeleton beside the model: the .trmdl names it)
+            Bytes sk;
+            std::string skp = path_dir(kMoverBase) + "t1_ar038b.trskl";
+            if (!read_orig(g, skp, sk, err) || !g.put_mod_file(kMoverBase, mdir + "t1_ar038b.trskl", sk, err)) return false;
+        }
+        std::string stem = sp.map + "_mv" + std::to_string(i + 1);
+        std::vector<std::pair<std::string, Bytes>> af;
+        if (!za_mover_files(g, mdir, stem, mm, af, err)) { err = "mover " + std::to_string(i + 1) + ": " + err; return false; }
+        for (auto &[path, data] : af)
+            if (!g.put_mod_file(kMoverBase, path, data, err)) { err = path + ": " + err; return false; }
+        if (animate) p.anim = mdir + stem + ".tracn", p.anim_name = stem, p.anim_rate = (float)mj["update_distance"].number(10);
+        std::vector<std::string> models = {im.trmdl};
+        models.insert(models.end(), im.more_trmdl.begin(), im.more_trmdl.end());
+        for (const std::string &m : models) p.model = m, sp.props.push_back(p);
+        char b[200];
+        std::snprintf(b, sizeof b, "  mover %zu: %s, %s %s (%zu model%s)\n", i + 1, mj["name"].string().c_str(), mm.kind.c_str(),
+                      mm.kind == "spin" ? (std::to_string(mm.speed) + " deg/s").c_str() : (std::to_string(mm.angle) + " deg / " + std::to_string(mm.period) + " s").c_str(),
+                      models.size(), models.size() == 1 ? "" : "s");
+        log += b;
+    }
+    if ((!atmo.empty() || !atmo_weather.empty()) && !atmo_done) {  // (no light files of its own otherwise: one with only the atmosphere's
+        // values (slot 2, laid over the time of day's light), or (slot 1) a copy of the time of day's own light with them: the clock's
+        // master light, "night" env_t1_tower_bousou2, "interior" env_interior_24h, any other set - lightFile_p1 is a whole light (a
+        // file with only a few values there lost the sky: black, checked in game)
+        Bytes lb;
+        std::string tm = st["time"].type == Json::Str ? st["time"].string() : "clock";
+        std::string base = atmo_slot != 1 ? "" : tm == "clock" ? "master" : tm == "night" ? "env_t1_tower_bousou2" : tm == "interior" ? "env_interior_24h" : tm;
+        std::string base_path = base == "master" ? "light/master/master/master.trlgt" : "light/env/" + base + "/" + base + ".trlgt";
+        if (!base.empty() && !read_orig(g, base_path, lb, err)) { err = "atmosphere over " + base + ": " + err; return false; }
+        if (!atmo_weather.empty()) {
+            Bytes ob;
+            std::string op = "light/offset/offset_" + atmo_weather + "/offset_" + atmo_weather + ".trlgt";
+            if (!read_orig(g, op, ob, err)) { err = "atmosphere weather " + atmo_weather + " (mist, cloudy, rain, storm, clear_sunny, rainbow): " + err; return false; }
+            if (!za_light_offset(lb, ob, err)) { err = "atmosphere weather: " + err; return false; }
+            log += "  weather " + atmo_weather + " kept: " + op + " added into " + base_path + "'s copy\n";
+        }
+        if (!za_light_put(lb, atmo, err)) { err = "atmosphere: " + err; return false; }
+        const Json &fj = room["atmosphere"].has("fog") ? room["atmosphere"]["fog"] : room["fog"];
+        if (fj["overcast"].b && !base.empty()) {  // (an overcast sky: the time of day's sky colours turned toward the fog's, each hour
+            // keeping its brightness - the haze, horizon, zenith and clouds of a misty coast, dark at night)
+            std::vector<float> fc;
+            if (!atmo_colour(fj["color"], fc, 1)) fc = {0.5f, 0.5f, 0.5f, 1};
+            if (!za_light_tint(lb, "Sky", {"SkyZenithColor", "SkyHorizonColor", "SkyCloudColor", "SkyCloudColorRim", "SkyFogColor", "SkySunTintColor"},
+                               fc.data(), (float)fj["sky_tint"].number(1), err, (float)fj["sky_brightness"].number(0.45))) { err = "overcast: " + err; return false; }
+            log += "  overcast: the sky's colours tinted toward the fog's\n";
+        }
+        std::string own = "env_" + sp.map + "_p" + std::to_string(atmo_slot), path = "light/env/" + own + "/" + own + ".trlgt";
+        if (!g.put_mod_file(path, path, lb, err)) return false;
+        if (!base.empty())  // (its pictures beside it)
+            for (const std::string &tex : names_with(lb, ".bntx")) {
+                Bytes tb;
+                std::string e2;
+                if (!read_orig(g, path_dir(base_path) + tex, tb, e2)) { log += "  (" + tex + ": " + e2 + ")\n"; continue; }
+                if (!g.put_mod_file(path, "light/env/" + own + "/" + tex, tb, err)) return false;
+                log += "  " + tex + " copied beside it\n";
+            }
+        kv.push_back({atmo_slot == 1 ? "lightFile_p1" : "lightFile_p2", own});
+        log += "  atmosphere " + path + " (" + std::to_string(atmo.size()) + " values)\n";
     }
     if (!za_area_settings(g, sp.map, copy, kv, log, err)) { err = "settings: " + err; return false; }
     // ---- scenes
@@ -2860,6 +3176,271 @@ int za_light_scale(Bytes &b, const std::string &param, const float k[3]) {
         n++;
     }
     return n;
+}
+
+
+// ---- light files: values put (set, or added with their group), and a room's atmosphere as such values
+namespace {
+// a light file: root {1 [group {0 name, 1 type, 2 {inline}, 3 [float param], 4 [colour param], 5 [picture], 6 {1 turn keys}}]}; a float param {0 name,
+// 1 value, 2 {0 [key]}} - its time of day keys (key {0 hour, 1 value, 2 / 3 tangents, 4 interpolation}, all inline); a colour param
+// {0 name, 1 x y z w, 2 {0 {0 [key]}, 1 {...}, 2, 3}} - a key list per channel (as in the game's master light, master.trlgt)
+const fb::RawShape &trlgt_shape() {
+    static const fb::RawShape s = [] {
+        fb::RawShape key, keys, ckeys, fparam, cparam, tex, rot, group, root;
+        keys.tabs(0, key);
+        ckeys.tab(0, keys).tab(1, keys).tab(2, keys).tab(3, keys);
+        fparam.str(0).tab(2, keys);
+        cparam.str(0).tab(2, ckeys);
+        tex.str(0).str(1);  // (a picture: {0 slot "DiffuseProbe", 1 its file "probemain_diffuse.bntx"} - beside the light file)
+        rot.tab(1, ckeys);  // (a directional light's turn over the day: its keys per channel)
+        group.str(0).str(1).tab(2).tabs(3, fparam).tabs(4, cparam).tabs(5, tex).tab(6, rot);
+        root.tabs(1, group);
+        return root;
+    }();
+    return s;
+}
+const fb::Field *field_of(const fb::WNode &n, int id) {
+    for (const fb::Field &f : n.fields)
+        if (f.id == id) return &f;
+    return nullptr;
+}
+std::string node_str(const fb::WNode &n, int id) {
+    const fb::Field *f = field_of(n, id);
+    return f && f->kind == fb::Field::String ? f->str : std::string();
+}
+}  // namespace
+
+bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err) {
+    if (puts.empty()) return true;
+    fb::NodeP root;
+    if (b.empty()) root = fb::node();
+    else {
+        fb::Table t = fb::Table::root({b.data(), b.size()});
+        if (!t.ok) { err = "not a light file"; return false; }
+        // (time-of-day keys are kept as tables of their own: a file with them - the game's master light - is only read
+        // when nothing in it changes; a room's light files have none)
+        root = fb::raw_read(t, trlgt_shape());
+    }
+    if (!fb::raw_field(*root, 1)) root->tables(1, {});
+    std::vector<fb::NodeP> &groups = fb::raw_field(*root, 1)->tables;
+    for (const LightPut &p : puts) {
+        if (p.v.empty()) continue;
+        fb::NodeP g;
+        for (const fb::NodeP &x : groups)
+            if (node_str(*x, 0) == p.group) { g = x; break; }
+        if (!g) {
+            g = fb::node();
+            g->string(0, p.group).string(1, p.type.empty() ? p.group : p.type).tables(3, {}).tables(4, {}).tables(5, {}).table(6, fb::node());
+            groups.push_back(g);
+        }
+        int kind = p.v.size() >= 3 ? 4 : 3;
+        if (!fb::raw_field(*g, kind)) g->tables(kind, {});
+        std::vector<fb::NodeP> &list = fb::raw_field(*g, kind)->tables;
+        fb::NodeP pn;
+        for (const fb::NodeP &x : list)
+            if (node_str(*x, 0) == p.param) { pn = x; break; }
+        if (!pn) {
+            pn = fb::node();
+            pn->string(0, p.param);
+            list.push_back(pn);
+        }
+        float v[4] = {p.v[0], 0, 0, 1};
+        for (size_t k = 1; k < 4 && k < p.v.size(); k++) v[k] = p.v[k];
+        fb::raw_erase(*pn, 2);  // (no keys: the value holds all day)
+        fb::raw_erase(*pn, 1);
+        pn->scalar(1, v, kind == 4 ? 16 : 4, 4);
+    }
+    b = fb::build(*root);
+    return true;
+}
+
+bool za_light_offset(Bytes &b, const Bytes &offset, std::string &err) {
+    fb::Table t = fb::Table::root({b.data(), b.size()}), to = fb::Table::root({offset.data(), offset.size()});
+    if (!t.ok || !to.ok) { err = "not a light file"; return false; }
+    fb::NodeP root = fb::raw_read(t, trlgt_shape()), off = fb::raw_read(to, trlgt_shape());
+    fb::Field *gs = fb::raw_field(*root, 1), *ogs = fb::raw_field(*off, 1);
+    if (!gs || !ogs) { err = "a light file without groups"; return false; }
+    // (a value that was 0 or more stays so: the offsets are made for the master light's values - added to another set's, e.g. the
+    // night's dimmer directional light, they went negative)
+    auto add_to = [](fb::WNode &n, int id, float d) {  // (an inline float field: + d; absent - a default 0 - added)
+        fb::Field *f = fb::raw_field(n, id);
+        float v = 0;
+        if (f && f->raw.size() >= 4) std::memcpy(&v, f->raw.data(), 4);
+        v = v >= 0 ? std::max(0.f, v + d) : v + d;
+        fb::raw_erase(n, id);
+        n.scalar(id, &v, 4, 4);
+    };
+    for (const fb::NodeP &og : ogs->tables) {
+        fb::NodeP g;
+        for (const fb::NodeP &x : gs->tables)
+            if (node_str(*x, 0) == node_str(*og, 0)) { g = x; break; }
+        if (!g) continue;
+        for (int kind : {3, 4}) {
+            fb::Field *ol = fb::raw_field(*og, kind), *gl = fb::raw_field(*g, kind);
+            if (!ol || !gl) continue;
+            for (const fb::NodeP &op : ol->tables) {
+                fb::NodeP pn;
+                for (const fb::NodeP &x : gl->tables)
+                    if (node_str(*x, 0) == node_str(*op, 0)) { pn = x; break; }
+                if (!pn) continue;
+                float d[4] = {0, 0, 0, 0};
+                if (const fb::Field *of = fb::raw_field(*op, 1)) std::memcpy(d, of->raw.data(), std::min<size_t>(of->raw.size(), kind == 4 ? 16 : 4));
+                if (d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 0) continue;
+                // the value itself
+                float v[4] = {0, 0, 0, 0};
+                fb::Field *vf = fb::raw_field(*pn, 1);
+                if (vf) std::memcpy(v, vf->raw.data(), std::min<size_t>(vf->raw.size(), kind == 4 ? 16 : 4));
+                for (int c = 0; c < 4; c++) v[c] = v[c] >= 0 ? std::max(0.f, v[c] + d[c]) : v[c] + d[c];
+                fb::raw_erase(*pn, 1);
+                pn->scalar(1, v, kind == 4 ? 16 : 4, 4);
+                // and every time of day key (a colour's per channel)
+                fb::Field *kf = fb::raw_field(*pn, 2);
+                if (!kf || !kf->table) continue;
+                if (kind == 3) {
+                    if (fb::Field *kl = fb::raw_field(*kf->table, 0))
+                        for (const fb::NodeP &k : kl->tables) add_to(*k, 1, d[0]);
+                } else
+                    for (int c = 0; c < 4; c++)
+                        if (fb::Field *ch = fb::raw_field(*kf->table, c); ch && ch->table)
+                            if (fb::Field *kl = fb::raw_field(*ch->table, 0))
+                                for (const fb::NodeP &k : kl->tables) add_to(*k, 1, d[c]);
+            }
+        }
+    }
+    b = fb::build(*root);
+    return true;
+}
+
+bool za_light_tint(Bytes &b, const std::string &group, const std::vector<std::string> &params, const float tint[3], float amount, std::string &err,
+                   float scale) {
+    fb::Table t = fb::Table::root({b.data(), b.size()});
+    if (!t.ok) { err = "not a light file"; return false; }
+    fb::NodeP root = fb::raw_read(t, trlgt_shape());
+    fb::Field *gs = fb::raw_field(*root, 1);
+    if (!gs) { err = "a light file without groups"; return false; }
+    float tl = 0.2126f * tint[0] + 0.7152f * tint[1] + 0.0722f * tint[2];
+    if (tl <= 0) tl = 1;
+    auto mix = [&](float rgb[3]) {  // (toward the tint at the colour's own brightness)
+        float L = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+        for (int c = 0; c < 3; c++) rgb[c] = std::max(0.f, (rgb[c] * (1 - amount) + L * tint[c] / tl * amount) * scale);
+    };
+    auto fval = [](fb::WNode &n, int id) {
+        float v = 0;
+        if (fb::Field *f = fb::raw_field(n, id); f && f->raw.size() >= 4) std::memcpy(&v, f->raw.data(), 4);
+        return v;
+    };
+    auto setf = [](fb::WNode &n, int id, float v) { fb::raw_erase(n, id); n.scalar(id, &v, 4, 4); };
+    int done = 0;
+    for (const fb::NodeP &g : gs->tables) {
+        if (node_str(*g, 0) != group) continue;
+        fb::Field *cl = fb::raw_field(*g, 4);
+        for (size_t i = 0; cl && i < cl->tables.size(); i++) {
+            fb::WNode &pn = *cl->tables[i];
+            if (std::find(params.begin(), params.end(), node_str(pn, 0)) == params.end()) continue;
+            float v[4] = {0, 0, 0, 0};
+            if (fb::Field *vf = fb::raw_field(pn, 1)) std::memcpy(v, vf->raw.data(), std::min<size_t>(vf->raw.size(), 16));
+            mix(v);
+            fb::raw_erase(pn, 1);
+            pn.scalar(1, v, 16, 4);
+            done++;
+            // the time of day keys: r, g, b lists; tinted key by key where the three lists have the same hours, else left
+            fb::Field *kf = fb::raw_field(pn, 2);
+            if (!kf || !kf->table) continue;
+            std::vector<fb::NodeP> *ch[3] = {nullptr, nullptr, nullptr};
+            for (int c = 0; c < 3; c++)
+                if (fb::Field *cf = fb::raw_field(*kf->table, c); cf && cf->table)
+                    if (fb::Field *kl = fb::raw_field(*cf->table, 0)) ch[c] = &kl->tables;
+            if (!ch[0] || !ch[1] || !ch[2] || ch[0]->size() != ch[1]->size() || ch[0]->size() != ch[2]->size()) continue;
+            for (size_t k = 0; k < ch[0]->size(); k++) {
+                float h0 = fval(*(*ch[0])[k], 0);
+                if (fval(*(*ch[1])[k], 0) != h0 || fval(*(*ch[2])[k], 0) != h0) continue;
+                float rgb[3] = {fval(*(*ch[0])[k], 1), fval(*(*ch[1])[k], 1), fval(*(*ch[2])[k], 1)};
+                mix(rgb);
+                for (int c = 0; c < 3; c++) setf(*(*ch[c])[k], 1, rgb[c]);
+            }
+        }
+    }
+    if (!done) { err = "no " + group + " colours to tint"; return false; }
+    b = fb::build(*root);
+    return true;
+}
+
+namespace {
+// a colour from a room file: [r, g, b(, a)] linear 0-1, or 0-255 (sRGB, as Source and most editors write them) when any part
+// is above 1 - alpha stays as given
+bool atmo_colour(const Json &j, std::vector<float> &out, float alpha) {
+    if (j.type != Json::Arr || j.size() < 3) return false;
+    bool b255 = false;
+    for (size_t i = 0; i < 3; i++) b255 |= j[i].number() > 1.0;
+    out.clear();
+    for (size_t i = 0; i < 3; i++) {
+        float c = (float)j[i].number();
+        out.push_back(b255 ? std::pow(std::max(c, 0.f) / 255.f, 2.2f) : c);
+    }
+    out.push_back(j.size() > 3 ? (float)j[3].number() : alpha);
+    return true;
+}
+}  // namespace
+
+bool za_atmosphere_puts(const Json &room, std::vector<LightPut> &puts, std::string &err) {
+    auto put = [&](const char *g, const char *param, std::vector<float> v) { puts.push_back({g, g, param, std::move(v)}); };
+    const Json &atmo = room["atmosphere"];
+    const Json &f = atmo.has("fog") ? atmo["fog"] : room["fog"];
+    std::vector<float> col, far;
+    if (f.type == Json::Obj) {
+        if (!atmo_colour(f["color"], col, 1)) col = {0.5f, 0.5f, 0.5f, 1};
+        float dens = (float)f["density"].number(1), start = (float)f["start"].number(20), end = (float)f["end"].number(150);
+        if (end <= start) { err = "fog: end must be past start"; return false; }
+        if (!atmo_colour(f["far_color"], far, col[3])) far = col;
+        float bright = (float)f["brightness"].number(1.0);  // (the game lights its fog colour: a Source colour reads brighter - 0.6 put
+        // Blighthouse's grey 146 fog at the sky's brightness on screen, checked in game)
+        for (int c = 0; c < 3; c++) col[(size_t)c] *= bright, far[(size_t)c] *= bright;
+        float near_a = (float)f["near_alpha"].number(col[3]);
+        put("Fog", "FogIntensity", {dens});
+        put("Fog", "DistanceFogNear", {start}), put("Fog", "DistanceFogNearMin", {start});
+        put("Fog", "DistanceFogFar", {end}), put("Fog", "DistanceFogFarMin", {end});
+        put("Fog", "DistanceFogColorFadeNear", {start}), put("Fog", "DistanceFogColorFadeFar", {end});
+        put("Fog", "DistanceFogColorNear", {col[0], col[1], col[2], near_a});
+        put("Fog", "DistanceFogColorFar", {far[0], far[1], far[2], far[3]});
+        put("Fog", "ScatteringFogIntensity", {(float)f["scattering"].number(0)});  // (the sun's glow through the fog: off by default)
+        put("Fog", "HorizonFogColor", {far[0], far[1], far[2], 1});
+        const Json &h = f["height"];
+        if (h.type == Json::Obj) {
+            std::vector<float> hb, ht;
+            if (!atmo_colour(h["color"], hb, 1)) hb = col;
+            if (!atmo_colour(h["top_color"], ht, 0)) ht = {hb[0], hb[1], hb[2], 0};
+            float top = (float)h["top"].number(20), bottom = (float)h["bottom"].number(0);
+            put("Fog", "HeightFogIntensity", {(float)h["intensity"].number(1)});
+            put("Fog", "HeightFogTop", {top}), put("Fog", "HeightFogBottom", {bottom});
+            put("Fog", "HeightFogColorFadeTop", {top}), put("Fog", "HeightFogColorFadeBottom", {bottom});
+            put("Fog", "HeightFogColorBottom", hb), put("Fog", "HeightFogColorTop", ht);
+        } else put("Fog", "HeightFogIntensity", {0});
+        if ((f["sky"].type != Json::Bool || f["sky"].b) && !f["overcast"].b) put("Sky", "SkyFogColor", {far[0], far[1], far[2], 0});  // (the sky's haze the fog's colour)
+        if (f["overcast"].b) put("Sky", "SkyTopCloudCoverage", {1});  // (clouds all over; the sky's colours tinted - za_room_build, za_light_tint)
+    } else if (f.type != Json::Null) { err = "fog: an object {color, start, end, density, height}"; return false; }
+    const Json &sk = atmo["sky"];
+    if (sk.type == Json::Obj) {
+        std::vector<float> c;
+        for (auto [key, param] : {std::pair<const char *, const char *>{"zenith", "SkyZenithColor"}, {"horizon", "SkyHorizonColor"},
+                                  {"clouds", "SkyCloudColor"}, {"cloud_rim", "SkyCloudColorRim"}, {"fog", "SkyFogColor"}, {"sun_tint", "SkySunTintColor"}})
+            if (atmo_colour(sk[key], c, 0)) put("Sky", param, c);
+        if (sk.has("coverage")) put("Sky", "SkyTopCloudCoverage", {(float)sk["coverage"].number()});
+        if (sk.has("sun")) put("Sky", "SkySunBrightness", {(float)sk["sun"].number()});
+        if (sk.has("stars")) put("Sky", "SkyStarsIntensity", {(float)sk["stars"].number()});
+        if (sk.has("moon")) put("Sky", "SkyMoonBrightness", {(float)sk["moon"].number()});
+    } else if (sk.type != Json::Null) { err = "atmosphere sky: an object {zenith, horizon, clouds, coverage, sun...}"; return false; }
+    const Json &st = atmo["set"];  // ("Group/Param": value or [r, g, b, a] - any value of the game's light files)
+    for (const auto &[k, v] : st.obj) {
+        size_t sl = k.find('/');
+        if (sl == std::string::npos) { err = "atmosphere set: \"Group/Param\" keys (" + k + ")"; return false; }
+        std::vector<float> vals;
+        if (v.type == Json::Num) vals.push_back((float)v.num);
+        else for (size_t i = 0; i < v.size(); i++) vals.push_back((float)v[i].number());
+        std::string grp = k.substr(0, sl);
+        std::string type = grp.rfind("dir_", 0) == 0 ? "Selectable" : grp;
+        puts.push_back({grp, type, k.substr(sl + 1), vals});
+    }
+    return true;
 }
 
 }  // namespace ls

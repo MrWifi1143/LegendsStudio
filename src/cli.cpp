@@ -645,6 +645,34 @@ int main(int argc, char **argv) {
         }
         if (!pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%d spawners, %d rows -> %s (saved)\n", spawners, rows, pd.name(g, sp).c_str());
+    } else if (cmd == "scenetypes" && argc - a > 2) {  // scenetypes <type part> [path part]: scene entries of a component type, with their object
+        g.names().load_list(names_default());
+        g.refresh_names();
+        g.follow_scenes();
+        std::string want = argv[a + 2], pf = argc - a > 3 ? argv[a + 3] : "";
+        std::map<std::string, int> counts;
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || (f.path.compare(f.path.size() - 6, 6, ".trscn") != 0 && f.path.compare(f.path.size() - 6, 6, ".trsot") != 0)) continue;
+            if (!pf.empty() && f.path.find(pf) == std::string::npos) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            Scene sc;
+            if (!sc.parse(b, err)) continue;
+            std::function<void(const std::vector<SceneEntry> &, const std::string &)> walk = [&](const std::vector<SceneEntry> &es, const std::string &obj) {
+                for (const SceneEntry &e : es) {
+                    std::string nm = obj;
+                    if (e.size) {
+                        fb::Table t = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+                        if (t.ok && (e.type == "trinity_SceneObject" || e.type == "trinity_ObjectTemplate")) nm = std::string(t.string(0));
+                    }
+                    counts[e.type]++;
+                    if (e.type.find(want) != std::string::npos) { std::printf("%s\t%s\t%s\n", f.path.c_str(), e.type.c_str(), nm.c_str()); std::fflush(stdout); }
+                    walk(e.kids, nm);
+                }
+            };
+            walk(sc.entries, "");
+        }
+        for (const auto &[t, n] : counts) std::fprintf(stderr, "%8d %s\n", n, t.c_str());
     } else if (cmd == "scenestats") {  // scenestats: every .trscn's root and entry fields (their layout, for the scene writer)
         g.names().load_list(names_default());
         g.refresh_names();
