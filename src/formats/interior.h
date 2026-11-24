@@ -9,6 +9,7 @@
 //   then lights it) unless the light is baked - the base's own textures are never written.
 //   See docs/interiors.md for the rest of a new interior (the area scene, its doors, collision).
 #pragma once
+#include <set>
 #include <string>
 #include <array>
 #include <map>
@@ -53,6 +54,7 @@ struct InteriorTextures {
     // (^field/model/, 50 / 100 / 150 m - matched before a map's own), so the map's own LOD distances count; same depth as the base's)
     std::string out_dir;
     int distance_dither = -1;  // (EnableDistanceDither set on every material: 1 fades a model out by dithering near its culling distance)
+    std::set<int> exact_images;  // (pictures kept at their size and left out of budget_mb: atlases, mapatlas.h - sized by their own share)
 };
 // A big map's triangles cut into square tiles (x, z) of `size` metres, each triangle by its centre: every prim split into one per tile,
 // its mesh name "<mesh>_x<i>z<j>" (keep_mesh) or "t_x<i>z<j>" - za_interior_model's group_by_mesh then makes each tile a model of its own

@@ -1,6 +1,7 @@
 #include "interior.h"
 #include "navgen.h"
 #include "lightbake.h"
+#include "mapatlas.h"
 #include "havokcol.h"
 #include "gltf.h"
 
@@ -519,8 +520,10 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
     uint32_t cap = topt.max_side ? topt.max_side : 8192;
     {
         std::vector<std::pair<uint32_t, uint32_t>> dims;
+        std::set<std::string> used;  // (pictures of materials no prim has - a map's merged into atlases - don't count)
+        for (const ImportPrim &p : sc.prims) used.insert(p.material);
         for (auto &[n, i] : pic)
-            if (i >= 0 && i < (int)sc.rig.images.size() && sc.rig.images[(size_t)i].data.size() > 24) {
+            if (used.count(n) && i >= 0 && i < (int)sc.rig.images.size() && sc.rig.images[(size_t)i].data.size() > 24 && !topt.exact_images.count(i)) {
                 const uint8_t *d = sc.rig.images[(size_t)i].data.data();
                 dims.push_back({(uint32_t)d[16] << 24 | d[17] << 16 | d[18] << 8 | d[19], (uint32_t)d[20] << 24 | d[21] << 16 | d[22] << 8 | d[23]});
             }
@@ -713,7 +716,7 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                 uint32_t w = 0, h = 0;
                 if (has_pic) {
                     if (!png_read(sc.rig.images[(size_t)p->second].data, px, w, h, err)) { err = mname + "'s picture: " + err + " (PNG only)"; return false; }
-                    rgba_fit(px, w, h, cap, true);
+                    if (!topt.exact_images.count(p->second)) rgba_fit(px, w, h, cap, true);
                 } else {
                     auto f = factor.count(mname) ? factor[mname] : std::array<float, 4>{0.8f, 0.8f, 0.8f, 1};
                     w = h = ps;
@@ -2031,18 +2034,60 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         log += ln;
         grouped = true;
     }
+    // ---- the game's limits a big map has to fit (Z-A, measured in game: testout/interiors2/19-gmallbudget)
+    // - GPU buffer handles: every loaded model's materials and parts (a mesh's run of one material) take slots of a fixed pool of
+    //   32,768 (f_7001811e80: when its free list is empty the game aborts - nndiagAbort right after nvnBufferMap). Fitted to three builds
+    //   (Harvest Hollow before / after atlases, gm_gmall_2: 8,500 / 7,000 / 24,200 slots): ~5.6 a model material, ~4.65 a mesh part
+    //   (every level of detail's mesh counts), ~3.3 an instancer - rounded up below.
+    //   The game holds ~900 before a map loads; its characters, effects and UI take more (Hotel Z's lobby: 2,650 in all). gm_gmall_2
+    //   with an instancer per prop model (3,058) and 64 m tiles had ~7,000 model materials = ~80,000 slots: the abort while loading.
+    //   Harvest Hollow (397 models, 735 model materials): 9,400 slots.
+    // - the game heap (4.25 GB on the recomp at 1080p, ~2.3 GB free when a map loads): the models' vertices and textures.
+    // A map is fitted to "budget": {"slots": 24000} (its own share; the rest is the game's): models with fewer than "min_copies"
+    // copies are baked into the map's tiles (instances below), and every model's materials are merged into atlases ("atlas").
+    const Json &bj = room["budget"];
+    const double kMatSlots = 6, kPartSlots = 5, kInstSlots = 3.5, slot_budget = bj["slots"].number(24000);
+    const bool atlas_on = room.has("atlas") ? (room["atlas"].type == Json::Obj || room["atlas"].b) : room["bake"].type != Json::Obj;
+    std::map<std::string, int> alpha_of_mat;  // (material -> its alpha mode: opaque and cut-out materials merge apart)
+    auto parts_of = [&](const std::set<std::string> &mats) {  // (a model's parts: its materials, or its atlases' kinds)
+        if (!atlas_on) return mats.size();
+        bool k[2] = {false, false};
+        for (const std::string &m : mats) k[alpha_of_mat.count(m) && alpha_of_mat[m] ? 1 : 0] = true;
+        return (size_t)k[0] + (size_t)k[1];
+    };
     // ---- repeated models ("instances": {"models": <glb: a mesh per model, in its own space>, "placements": <json>, "tile": 128,
-    // "fade_scale": 1}): placements {"instances": [{"model": <mesh name>, "m": [16 floats, column-major, the map's frame], "fade": metres}]}
-    // - each model (per drawing distance) a model of its own, placed by the game's instancing ("ins" objects with .trins files, a tile's
-    // copies each), and a culling setting per distance: farther copies aren't drawn
+    // "fade_scale": 1, "min_copies": 0, "bake_tile": 32}): placements {"instances": [{"model": <mesh name>, "m": [16 floats,
+    // column-major, the map's frame], "fade": metres}]} - each model (per drawing distance) a model of its own, placed by the game's
+    // instancing ("ins" objects with .trins files, a tile's copies each), and a culling setting per distance: farther copies aren't
+    // drawn. Models with few copies are baked into the map instead (below).
     struct InstSet { std::vector<std::array<float, 16>> m; float radius = 0; };
     std::map<std::string, InstSet> inst;          // (key "<band>_<model>" -> its copies)
     std::map<std::string, float> band_dist;       // (band -> metres)
     size_t lod_models = 0;                        // (lower levels of detail given)
     const Json &ij = room["instances"];
     // (each model's copies in one instancer by default - the game culls every copy by itself; "tile" > 0 groups them per tile of that
-    // size instead. Every instancer's materials take slots of a fixed GPU buffer pool: ~3000 instancers aborted the load, 1421 didn't)
+    // size instead; at most kInsMaxCopies each)
     const float ins_tile = (float)ij["tile"].number(0);
+    auto ins_objects = [&](const InstSet &st) {  // (the instancers a set of copies becomes: per tile, halved to kInsMaxCopies)
+        std::map<std::pair<int, int>, size_t> by;
+        for (const auto &m : st.m)
+            by[ins_tile > 0 ? std::make_pair((int)std::floor(m[12] / ins_tile), (int)std::floor(m[14] / ins_tile)) : std::make_pair(0, 0)]++;
+        std::function<size_t(size_t)> leaves = [&](size_t n) { return n <= kInsMaxCopies ? (size_t)1 : leaves(n / 2) + leaves(n - n / 2); };
+        size_t r = 0;
+        for (auto &[k, n] : by) r += leaves(n);
+        return r;
+    };
+    if (model_glb) {  // (the map's own model parts, as tiled: per mesh, its materials)
+        std::map<std::string, std::set<std::string>> mm;
+        for (const ImportPrim &p : model_sc.prims) mm[lod_key(p.mesh)].insert(p.material);
+        for (auto &ml : model_sc.rig.material_light) alpha_of_mat[ml.name] = ml.alpha;
+        size_t parts = 0;
+        for (auto &[k, s] : mm) parts += parts_of(s);
+        char ln[160];
+        std::snprintf(ln, sizeof ln, "budget: the map's own model: %zu models, %zu parts%s (~%.0f GPU buffer slots of %.0f)\n", mm.size(), parts,
+                      atlas_on ? " after atlases" : "", parts * (kMatSlots + kPartSlots), slot_budget);
+        log += ln;
+    }
     if (ij.type == Json::Obj && model_glb) {
         ImportScene ps;
         if (!load_import(rel_to(dir, ij["models"].string()), ps, err)) { err = "instances: " + err; return false; }
@@ -2064,14 +2109,15 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         const float fscale = (float)ij["fade_scale"].number(1);
         const Json &list = pj["instances"];
         size_t missing = 0;
+        std::map<std::string, float> fade_of;  // (key -> its copies' drawing distance, metres; 0 = always)
         for (size_t i = 0; i < list.size(); i++) {
             const Json &e = list[i];
             const std::string mdl = e["model"].string();
             if (!prims_of.count(mdl) || e["m"].size() != 16) { missing++; continue; }
             float fade = (float)e["fade"].number(0) * fscale;
             std::string band = fade > 0 ? "f" + std::to_string((int)std::lround(fade)) : "fall";
-            if (fade > 0) band_dist[band] = (float)std::lround(fade);
             std::string key = band + "_" + mdl;
+            fade_of[key] = fade > 0 ? (float)std::lround(fade) : 0;
             InstSet &st = inst[key];
             std::array<float, 16> m;
             for (int k = 0; k < 16; k++) m[(size_t)k] = (float)e["m"][(size_t)k].number();
@@ -2079,6 +2125,158 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             st.radius = std::max(st.radius, radius_of[mdl] * sc);
             st.m.push_back(m);
         }
+        model_sc.rig.images.insert(model_sc.rig.images.end(), ps.rig.images.begin(), ps.rig.images.end());  // (their pictures: indices moved)
+        {
+            const int off = (int)(model_sc.rig.images.size() - ps.rig.images.size());
+            for (auto &[mn, im] : ps.rig.material_image)
+                if (!std::any_of(model_sc.rig.material_image.begin(), model_sc.rig.material_image.end(), [&](auto &x) { return x.first == mn; }))
+                    model_sc.rig.material_image.emplace_back(mn, im < 0 ? im : im + off);
+            for (auto &ml : ps.rig.material_light)
+                if (!std::any_of(model_sc.rig.material_light.begin(), model_sc.rig.material_light.end(), [&](auto &x) { return x.name == ml.name; }))
+                    model_sc.rig.material_light.push_back(ml), alpha_of_mat[ml.name] = ml.alpha;
+        }
+        // ---- which models are baked: those with fewer copies than min_copies (all drawing distances together). "min_copies" 0
+        // (the default) = 2, raised until the map's parts fit the budget. A baked copy is the model's most detailed mesh, moved into
+        // place, in a model per drawing distance band and bake_tile square ("<band>_bk_x<i>z<j>": each culled at its band's
+        // distance + the square's half diagonal + the copy's radius, rounded up to 25 / 50 / 75 / 100 / 150 / 200 / 300 m, farther =
+        // always drawn) - few models where there were thousands of instancers, one draw per material per square.
+        const float bake_tile = (float)ij["bake_tile"].number(32);
+        std::map<std::string, size_t> copies_of;  // (model -> copies, all bands)
+        std::map<std::string, std::set<std::string>> mats_of;  // (model -> its materials, LODs too)
+        for (auto &[key, st] : inst) copies_of[key.substr(key.find('_') + 1)] += st.m.size();
+        for (auto &[mesh, ids] : prims_of)
+            for (size_t pi : ids) mats_of[lod_key(mesh)].insert(ps.prims[pi].material);
+        std::map<std::string, size_t> mesh_parts_of;  // (model -> its parts over all its levels of detail)
+        {
+            std::map<std::string, std::set<std::string>> per_mesh;
+            for (auto &[mesh, ids] : prims_of)
+                for (size_t pi : ids) per_mesh[mesh].insert(ps.prims[pi].material);
+            for (auto &[mesh, st] : per_mesh) mesh_parts_of[lod_key(mesh)] += parts_of(st);
+        }
+        auto bake_band = [&](float fade, float radius) -> int {  // (metres; 0 = always drawn)
+            if (fade <= 0) return 0;
+            float x = fade + 0.7072f * bake_tile + radius;
+            for (int b : {25, 50, 75, 100, 150, 200, 300})
+                if (x <= (float)b) return b;
+            return 0;
+        };
+        auto bake_square = [&](const std::array<float, 16> &m) { return std::make_pair((int)std::floor(m[12] / bake_tile), (int)std::floor(m[14] / bake_tile)); };
+        size_t world_parts = 0;
+        {
+            std::map<std::string, std::set<std::string>> mm;
+            for (const ImportPrim &p : model_sc.prims) mm[lod_key(p.mesh)].insert(p.material);
+            for (auto &[k, s] : mm) world_parts += parts_of(s);
+        }
+        struct Est { size_t parts = 0, mparts = 0, objects = 0, baked_models = 0, baked_copies = 0, inst_models = 0; double slots = 0; };
+        auto estimate = [&](size_t T) {
+            Est e;
+            std::map<std::tuple<int, int, int>, std::set<std::string>> bk;  // ((band, square) -> materials)
+            for (auto &[key, st] : inst) {
+                const std::string mdl = key.substr(key.find('_') + 1);
+                if (copies_of[mdl] >= T) {
+                    size_t o = ins_objects(st);
+                    e.objects += o, e.parts += o * parts_of(mats_of[mdl]), e.mparts += o * mesh_parts_of[mdl], e.inst_models++;
+                    continue;
+                }
+                for (const auto &m : st.m) {
+                    float sc = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+                    auto sq = bake_square(m);
+                    auto &s = bk[{bake_band(fade_of[key], radius_of[mdl] * sc), sq.first, sq.second}];
+                    for (size_t pi : prims_of[mdl]) s.insert(ps.prims[pi].material);
+                }
+                e.baked_copies += st.m.size();
+            }
+            for (auto &[k, s] : bk) e.parts += parts_of(s), e.mparts += parts_of(s);
+            e.baked_models = bk.size();
+            e.parts += world_parts, e.mparts += world_parts;
+            e.slots = kMatSlots * (double)e.parts + kPartSlots * (double)e.mparts + kInstSlots * (double)e.objects;
+            return e;
+        };
+        const size_t min_given = (size_t)ij["min_copies"].number(0);
+        size_t T = min_given ? min_given : 2, most = 1;
+        for (auto &[m, n] : copies_of) most = std::max(most, n);
+        Est est = estimate(T);
+        if (!min_given)
+            while (est.slots > slot_budget) {  // (the next fewest copies a model still instanced has: those baked too)
+                size_t n = 0;
+                for (auto &[m, c] : copies_of) if (c >= T && (!n || c < n)) n = c;
+                if (!n) break;
+                T = n + 1, est = estimate(T);
+            }
+        // the baking
+        size_t baked_models = 0;
+        {
+            std::map<std::pair<std::string, std::string>, size_t> prim_at;  // ((mesh, material) -> its prim in model_sc)
+            auto num = [](int v) { return v < 0 ? "m" + std::to_string(-v) : std::to_string(v); };
+            std::set<std::string> gone;
+            for (auto &[key, st] : inst) {
+                const std::string mdl = key.substr(key.find('_') + 1);
+                if (copies_of[mdl] >= T) continue;
+                gone.insert(key);
+                for (const auto &m : st.m) {
+                    float sc = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+                    const int b = bake_band(fade_of[key], radius_of[mdl] * sc);
+                    const auto sq = bake_square(m);
+                    const std::string band = b ? "f" + std::to_string(b) : "fall";
+                    if (b) band_dist[band] = (float)b;
+                    const std::string mesh = band + "_bk_x" + num(sq.first) + "z" + num(sq.second);
+                    // (normals by the cofactor matrix: right for any scale; a mirrored copy's triangles turned back)
+                    const float a = m[0], bb = m[4], c = m[8], d = m[1], e = m[5], f = m[9], gg = m[2], h = m[6], i = m[10];
+                    const float cof[9] = {e * i - f * h, -(d * i - f * gg), d * h - e * gg, -(bb * i - c * h), a * i - c * gg, -(a * h - bb * gg),
+                                          bb * f - c * e, -(a * f - c * d), a * e - bb * d};
+                    const bool mirror = a * cof[0] + bb * cof[1] + c * cof[2] < 0;
+                    for (size_t pi : prims_of[mdl]) {
+                        const ImportPrim &p = ps.prims[pi];
+                        auto it = prim_at.find({mesh, p.material});
+                        if (it == prim_at.end()) {
+                            ImportPrim q;
+                            q.mesh = mesh, q.material = p.material;
+                            model_sc.prims.push_back(std::move(q));
+                            it = prim_at.emplace(std::make_pair(mesh, p.material), model_sc.prims.size() - 1).first;
+                        }
+                        ImportPrim &q = model_sc.prims[it->second];
+                        const size_t nv = p.verts(), base_v = q.verts();
+                        // (the attributes: what one copy has the merged prim needs for all - filled for those without)
+                        auto pad = [&](std::vector<float> &dst, const std::vector<float> &src, int n, size_t before, std::initializer_list<float> dflt) {
+                            if (src.empty() && dst.empty()) return;
+                            if (dst.size() < before * (size_t)n)
+                                for (size_t k = dst.size() / (size_t)n; k < before; k++) dst.insert(dst.end(), dflt);
+                        };
+                        pad(q.nrm, p.nrm, 3, base_v, {0, 1, 0}), pad(q.uv0, p.uv0, 2, base_v, {0, 0}), pad(q.uv1, p.uv1, 2, base_v, {0, 0});
+                        pad(q.col, p.col, 4, base_v, {1, 1, 1, 1});
+                        for (size_t v = 0; v < nv; v++) {
+                            const float x = p.pos[3 * v], y = p.pos[3 * v + 1], z = p.pos[3 * v + 2];
+                            q.pos.insert(q.pos.end(), {m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13],
+                                                       m[2] * x + m[6] * y + m[10] * z + m[14]});
+                            if (p.nrm.size() >= 3 * nv) {
+                                const float nx = p.nrm[3 * v], ny = p.nrm[3 * v + 1], nz = p.nrm[3 * v + 2];
+                                float o[3] = {cof[0] * nx + cof[1] * ny + cof[2] * nz, cof[3] * nx + cof[4] * ny + cof[5] * nz, cof[6] * nx + cof[7] * ny + cof[8] * nz};
+                                float l = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+                                if (l < 1e-20f) l = 1;
+                                q.nrm.insert(q.nrm.end(), {o[0] / l, o[1] / l, o[2] / l});
+                            } else if (!q.nrm.empty()) q.nrm.insert(q.nrm.end(), {0, 1, 0});
+                            if (p.uv0.size() >= 2 * nv) q.uv0.insert(q.uv0.end(), {p.uv0[2 * v], p.uv0[2 * v + 1]});
+                            else if (!q.uv0.empty()) q.uv0.insert(q.uv0.end(), {0, 0});
+                            if (p.uv1.size() >= 2 * nv) q.uv1.insert(q.uv1.end(), {p.uv1[2 * v], p.uv1[2 * v + 1]});
+                            else if (!q.uv1.empty()) q.uv1.insert(q.uv1.end(), {0, 0});
+                            if (p.col.size() >= 4 * nv) q.col.insert(q.col.end(), p.col.begin() + (long)(4 * v), p.col.begin() + (long)(4 * v + 4));
+                            else if (!q.col.empty()) q.col.insert(q.col.end(), {1, 1, 1, 1});
+                        }
+                        for (size_t t = 0; t + 2 < p.idx.size(); t += 3) {
+                            const uint32_t i0 = (uint32_t)base_v + p.idx[t], i1 = (uint32_t)base_v + p.idx[t + 1], i2 = (uint32_t)base_v + p.idx[t + 2];
+                            if (mirror) q.idx.insert(q.idx.end(), {i0, i2, i1});
+                            else q.idx.insert(q.idx.end(), {i0, i1, i2});
+                        }
+                    }
+                }
+            }
+            for (const std::string &k : gone) inst.erase(k);
+            std::set<std::string> meshes;
+            for (auto &[k, at] : prim_at) meshes.insert(k.first);
+            baked_models = meshes.size();
+        }
+        for (auto &[key, st] : inst)  // (the instanced models' bands)
+            if (fade_of[key] > 0) band_dist[key.substr(0, key.find('_'))] = fade_of[key];
         for (auto &[key, st] : inst) {  // (the models: copies of their meshes' prims, named by key - and their levels of detail, "<mesh>#lod<k>")
             const std::string mdl = key.substr(key.find('_') + 1);
             for (int k = 0; k < 8; k++) {
@@ -2092,23 +2290,73 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 if (k) lod_models++;
             }
         }
-        model_sc.rig.images.insert(model_sc.rig.images.end(), ps.rig.images.begin(), ps.rig.images.end());  // (their pictures: indices moved)
-        {
-            const int off = (int)(model_sc.rig.images.size() - ps.rig.images.size());
-            for (auto &[mn, im] : ps.rig.material_image)
-                if (!std::any_of(model_sc.rig.material_image.begin(), model_sc.rig.material_image.end(), [&](auto &x) { return x.first == mn; }))
-                    model_sc.rig.material_image.emplace_back(mn, im < 0 ? im : im + off);
-            for (auto &ml : ps.rig.material_light)
-                if (!std::any_of(model_sc.rig.material_light.begin(), model_sc.rig.material_light.end(), [&](auto &x) { return x.name == ml.name; }))
-                    model_sc.rig.material_light.push_back(ml);
-        }
         size_t copies = 0;
         for (auto &[k, st] : inst) copies += st.m.size();
-        char ln[200];
-        std::snprintf(ln, sizeof ln, "instances: %zu models (%zu with their drawing distance), %zu copies, %zu distances%s\n", inst.size(), prims_of.size(),
+        char ln[400];
+        std::snprintf(ln, sizeof ln, "instances: %zu models (%zu with their drawing distance), %zu copies, %zu distances%s\n", copies_of.size(), inst.size(),
                       copies, band_dist.size(), missing ? (" (" + std::to_string(missing) + " placements of unknown models left out)").c_str() : "");
         log += ln;
+        std::snprintf(ln, sizeof ln, "  baked into the map: models with fewer than %zu copies%s - %zu copies of %zu models, in %zu models (%.0f m squares)\n", T,
+                      min_given ? "" : " (as many as the budget needs)", est.baked_copies, (size_t)std::count_if(copies_of.begin(), copies_of.end(), [&](auto &x) { return x.second < T; }), baked_models, bake_tile);
+        log += ln;
+        std::snprintf(ln, sizeof ln, "budget: ~%zu model materials, %zu mesh parts, %zu instancers = ~%.0f GPU buffer slots (budget %.0f of the game's 32768)\n",
+                      est.parts, est.mparts, est.objects, est.slots, slot_budget);
+        log += ln;
         grouped = true;
+    }
+    // ---- atlases (mapatlas.h): every model's materials merged into one per kind (opaque / cut-out) over atlas pictures - "atlas":
+    // false keeps them (the default for a baked room); {"cell": 256 (0: the largest that fits the texture budget), "max": 2048,
+    // "growth": 8}. Their pictures keep their size in the model (InteriorTextures::exact_images) and take their share of the budget.
+    std::set<int> atlas_images;
+    int atlas_mb = 0;
+    if (grouped && atlas_on && model_glb) {
+        const Json &aj = room["atlas"];
+        AtlasOptions ao;
+        ao.max_side = (uint32_t)aj["max"].number(2048), ao.max_growth = (float)aj["growth"].number(8);
+        auto group_of = [](const std::string &mesh) { return lod_key(mesh); };
+        // (the texture budget: a big map's 768 MB unless the room says - gm_gmall_2's 256 px atlas cells: ~420 MB, the game heap
+        // still had ~1.2 GB free; its pictures left as they are counted at 256 px)
+        const double budget = room["textures"]["budget_mb"].number(768);
+        uint32_t cell = (uint32_t)aj["cell"].number(0);
+        AtlasPlan pl;
+        auto mb = [&](uint32_t c) { return (double)pl.cells * c * c * 4 / 3 / (1024.0 * 1024.0); };  // (BC7: a byte a pixel, + mips)
+        if (cell) ao.cell = cell, pl = atlas_plan(model_sc, group_of, ao);
+        else
+            for (cell = 256;; cell /= 2) {
+                ao.cell = cell, pl = atlas_plan(model_sc, group_of, ao);
+                if (cell <= 32 || mb(cell) <= budget - (double)pl.kept * 256 * 256 * 4 / 3 / (1024.0 * 1024.0)) break;
+            }
+        AtlasStats ast;
+        if (!atlas_scene(model_sc, group_of, ao, ast, err)) return false;
+        for (size_t i = 0; i < model_sc.rig.images.size(); i++)
+            if (model_sc.rig.images[i].name.rfind("lzat", 0) == 0) atlas_images.insert((int)i);
+        atlas_mb = (int)std::lround(mb(cell));
+        char ln[300];
+        std::snprintf(ln, sizeof ln, "atlases: %zu model materials merged into %zu (%u px cells, ~%d MB), %zu left as they are; triangles %zu -> %zu (cut at whole UVs)\n",
+                      ast.merged, ast.atlases, cell, atlas_mb, ast.kept, ast.tris_in, ast.tris_out);
+        log += ln;
+    }
+    if (grouped && model_glb) {  // ---- what the map will take of the game's pools (the parts as the models will have them)
+        std::map<std::string, std::set<std::string>> mm;
+        size_t verts = 0, tris = 0;
+        std::map<std::string, std::set<std::pair<std::string, std::string>>> mp;  // (per model: its meshes' parts, every level of detail's)
+        for (const ImportPrim &p : model_sc.prims)
+            mm[lod_key(p.mesh)].insert(p.material), mp[lod_key(p.mesh)].insert({p.mesh, p.material}), verts += p.verts(), tris += p.idx.size() / 3;
+        size_t parts = 0, mparts = 0, objects = 0;
+        for (auto &[k, s] : mm) {
+            auto it = inst.find(k);
+            size_t o = it == inst.end() ? 1 : ins_objects(it->second);
+            parts += s.size() * o, mparts += mp[k].size() * o;
+            if (it != inst.end()) objects += o;
+        }
+        const double slots = kMatSlots * (double)parts + kPartSlots * (double)mparts + kInstSlots * (double)objects;
+        char ln[400];
+        std::snprintf(ln, sizeof ln, "pools: %zu models, %zu model materials, %zu mesh parts, %zu instancers = ~%.0f GPU buffer slots (budget %.0f; "
+                      "the game's pool: 32768); %zu vertices, %zu triangles\n", mm.size(), parts, mparts, objects, slots, slot_budget, verts, tris);
+        log += ln;
+        if (slots > slot_budget)
+            log += "WARNING: the map needs more GPU buffer slots than its budget - the game aborts loading it when its pool (32768) runs out. "
+                   "Merge more (\"atlas\"), bake more (\"instances\": {\"min_copies\": ...}), use bigger tiles, or leave props out.\n";
     }
     // (a tiled / instanced map's models in a folder of their own: field/lzmdl/<the base's folders>/<map>/ - the game's "Field" LOD
     // setting (^field/model/, 50 / 100 / 150 m) would otherwise win over the map's own LOD distances; "model_dir" sets another)
@@ -2245,6 +2493,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             if (tj.has("bc7")) tx.bc7 = tj["bc7"].b;
             tx.group_by_mesh = grouped;
             tx.out_dir = model_dir;
+            tx.exact_images = atlas_images;
+            if (atlas_images.size()) tx.budget_mb = std::max(32, (int)tj["budget_mb"].number(768) - atlas_mb);
             if (room.has("distance_dither")) tx.distance_dither = room["distance_dither"].b ? 1 : 0;
             if (!za_interior_model(g, base, &model_sc, tag, im, err, bk ? &bs : nullptr, bk ? &occ : nullptr,
                                    (int)room["model_materials"].number(64), tx)) { err = "the model: " + err; return false; }

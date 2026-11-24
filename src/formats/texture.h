@@ -84,5 +84,6 @@ const char *tex_pack_kind(const TexInfo &ti, const TexFormat &f);
 // PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)
 bool png_read(const Bytes &file, std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, std::string &err);
 bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h);
+Bytes png_encode(const uint8_t *rgba, uint32_t w, uint32_t h);  // (in memory; empty on failure)
 
 }  // namespace ls

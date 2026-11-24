@@ -131,8 +131,26 @@ GPU ~97 ms). Room file keys for big maps (all of them: GPU ~3 ms on the same map
   their radius - copied from a Lumiose plant's). `props.glb`: a mesh per model in its own space; `"<mesh>#lod<k>"` meshes are its
   lower levels of detail. Placements: `{"instances": [{"model": "<mesh>", "m": [16 floats], "fade": metres}]}`. Each model per
   distance band (`f<metres>`) is a model of its own with a culling setting; `tile` 0 = one instancer per model (the game culls and
-  picks the level of detail per copy). **Limit**: every instancer's materials take slots of a fixed GPU buffer pool - 2,980 instancers
-  (128 m tiles) aborted the load, 1,421 loaded; 907 tile models aborted it too (the 4 GB game heap), 350 loaded.
+  picks the level of detail per copy). `"min_copies"`: models with fewer copies are **baked** into the map instead (their most
+  detailed mesh moved into place, in a model per drawing distance band and `"bake_tile"` square - 32 m: `<band>_bk_x<i>z<j>`,
+  culled at the band's distance + the square's half diagonal + the copy's radius, rounded up to 25 / 50 / 75 / 100 / 150 / 200 /
+  300 m, farther = always drawn). 0 (the default) = 2, raised until the map fits its budget (below).
+- **The game's pools** (Z-A, measured with a Lua hook on the pool's count): a loaded model's materials and parts (a mesh's run
+  of one material, every level of detail's mesh) take slots of a fixed pool of **32,768 GPU buffer handles** (`f_7001811e80`;
+  when its free list is empty the game aborts - nndiagAbort right after nvnBufferMap): ~5.6 a model material + ~4.65 a mesh
+  part + ~3.3 an instancer (fitted to three builds). The game holds ~900 before a map loads (Hotel Z's lobby: 2,650 in all);
+  Harvest Hollow took 9,400 (735 model materials, 201 instancers), 7,000 with atlases. gm_gmall_2 with an instancer per prop
+  model (3,058) and 64 m tiles had ~7,000 model materials (~80,000 slots): it aborted while loading with 2 GB of heap still
+  free. The room build counts it (`pools:` in the log, a WARNING past `"budget": {"slots": 24000}`, the map's share) and
+  bakes more models (`min_copies`) until the estimate fits.
+  The heap (4.25 GB at 1080p on the recomp, ~2.3 GB free when a map loads) holds the models' vertices and textures: 907
+  tile models of Harvest Hollow's 14 M baked triangles ran it out.
+- `"atlas"` (on for a tiled / instanced room without a bake; `false` = off, or `{"cell": 0, "max": 2048, "growth": 8}`): each
+  model's materials (all copies of one template differing by their picture) merged into one per kind - opaque, cut-out - over
+  atlas pictures (`formats/mapatlas.h`): each picture in a cell with a border of its own wrapped texels; triangles that span
+  several UV units (a repeating wall texture) cut along whole units, each piece moved into its square. A material whose
+  triangles would become more than `growth` x as many pieces (+ 512) stays as it is. `cell` 0 = the largest (256, 128...) whose
+  atlases fit their share of the texture budget; the atlas pictures keep their size in the model.
 - Levels of detail: the model's `.trmdl` lists its LOD meshes (`{1 [meshes], 4 [{0 [{0 index}], 1 "Custom"}]}`), switched at a
   `trinity_ModelLodSetting` per band (`lod` x its distance). The game's own "Field" setting (`^field/model/`, 50 / 100 / 150 m) is
   matched first, so a tiled / instanced map's models go to a folder of their own: `field/lzmdl/<the base's folders>/<map>/`
@@ -251,7 +269,11 @@ emission / occlusion maps shared by the room, and the baked light map when there
   a shape (`mtrstats`); a room is split into models of `model_materials` (64) materials each, placed together (the
   scene's extra model objects; the minimap merges them). Checked in game: gm_construct 48 materials (one model),
   gm_gmall_2 with its props 3848 materials in 61 models, 7 M triangles - every surface textured, leaves cut out.
-- Big maps: the texture budget halves the pictures (gm_gmall_2: 3848 pictures at 256 px, 231 MB BC7).
+- Big maps: the texture budget halves the pictures (gm_gmall_2: 3848 pictures at 256 px, 231 MB BC7) - with atlases: 383 atlas
+  pictures of 256 px cells (~435 MB) + 594 pictures left (123 MB), the game heap ~1.2 GB free in the map.
+- gm_gmall_2 in game (Z-A, 1080p, RTX 4090): it aborted loading before; now 1,141 models (25 world tiles, 161 baked squares, 955
+  instancers - models with 1-2 copies baked), 1,422 model materials: 19,400 pool slots (was > 32,768), 60 fps, GPU 1.8-3.7 ms
+  outside, ~3.5 ms in the mall (Harvest Hollow: 7,950 slots, GPU ~3.5 ms). Five room mods together load each map in turn.
 
 ## Water
 

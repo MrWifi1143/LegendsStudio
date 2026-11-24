@@ -916,6 +916,15 @@ bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_
     return ok;
 }
 
+Bytes png_encode(const uint8_t *rgba, uint32_t w, uint32_t h) {
+    size_t n = 0;
+    void *png = tdefl_write_image_to_png_file_in_memory(rgba, (int)w, (int)h, 4, &n);
+    if (!png) return {};
+    Bytes out((const uint8_t *)png, (const uint8_t *)png + n);
+    mz_free(png);
+    return out;
+}
+
 uint64_t tex_pack_key(const uint8_t *p, size_t n) {  // (the recomps' textures.c hash_full, | 1)
     uint64_t h0 = 0x9E3779B97F4A7C15ull ^ (uint64_t)n, h1 = 0xC2B2AE3D27D4EB4Full, h2 = 0x165667B19E3779F9ull, h3 = 0x27D4EB2F165667C5ull;
     size_t i = 0;
