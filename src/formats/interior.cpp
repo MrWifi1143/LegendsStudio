@@ -564,6 +564,7 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
         }
         sc.prims.clear();
     }
+    bool lod_capped_said = false;
     for (size_t gi = 0; gi < groups.size(); gi++) {
         const std::string ctag = !group_key.empty() ? tag + "_" + group_key[gi] : gi ? tag + "_" + std::to_string(gi + 1) : tag;
         std::set<std::string> here(groups[gi].begin(), groups[gi].end());
@@ -593,6 +594,20 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
         fb_rename(mdl, ren);
         // its lower levels of detail ("<mesh>#lod<k>"): each imported over the base too, its mesh files "..._lod<k>", listed in the
         // model after the most detailed one with one LOD entry naming them all - the game switches at its ModelLodSetting's distances
+        // At most 3 levels (the most detailed + 2): the game's instancing culls into one bucket per level, and a model with 4
+        // (Source LOD 0-3) got no switch distances (inf) and its 4th bucket's count was never reset - it grew every frame,
+        // the draw's instance count with it: past the copies' list, garbage transforms (huge dark sheets, stretched ground)
+        // and 45 ms of GPU (Harvest Hollow, Z-A). Of more lower levels, the next one and the lowest are kept.
+        if (lod_parts[gi].size() > 2) {
+            auto first = lod_parts[gi].begin(), last = std::prev(lod_parts[gi].end());
+            std::map<int, ImportScene> keep;
+            keep[1] = std::move(first->second), keep[2] = std::move(last->second);
+            if (!quiet || !lod_capped_said)
+                out.log += "  " + ctag + ": " + std::to_string(lod_parts[gi].size() + 1) + " levels of detail, 3 kept (levels 0, " +
+                           std::to_string(first->first) + ", " + std::to_string(last->first) + ")" + (quiet ? " - and so for every such model" : "") + "\n";
+            lod_capped_said = true;
+            lod_parts[gi] = std::move(keep);
+        }
         if (!lod_parts[gi].empty() && meshes.size() == 1) {
             std::vector<std::string> names = {tagged(meshes[0], ctag)};
             for (auto &[k, lsc] : lod_parts[gi]) {
@@ -992,6 +1007,7 @@ static const char *kBoxScene = "world/ik_scene/field/area/t1/sub_scene/t1_bk04_s
 static const char *kBoxObject = "bk_subq01_sa_replace01_col";  // (a solid box: a cafe table's)
 static const char *kTemplateArea = "world/ik_scene/field/area/t1_i003_/t1_i003_0.trscn";
 static const char *kInsScene = "world/ik_scene/field/unity_output/t1_lb_bk17_streaming_s_/t1_lb_bk17_streaming_s_0.trscn";
+static const size_t kInsMaxCopies = 1024;  // (an instancer's copies: the 64 KB constant buffer its matrices are read from, 64 bytes each)
 static const char *kInsObject = "ins_root_t1_pl010_010_X00_Z00";  // (a plant's instancer: ModelComponent + ModelInstancerComponent)
 static const char *kInsObjectOwn = "ins_root_t1_ar041_000_X00_Z00";  // (a column's: its ModelComponent has field 4 set and distances of its own)
 static const char *kResidentScene = "world/ik_scene/parts/common_resident_/common_resident_0.trscn";  // (model culling / LOD settings)
@@ -2248,13 +2264,35 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 }
                 if (sp.model.empty()) sp.model = im.trmdl;
                 // instancers: each model's copies in tiles of ins_tile metres (a .trins each)
-                size_t nfile = 0;
+                size_t nfile = 0, ins_split = 0;
                 for (auto &[key, st] : inst) {
                     std::map<std::pair<int, int>, std::vector<size_t>> by;
                     for (size_t i = 0; i < st.m.size(); i++)
                         by[ins_tile > 0 ? std::make_pair((int)std::floor(st.m[i][12] / ins_tile), (int)std::floor(st.m[i][14] / ins_tile))
                                         : std::make_pair(0, 0)].push_back(i);
+                    // At most 1024 copies an instancer: the game's instanced vertex shaders read the copies' 64-byte matrices from a
+                    // constant buffer (cb9), and a constant buffer is 64 KB - copy 1024 and up read past it (the recomp: its last row
+                    // again; the Switch: zeros). Harvest Hollow's 2,430 corn plants in one instancer: huge stretched dark-brown sheets
+                    // over the cornfield and the sky. A bigger set is cut in halves across its longer side until each part fits.
+                    std::vector<std::vector<size_t>> parts;
                     for (auto &[tk, ids] : by) {
+                        std::vector<std::vector<size_t>> todo = {ids};
+                        while (!todo.empty()) {
+                            std::vector<size_t> v = std::move(todo.back());
+                            todo.pop_back();
+                            if (v.size() <= kInsMaxCopies) { parts.push_back(std::move(v)); continue; }
+                            float lo2[2] = {1e30f, 1e30f}, hi2[2] = {-1e30f, -1e30f};
+                            for (size_t i : v)
+                                for (int c = 0; c < 2; c++) lo2[c] = std::min(lo2[c], st.m[i][(size_t)(12 + 2 * c)]), hi2[c] = std::max(hi2[c], st.m[i][(size_t)(12 + 2 * c)]);
+                            const size_t ax = hi2[1] - lo2[1] > hi2[0] - lo2[0] ? 14 : 12;
+                            std::sort(v.begin(), v.end(), [&](size_t a, size_t b) { return st.m[a][ax] < st.m[b][ax]; });
+                            std::vector<size_t> h(v.begin() + (long)(v.size() / 2), v.end());
+                            v.resize(v.size() / 2);
+                            todo.push_back(std::move(v)), todo.push_back(std::move(h));
+                        }
+                    }
+                    if (parts.size() > by.size()) ins_split += parts.size() - by.size();
+                    for (const std::vector<size_t> &ids : parts) {
                         float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
                         Bytes mats(ids.size() * 64);
                         for (size_t j = 0; j < ids.size(); j++) {
@@ -2299,6 +2337,10 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 char ln[160];
                 std::snprintf(ln, sizeof ln, "  %zu models: %zu placed whole, %zu instancers\n", im.groups.size(), more_models.size() + 1, sp.instancers.size());
                 log += ln;
+                if (ins_split) {
+                    std::snprintf(ln, sizeof ln, "  (%zu more instancers: no instancer holds over %zu copies)\n", ins_split, kInsMaxCopies);
+                    log += ln;
+                }
             }
             room_probe = im.probe;
             log += "model " + im.trmdl + " (" + std::to_string(im.files.size()) + " files)\n" + im.log;

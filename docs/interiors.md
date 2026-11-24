@@ -138,6 +138,12 @@ GPU ~97 ms). Room file keys for big maps (all of them: GPU ~3 ms on the same map
   matched first, so a tiled / instanced map's models go to a folder of their own: `field/lzmdl/<the base's folders>/<map>/`
   (`"model_dir"` sets another; textures the models don't write are pointed back with `../`). In game: Source LOD 0 near and its
   lowest far cost the same GPU time as the lowest everywhere (3 ms); under `field/model/` (Field's 50 m) it was 44 ms.
+- **Game limits of its instancing** (Z-A, found on Harvest Hollow - huge stretched dark sheets over the cornfield and the sky):
+  an instancer holds at most **1024 copies** (its vertex shader reads the copies' 64-byte matrices from a 64 KB constant
+  buffer; copy 1024 and up read past it), so bigger sets are cut in halves across their longer side until each fits; and
+  a model has at most **3 levels of detail** (with 4 the game gave it no switch distances and never reset its 4th culling
+  bucket: the draws' instance count grew every frame - 45 ms of GPU, every prop gone, garbage sheets). Of Source's LOD 0-3,
+  LOD 0, 1 and 3 are kept.
 - `"distance_dither": true`: EnableDistanceDither on every material (the game's props fade out by dithering).
 - Every room model now leaves out the base's parts and shapes nothing went to (each was an empty draw call) and the base's
   materials no part uses.
