@@ -58,6 +58,7 @@ struct Tri {
     V3 a, e1, e2, ng;  // (ng: unit geometric normal, from the winding)
     uint32_t prim;     // (scene prim; ~0u - k: occluder k)
     uint32_t face;     // the prim's triangle
+    bool clear = false;  // (a see-through material - glTF alphaMode BLEND: casts no shadow, as VRAD's $translucent; rays still bounce off it)
 };
 struct Node {
     float lo[3], hi[3];
@@ -131,7 +132,7 @@ public:
             const Node &nd = nodes[n];
             if (nd.count) {
                 for (uint32_t i = nd.first; i < nd.first + nd.count; i++)
-                    if (tri_hit(i, o, d, h)) return true;
+                    if (!tris[i].clear && tri_hit(i, o, d, h)) return true;
                 if (!sp) break;
                 n = stack[--sp];
                 continue;
@@ -234,6 +235,7 @@ private:
 // ---- materials: a base colour (picture or factor) and emission ----
 struct Mat {
     V3 base{0.6f, 0.6f, 0.6f}, emit;
+    bool clear = false;   // (alphaMode BLEND: glass - lets the light through)
     std::vector<V3> img;  // linear, small
     uint32_t w = 0, h = 0;
     V3 at(float u, float v) const {
@@ -330,6 +332,9 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     xatlas::ComputeCharts(atlas, co);
     xatlas::PackOptions po;
     po.padding = 2, po.bilinear = true, po.blockAlign = true, po.texelsPerUnit = s.density;
+    // (a chart longer than half the atlas is scaled down to that, not the whole map's density: one long strip of a converted
+    // map's cliffs - 5 km of charts unrolled - took gm_blighthouse from 8 texels a metre to 0.8)
+    po.maxChartSize = (uint32_t)s.max_size / 2;
     float density = s.density;
     for (int tries = 0; tries < 8; tries++) {
         po.texelsPerUnit = density;
@@ -384,6 +389,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             if (ml.name == p.material) {
                 mt.base = V3(ml.base[0], ml.base[1], ml.base[2]);
                 mt.emit = V3(ml.emissive) * s.emissive;
+                mt.clear = ml.alpha == 2 && s.clear_blend;
             }
         auto em = s.emissive_materials.find(p.material);
         if (em != s.emissive_materials.end()) mt.emit = V3(em->second[0], em->second[1], em->second[2]);
@@ -426,7 +432,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             V3 n = cross(b - a, c - a);
             float l = len(n);
             if (l < 1e-12f) continue;
-            bvh.tris.push_back({a, b - a, c - a, n * (1 / l), (uint32_t)pi, (uint32_t)(f / 3)});
+            bvh.tris.push_back({a, b - a, c - a, n * (1 / l), (uint32_t)pi, (uint32_t)(f / 3), mats[(size_t)prim_mat[pi]].clear});
             scene_area += l / 2;
             slo = vmin(slo, vmin(a, vmin(b, c))), shi = vmax(shi, vmax(a, vmax(b, c)));
         }
@@ -800,6 +806,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
     // ---- 6. the maps: dilated over the whole atlas (BC6H blocks and filtering see no black)
     for (size_t i = 0; i < NT; i++) cur[i] = dir[i] + ind[i];
     std::vector<V3> d1 = lights_only;
+    float floor_median = 0;
     {  // the floors' light (texels facing up): what the exposure is judged by, and "auto" sets it
         std::vector<float> fl;
         for (size_t i = 0; i < NT; i++)
@@ -808,8 +815,10 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
             std::sort(fl.begin(), fl.end());
             auto pc = [&](float q) { return fl[std::min(fl.size() - 1, (size_t)(q * (float)fl.size()))]; };
             float k = 1;
+            floor_median = pc(0.5f);
             if (s.auto_exposure && pc(0.5f) > 1e-6f) {
                 k = s.exposure_target / pc(0.5f);
+                floor_median *= k;
                 for (size_t i = 0; i < NT; i++) cur[i] = cur[i] * k, d1[i] = d1[i] * k;
             }
             std::snprintf(lb, sizeof lb, "floors (%zu texels facing up): light p10 %.3f, median %.3f, p90 %.3f%s\n", fl.size(), pc(0.1f) * k,
@@ -898,13 +907,14 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
         });
         for (float v : out.probe) sum += v;
         double mean = sum / out.probe.size();
-        float k = mean > 1e-6 ? (float)(s.probe_level / mean) : 1;
-        for (float &v : out.probe) v = mean > 1e-6 ? v * k : s.probe_level;
+        float level = s.probe_floors ? floor_median : s.probe_level;
+        float k = mean > 1e-6 ? (float)(level / mean) : 1;
+        for (float &v : out.probe) v = mean > 1e-6 ? v * k : level;
         for (size_t i = 0; i + 2 < out.probe.size(); i += 3) {  // (its colour halved toward grey: the walls' tint, not a wash)
             float l = (out.probe[i] + out.probe[i + 1] + out.probe[i + 2]) / 3;
             for (int c = 0; c < 3; c++) out.probe[i + c] = l + 0.5f * (out.probe[i + c] - l);
         }
-        std::snprintf(lb, sizeof lb, "probe at %.2f %.2f %.2f: the room's light there %.3f (scaled x%.2f to the game's %.2f)\n", c.x, c.y, c.z, mean, k, s.probe_level);
+        std::snprintf(lb, sizeof lb, "probe at %.2f %.2f %.2f: the room's light there %.3f (scaled x%.2f to %s %.3f)\n", c.x, c.y, c.z, mean, k, s.probe_floors ? "the floors'" : "the game's", level);
         out.log += lb;
     }
     // previews: base colour x the light map (bilinear), tone mapped as the light map viewer does
@@ -1055,7 +1065,9 @@ bool bake_settings_from_json(const Json &j, BakeSettings &s, std::string &err) {
     if (j.has("denoise")) s.denoise = j["denoise"].b;
     if (j.has("probe")) s.probe = j["probe"].b;
     if (j.has("cast_shadows")) s.cast_shadows = j["cast_shadows"].b;
-    s.probe_level = (float)j["probe_level"].number(s.probe_level);
+    if (j.has("clear_blend")) s.clear_blend = j["clear_blend"].b;
+    if (j["probe_level"].type == Json::Str) s.probe_floors = j["probe_level"].string() == "floors";
+    else s.probe_level = (float)j["probe_level"].number(s.probe_level);
     if (j["focus"].type == Json::Obj) {  // ({"min": [..], "max": [..], "outside": 0.25})
         s.focus = v3(j["focus"]["min"], s.focus_lo) && v3(j["focus"]["max"], s.focus_hi);
         s.outside = std::clamp((float)j["focus"]["outside"].number(0.25), 0.01f, 1.0f);

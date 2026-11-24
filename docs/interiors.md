@@ -167,12 +167,42 @@ cloudy -> `light/offset/offset_cloudy`, rain, storm, mist, clear_sunny, rainbow)
   into it as in Source. Values put are constant (their time of day keys dropped), so the fog keeps its colour at night.
 - `overcast` (with `fog`): clouds all over and every sky colour (zenith, horizon, clouds, haze, sun tint) turned toward the
   fog's colour, each hour keeping its own brightness x `sky_brightness` (0.45) - a grey day, a dark night.
-- `slot`: 1 = the copy of the time of day's light (the default with a weather), 2 = a small file of its own laid over it
-  (the default without one: the fog works there, the sky doesn't take p2's values). A p1 file with only a few values turned
-  the sky black - p1 is a whole light.
+- `slot`: 1 = the copy of the time of day's light (the default with a weather, `night` or `lights`), 2 = a small file of its
+  own laid over it (the default otherwise: the fog works there, the sky doesn't take p2's values). The black sky once blamed on
+  "a p1 with few values" was env_interior_24h's `SkyVisible` / `SkyEnable` 0 (the interior set the bake's light files started
+  from); the night set (`env_t1_tower_bousou2`) is a small file too and keeps its sky.
+- An outdoor map (`time` clock or night, or `outdoor`) gets `lightFile_p2` "" unless the room says otherwise: the copied room
+  row's own (t1_i003's `env_t1_i003`) laid over a night put that room's grey probe on everything, its people's lights and its
+  `FogIntensity` 0 - the "full-bright" night Blighthouse with no fog.
 - Checked in game: gm_blighthouse_pr (internal test map) - dense grey fog, the lighthouse a silhouette from 80 m, an overcast
-  sky, the edge walls hidden. Its night version (`time: night`): a dark sky and the beam sweeping, but its dark (42) fog barely
-  shows.
+  sky, the edge walls hidden; its night version below.
+
+### Night (a map lit by its own lamps)
+
+    "settings": {"time": "night", "outdoor": 1, "weather": "room"},
+    "bake": {"lights": [...the map's lamps, the moon as a weak sun...], "sky": [0.0002, 0.0002, 0.0004], "probe_level": "floors",
+             "density": 8, "max_size": 4096},
+    "atmosphere": {"weather": "mist", "fog": {...}, "night": {"moon": 0.08, "ambient": 1, "specular": 0.1, "exposure": 1},
+                   "lights": [{"pos": [x, y, z], "color": [r, g, b], "intensity": 1, "range": 8}]}
+
+- `time: night` takes the game's night set (`env_t1_tower_bousou2`, Lumiose by night) as the time of day's light; with a bake its
+  light files start from it too (the weather, fog and overcast sky go in), the bake's probe replacing its `probemain_diffuse`.
+- The bake is the map's light: surfaces lit by its lamps and the moon at the source map's level (Blighthouse: floors' median 0.017
+  = Valve's 0.034 x 0.5), everything away from them near black. Glass (glTF BLEND materials) casts no baked shadow (`clear_blend`,
+  as VRAD's `$translucent`): lamps light through windows and the lighthouse's lantern.
+- `"probe_level": "floors"` (bake): the probe that lights people and props at the floors' median light, not an interior's grey
+  0.77 - the player is as dark as the ground around them.
+- `night` puts constant values over the night set's own brightening (the master light's night keys raise the probe x 3-5 and
+  every category's directional light to keep Lumiose readable): `dir_0`..`dir_7` Intensity = `moon` (the converter: the Source
+  sun's intensity x pi), `GILightCommon/Intensity0..7` 1, `ProbeMain/DiffuseProbeIntensity` = `ambient`, the specular probes =
+  `specular` (an interior's reflections lit the elevator door gold), `Global/CbOffset` / `CrOffset` 0 (a neutral grade: grey fog
+  stays grey; `"grade": "blue"` keeps the night's tint) and `exposure` = `Global/TMScale` (the picture's exposure: x 2 lifted
+  a night view's grey 28 -> 44). Checked: the game does NOT brighten a dark scene back up - the eye adaptation's
+  `TMMinBrightness` / `TMMaxBrightness` (0.1 / 0.8; 0.02 and 0.8 both ends tried) and `PfxEyeAdaptationEnable` 0 changed nothing.
+- `lights`: real-time point lights in the light file (type `Point` groups as Lumiose's street lamps: transform {scale = `range`,
+  position}, `Color` {r, g, b, `intensity`}, `source_radius`, `specular`, `flicker` [min, max, hz]) - they light people AND the
+  light-mapped ground (on top of the bake), drawn within 35 m of the camera. `lightset <in.trlgt> <out.trlgt> Group/Param=v...
+  point/<name>=x,y,z,r,g,b,intensity,range` (CLI) puts values / point lights into a light file for quick tests.
 
 ## Moving parts and the game's effects
 
@@ -184,6 +214,8 @@ cloudy -> `light/offset/offset_cloudy`, rain, storm, mist, clear_sunny, rainbow)
   distances where it updates less often). Checked in game: Blighthouse's lamp turns at 5 degrees a second, its beam sweeps.
   Gotchas: the boat's `.tracl` has no name in the game's lists - without it the map's loading waited forever; keys 90 frames
   apart froze the motion (keys every 15 frames at most now).
+- `"glow": {"<material>": {"color", "glow", "opacity"}}` on a mover: that material made to shine like the beams (the lighthouse's
+  lens; gmod2studio sets it for see-through materials on a mover with spotlights, colour from `$refracttint`).
 - GlTF materials named `lz_beam...` in a mover are light beams: the sewers' light shaft material (`lightshaft_glow01`, an
   Effect shader; `"beam": {"material": "transparent"}` = their `light_blur01`), `"beam": {"color", "glow" (EmissionIntensity),
   "opacity"}` - the templates' BaseColor alpha is 0 (unseen until set), vertex colours off (the boat's vertices have none).
@@ -305,7 +337,10 @@ of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" 
   rays leaving the room), `emissive_materials` {material: [r, g, b]} (glTF emissive factors count too, x `emissive`),
   `density` (texels per metre, 12), `max_size` (2048), `focus` {`min`, `max`, `outside`: density factor outside the box
   - for big outdoor maps}, `bounces` (3), `samples` (rays per texel per bounce, 256), `light_samples` (24), `exposure`,
-  `albedo`, `layer1`, `probe` / `probe_level`, `cast_shadows`, `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
+  `albedo`, `layer1`, `probe` / `probe_level` (a number, or `"floors"`: the floors' median - a night map), `cast_shadows`,
+  `clear_blend` (true: BLEND materials cast no shadow), `denoise`, `threads`, `previews` [{`name`, `pos`, `at`, `fov`}].
+  Charts longer than half the atlas are scaled down to that (one 5 km strip of a converted map's cliffs had taken the whole
+  map from 8 texels a metre to 0.8).
   `"exposure": "auto"` scales the bake so the floors' median light (texels facing up) is `exposure_target` (0.45); the
   log always gives the floors' p10 / median / p90 (compare: the game's rooms 0.3-0.6).
 - **Source maps** (gmod2studio, internal): its `lights.json` converts each light as VRAD bakes it (brightness / 255 x the

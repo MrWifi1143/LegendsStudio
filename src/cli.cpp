@@ -3347,6 +3347,40 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < px.size(); i++) e2 += (px[i] - bo.l0[i]) * (px[i] - bo.l0[i]), ref += bo.l0[i] * bo.l0[i];
         auto t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("%s/lightmap.bntx: %zu bytes, BC6H error %.2f%%; %.1f s in all\n", od.c_str(), lmf.size(), 100 * std::sqrt(e2 / std::max(ref, 1e-30)), t);
+    } else if (cmd == "lightset" && argc - a > 3) {  // lightset <in.trlgt> <out.trlgt> Group/Param=v[,v,v,v]...: values of a light file put
+        // (constant all day: their time of day keys dropped; a missing group or value added) - formats/interior.h za_light_put
+        Bytes lb;
+        if (!read_file(argv[a + 2], lb)) { std::fprintf(stderr, "can't read %s\n", argv[a + 2]); return 1; }
+        std::vector<LightPut> puts;
+        std::vector<LightPoint> points;
+        for (int i = a + 4; i < argc; i++) {
+            std::string kv = argv[i];
+            size_t sl = kv.find('/'), eq = kv.find('=');
+            if (sl == std::string::npos || eq == std::string::npos || eq < sl) { std::fprintf(stderr, "%s: Group/Param=value\n", argv[i]); return 1; }
+            LightPut p;
+            p.group = kv.substr(0, sl), p.param = kv.substr(sl + 1, eq - sl - 1);
+            if (p.group == "point") {  // (point/<name>=x,y,z,r,g,b,intensity,range: a real-time point light added)
+                LightPoint lp;
+                lp.name = p.param;
+                float f[8] = {0, 0, 0, 1, 1, 1, 8, 7};
+                std::sscanf(kv.c_str() + eq + 1, "%f,%f,%f,%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7]);
+                for (int k = 0; k < 3; k++) lp.pos[k] = f[k], lp.color[k] = f[3 + k];
+                lp.intensity = f[6], lp.range = f[7];
+                points.push_back(lp);
+                continue;
+            }
+            std::string v = kv.substr(eq + 1);
+            for (size_t at = 0; at <= v.size();) {
+                size_t c = v.find(',', at);
+                p.v.push_back(std::strtof(v.substr(at, c == std::string::npos ? std::string::npos : c - at).c_str(), nullptr));
+                if (c == std::string::npos) break;
+                at = c + 1;
+            }
+            puts.push_back(p);
+        }
+        if (!za_light_put(lb, puts, err) || !za_light_points(lb, points, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        write_file(argv[a + 3], lb.data(), lb.size());
+        std::printf("%s: %zu values put, %zu point lights\n", argv[a + 3], puts.size(), points.size());
     } else if (cmd == "lightmapinfo" && argc - a > 2) {  // lightmapinfo <file.bntx> [out prefix]: a (BC6H array) light map - each layer's
         // range and mean, written as PNGs (<prefix>_<layer>.png, x / (1 + x)) and as floats (<prefix>_<layer>.pfm); BC6H re-encoded, the error
         int fi = g.find(fnv1a64(argv[a + 2]));

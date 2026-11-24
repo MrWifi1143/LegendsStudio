@@ -257,6 +257,12 @@ int za_light_scale(Bytes &b, const std::string &param, const float k[3]);
 // keys it had (it holds all day). An empty b becomes a light file of its own with only the values put.
 struct LightPut { std::string group, type, param; std::vector<float> v; };
 bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err);
+// Real-time point lights added to a light file: groups of type "Point" as Lumiose's street lamps have them (env_t1_bk09 t1_ar001_N:
+// group field 2 = its transform {0 scale x y z = the light's reach in metres, 1 rotation, 2 position}, SourceRadius, SpecularIntensity,
+// flicker, Color {r, g, b, intensity}). The game draws them within PointLightCullingDistance (35 m) of the camera.
+struct LightPoint { std::string name; float pos[3] = {0, 0, 0}, color[3] = {1, 1, 1}; float intensity = 8, range = 7, source_radius = 0.5f,
+                    specular = 1, flicker_min = 0, flicker_max = 0, flicker_hz = 0; };
+bool za_light_points(Bytes &b, const std::vector<LightPoint> &points, std::string &err);
 // A weather offset (light/offset/offset_<weather>/...: values the game adds while that weather lasts) added into a light file - its
 // values and every time of day key (a colour's channels each): the weather's look kept for good (the master light + offset_mist =
 // a misty day at every hour)

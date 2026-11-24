@@ -2478,9 +2478,15 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         if (k == "copy") copy = val;
         else kv.push_back({k, val});
     }
-    // (an outdoor map on the clock lights by the sky alone, as Lumiose (t1) does: lightFile_p2 "" unless it says otherwise - a copied
-    // room row's own (env_t1_i003) left on put an interior's probe over it: its water reflected that room, near black and white)
-    if (st["time"].type == Json::Str && st["time"].string() == "clock" && !st.has("light") && room["light"].type != Json::Obj) kv.push_back({"light", "none"});
+    // (an outdoor map - on the clock, at night or "outdoor" - lights by the sky alone, as Lumiose (t1) does: lightFile_p2 "" unless it
+    // says otherwise - a copied room row's own (env_t1_i003) left on put an interior's light over it: on the clock its water reflected
+    // that room, near black and white; at night (Blighthouse) the room's grey probe, its people's lights and its fog intensity 0 made
+    // the night "full-bright" with no fog)
+    const std::string time_of_day = st["time"].type == Json::Str ? st["time"].string() : "";
+    const Json &od = st["outdoor"];
+    const bool outdoor_map = time_of_day == "clock" || time_of_day == "night" || (od.type == Json::Num && od.num != 0) || (od.type == Json::Bool && od.b) ||
+                             (od.type == Json::Str && (od.str == "1" || od.str == "true" || od.str == "yes"));
+    if (outdoor_map && !st.has("light") && !room["light"].has("p2")) kv.push_back({"light", "none"});
     if (!st.has("start")) {  // (its default start: where the way out puts the player)
         char b[96];
         float h = sp.exit.yaw * 3.14159265f / 180.f;
@@ -2500,18 +2506,66 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     // A weather kept for good ("atmosphere": {"weather": "mist" | "cloudy" | "rain" | "storm" | "clear_sunny" | "rainbow"}): the game's
     // offset for it baked into a copy of the time of day's light (the master light on the clock) - lightFile_p1 - every hour keeps it
     const std::string atmo_weather = room["atmosphere"]["weather"].string();
-    const int atmo_slot = (int)room["atmosphere"]["slot"].number(atmo_weather.empty() ? 2 : 1);
+    const bool atmo_night = room["atmosphere"]["night"].type == Json::Obj || (room["atmosphere"]["night"].type == Json::Bool && room["atmosphere"]["night"].b);
+    const int atmo_slot = (int)room["atmosphere"]["slot"].number(atmo_weather.empty() && !atmo_night && !room["atmosphere"].has("lights") ? 2 : 1);
     if (!atmo_weather.empty() && atmo_slot != 1) { err = "atmosphere: a weather goes into the time of day's light (slot 1)"; return false; }
     // (an outdoor map on the game's clock - "time": "clock" - keeps its empty lightFile_p1: light files of its own made from
     // env_interior_24h for the bake's probe turned its sky black (gm_construct, checked in game); its people take the clock's light)
     bool clock = st["time"].type == Json::Str && st["time"].string() == "clock";
     if (clock && lj.type != Json::Obj && !room_probe.empty()) log += "  (an outdoor map on the clock: the bake's probe left out, the sky kept)\n";
+    // (the time of day's light set: "night" = env_t1_tower_bousou2 (Lumiose by night), "interior" / none = env_interior_24h - its
+    // SkyVisible / SkyEnable 0 is what turned an outdoor map's sky black under it -, any other a set's name)
+    auto time_set = [](const std::string &t) -> std::string {
+        return t == "night" ? "env_t1_tower_bousou2" : t.empty() || t == "interior" || t == "clock" ? "env_interior_24h" : t;
+    };
+    auto light_path = [](const std::string &base) {
+        return base == "master" ? std::string("light/master/master/master.trlgt") : "light/env/" + base + "/" + base + ".trlgt";
+    };
+    const Json &fogj = room["atmosphere"].has("fog") ? room["atmosphere"]["fog"] : room["fog"];
+    // the atmosphere into a light file made from `base`: the weather's offset added (slot 1), its values put, an overcast sky tinted
+    auto atmo_into = [&](Bytes &lb, const std::string &base, std::string &e) -> bool {
+        if (!atmo_weather.empty()) {
+            Bytes ob;
+            std::string op = "light/offset/offset_" + atmo_weather + "/offset_" + atmo_weather + ".trlgt";
+            if (!read_orig(g, op, ob, e)) { e = "atmosphere weather " + atmo_weather + " (mist, cloudy, rain, storm, clear_sunny, rainbow): " + e; return false; }
+            if (!za_light_offset(lb, ob, e)) { e = "atmosphere weather: " + e; return false; }
+            log += "  weather " + atmo_weather + " kept: " + op + " added into " + light_path(base) + "'s copy\n";
+        }
+        if (!za_light_put(lb, atmo, e)) { e = "atmosphere: " + e; return false; }
+        std::vector<LightPoint> pts;  // ("lights": real-time point lights of the light file - people near a lamp lit by it)
+        const Json &lsj = room["atmosphere"]["lights"];
+        for (size_t i = 0; i < lsj.size(); i++) {
+            const Json &l = lsj[i];
+            LightPoint lp;
+            lp.name = l["name"].type == Json::Str ? l["name"].string() : "lz_point_" + std::to_string(i + 1);
+            if (!vec3(l["pos"], lp.pos)) { e = "atmosphere lights: each needs pos"; return false; }
+            vec3(l["color"], lp.color);
+            lp.intensity = (float)l["intensity"].number(lp.intensity), lp.range = (float)l["range"].number(lp.range);
+            lp.source_radius = (float)l["source_radius"].number(lp.source_radius), lp.specular = (float)l["specular"].number(lp.specular);
+            if (l["flicker"].size() >= 3)
+                lp.flicker_min = (float)l["flicker"][0].number(), lp.flicker_max = (float)l["flicker"][1].number(), lp.flicker_hz = (float)l["flicker"][2].number();
+            pts.push_back(lp);
+        }
+        if (!za_light_points(lb, pts, e)) { e = "atmosphere lights: " + e; return false; }
+        if (!pts.empty()) log += "  " + std::to_string(pts.size()) + " real-time point lights\n";
+        if (fogj["overcast"].b && !base.empty()) {  // (an overcast sky: the time of day's sky colours turned toward the fog's, each hour
+            // keeping its brightness - the haze, horizon, zenith and clouds of a misty coast, dark at night)
+            std::vector<float> fc;
+            if (!atmo_colour(fogj["color"], fc, 1)) fc = {0.5f, 0.5f, 0.5f, 1};
+            if (!za_light_tint(lb, "Sky", {"SkyZenithColor", "SkyHorizonColor", "SkyCloudColor", "SkyCloudColorRim", "SkyFogColor", "SkySunTintColor"},
+                               fc.data(), (float)fogj["sky_tint"].number(1), e, (float)fogj["sky_brightness"].number(0.45))) { e = "overcast: " + e; return false; }
+            log += "  overcast: the sky's colours tinted toward the fog's\n";
+        }
+        return true;
+    };
     if (lj.type == Json::Obj || (!room_probe.empty() && !clock)) {  // (a bake's probe needs light files of the room's own)
         for (int slot = 1; slot <= 2; slot++) {
-            std::string key = "p" + std::to_string(slot), base = lj.has(key) ? lj[key].string() : slot == 1 ? "env_interior_24h" : "env_t1_i003";
+            // (p1: the time of day's set; p2: the copied room's interior light - none on an outdoor map)
+            std::string key = "p" + std::to_string(slot),
+                        base = lj.has(key) ? lj[key].string() : slot == 1 ? time_set(time_of_day) : outdoor_map ? "" : "env_t1_i003";
             if (base.empty()) continue;
             Bytes lb;
-            if (!read_orig(g, "light/env/" + base + "/" + base + ".trlgt", lb, err)) { err = "light " + base + ": " + err; return false; }
+            if (!read_orig(g, light_path(base), lb, err)) { err = "light " + base + ": " + err; return false; }
             float br = (float)lj["brightness"].number(1), tint[3] = {1, 1, 1};
             for (int k = 0; k < 3 && lj["tint"].size() >= 3; k++) tint[k] = (float)lj["tint"][(size_t)k].number(1);
             float bk[3] = {br, br, br}, tk[3] = {tint[0] * br, tint[1] * br, tint[2] * br};
@@ -2529,8 +2583,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                 std::string e2;
                 n += za_light_set(lb, sl == std::string::npos ? "*" : kk.substr(0, sl), sl == std::string::npos ? kk : kk.substr(sl + 1), vals, e2);
             }
-            if (slot == atmo_slot && !atmo.empty()) {  // (the room's fog / sky on top)
-                if (!za_light_put(lb, atmo, err)) { err = "atmosphere: " + err; return false; }
+            if (slot == atmo_slot && (!atmo.empty() || !atmo_weather.empty() || room["atmosphere"].has("lights"))) {  // (the room's weather, fog, sky, night on top)
+                if (!atmo_into(lb, slot == 1 ? base : "", err)) return false;
                 atmo_done = true;
             }
             std::string own = "env_" + sp.map + "_" + key;
@@ -2538,7 +2592,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             if (!g.put_mod_file(path, path, lb, err)) return false;
             for (const std::string &tex : names_with(lb, ".bntx")) {  // (its probe pictures are named beside it: copied along)
                 Bytes tb;
-                std::string e2, from = "light/env/" + base + "/" + tex, to = "light/env/" + own + "/" + tex;
+                std::string e2, from = path_dir(light_path(base)) + tex, to = "light/env/" + own + "/" + tex;
                 if (tex == "probemain_diffuse.bntx" && !room_probe.empty()) tb = room_probe, e2.clear();  // (the bake's)
                 else if (!read_orig(g, from, tb, e2)) continue;
                 if (!g.put_mod_file(to, to, tb, err)) return false;
@@ -2602,8 +2656,9 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             for (size_t v = 0; v < n; v++) pr.weights[v * 4] = 1;
             pr.skin_joints = {"joint"};
             std::string kind;
-            if (pr.material.rfind("lz_beam", 0) == 0)  // (a light beam: the game's light shaft material - the sewers' glow, an Effect shader,
-                // or their light_blur01, a Transparent one: "beam": {"material": "effect" | "transparent"})
+            if (pr.material.rfind("lz_beam", 0) == 0 || mj["glow"].has(pr.material))  // (a light beam: the game's light shaft material - the
+                // sewers' glow, an Effect shader, or their light_blur01, a Transparent one: "beam": {"material": "effect" | "transparent"};
+                // "glow": {"<material>": {color, glow, opacity}} - a lamp's glass made to shine the same way)
                 mt.foreign[pr.material] = {"field/model/t3/t3_road_line/t3_road_line_g/t3_road_line_g.trmtr",
                                            mj["beam"]["material"].string() == "transparent" ? "light_blur01" : "lightshaft_glow01"};
         }
@@ -2614,9 +2669,10 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
             if (path.size() > 6 && path.compare(path.size() - 6, 6, ".trmtr") == 0) {  // (a beam's material: its colour, glow, no vertex colours)
                 fb::Table r = fb::Table::root({data.data(), data.size()});
                 fb::Vec mats = r.vec(1);
-                const Json &bj = mj["beam"];
                 for (uint32_t k = 0; k < mats.count && mats.fits(4); k++) {
-                    if (std::string(mats.table(k).string(0)).rfind("lz_beam", 0) != 0) continue;
+                    std::string mname(mats.table(k).string(0));
+                    const Json &bj = mj["glow"].has(mname) ? mj["glow"][mname] : mj["beam"];
+                    if (mname.rfind("lz_beam", 0) != 0 && !mj["glow"].has(mname)) continue;
                     if (!bj.has("vertex_color") || !bj["vertex_color"].b) set_option(data, k, "EnableVertexColor", "False");
                     float em = (float)bj["glow"].number(3), col[4] = {1, 1, 1, 1};
                     for (int c = 0; c < 3 && bj["color"].size() >= 3; c++) col[c] = (float)bj["color"][(size_t)c].number(1);
@@ -2651,32 +2707,16 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                       models.size(), models.size() == 1 ? "" : "s");
         log += b;
     }
-    if ((!atmo.empty() || !atmo_weather.empty()) && !atmo_done) {  // (no light files of its own otherwise: one with only the atmosphere's
+    if ((!atmo.empty() || !atmo_weather.empty() || room["atmosphere"].has("lights")) && !atmo_done) {  // (no light files of its own otherwise: one with only the atmosphere's
         // values (slot 2, laid over the time of day's light), or (slot 1) a copy of the time of day's own light with them: the clock's
-        // master light, "night" env_t1_tower_bousou2, "interior" env_interior_24h, any other set - lightFile_p1 is a whole light (a
-        // file with only a few values there lost the sky: black, checked in game)
+        // master light, "night" env_t1_tower_bousou2, "interior" env_interior_24h, any other set (a sky turned black under a p1 made
+        // from env_interior_24h: its SkyVisible / SkyEnable 0 - the night set, a small file too, keeps its sky)
         Bytes lb;
-        std::string tm = st["time"].type == Json::Str ? st["time"].string() : "clock";
-        std::string base = atmo_slot != 1 ? "" : tm == "clock" ? "master" : tm == "night" ? "env_t1_tower_bousou2" : tm == "interior" ? "env_interior_24h" : tm;
-        std::string base_path = base == "master" ? "light/master/master/master.trlgt" : "light/env/" + base + "/" + base + ".trlgt";
+        std::string tm = time_of_day.empty() ? "clock" : time_of_day;
+        std::string base = atmo_slot != 1 ? "" : tm == "clock" ? "master" : time_set(tm);
+        std::string base_path = light_path(base);
         if (!base.empty() && !read_orig(g, base_path, lb, err)) { err = "atmosphere over " + base + ": " + err; return false; }
-        if (!atmo_weather.empty()) {
-            Bytes ob;
-            std::string op = "light/offset/offset_" + atmo_weather + "/offset_" + atmo_weather + ".trlgt";
-            if (!read_orig(g, op, ob, err)) { err = "atmosphere weather " + atmo_weather + " (mist, cloudy, rain, storm, clear_sunny, rainbow): " + err; return false; }
-            if (!za_light_offset(lb, ob, err)) { err = "atmosphere weather: " + err; return false; }
-            log += "  weather " + atmo_weather + " kept: " + op + " added into " + base_path + "'s copy\n";
-        }
-        if (!za_light_put(lb, atmo, err)) { err = "atmosphere: " + err; return false; }
-        const Json &fj = room["atmosphere"].has("fog") ? room["atmosphere"]["fog"] : room["fog"];
-        if (fj["overcast"].b && !base.empty()) {  // (an overcast sky: the time of day's sky colours turned toward the fog's, each hour
-            // keeping its brightness - the haze, horizon, zenith and clouds of a misty coast, dark at night)
-            std::vector<float> fc;
-            if (!atmo_colour(fj["color"], fc, 1)) fc = {0.5f, 0.5f, 0.5f, 1};
-            if (!za_light_tint(lb, "Sky", {"SkyZenithColor", "SkyHorizonColor", "SkyCloudColor", "SkyCloudColorRim", "SkyFogColor", "SkySunTintColor"},
-                               fc.data(), (float)fj["sky_tint"].number(1), err, (float)fj["sky_brightness"].number(0.45))) { err = "overcast: " + err; return false; }
-            log += "  overcast: the sky's colours tinted toward the fog's\n";
-        }
+        if (!atmo_into(lb, base, err)) return false;
         std::string own = "env_" + sp.map + "_p" + std::to_string(atmo_slot), path = "light/env/" + own + "/" + own + ".trlgt";
         if (!g.put_mod_file(path, path, lb, err)) return false;
         if (!base.empty())  // (its pictures beside it)
@@ -3254,6 +3294,38 @@ bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err)
     return true;
 }
 
+bool za_light_points(Bytes &b, const std::vector<LightPoint> &points, std::string &err) {
+    if (points.empty()) return true;
+    fb::Table t = fb::Table::root({b.data(), b.size()});
+    if (!t.ok) { err = "not a light file"; return false; }
+    fb::NodeP root = fb::raw_read(t, trlgt_shape());
+    if (!fb::raw_field(*root, 1)) root->tables(1, {});
+    std::vector<fb::NodeP> &groups = fb::raw_field(*root, 1)->tables;
+    for (const LightPoint &lp : points) {
+        groups.erase(std::remove_if(groups.begin(), groups.end(), [&](const fb::NodeP &x) { return node_str(*x, 0) == lp.name; }), groups.end());
+        fb::NodeP xf = fb::node();
+        float sc[3] = {lp.range, lp.range, lp.range}, rot[3] = {0, 0, 0};
+        xf->scalar(0, sc, 12, 4).scalar(1, rot, 12, 4).scalar(2, lp.pos, 12, 4);
+        std::vector<fb::NodeP> fl;
+        for (auto [n, v] : std::initializer_list<std::pair<const char *, float>>{
+                 {"SourceRadius", lp.source_radius}, {"SpecularIntensity", lp.specular}, {"PointEnableDirectionalLightRate", 0},
+                 {"PointDirectionalLightRate", 0}, {"FlickerMinIntensity", lp.flicker_min}, {"FlickerMaxIntensity", lp.flicker_max},
+                 {"FlickerFrequency", lp.flicker_hz}}) {
+            fb::NodeP pn = fb::node();
+            pn->string(0, n).scalar(1, &v, 4, 4);
+            fl.push_back(pn);
+        }
+        fb::NodeP cn = fb::node();
+        float col[4] = {lp.color[0], lp.color[1], lp.color[2], lp.intensity};
+        cn->string(0, "Color").scalar(1, col, 16, 4);
+        fb::NodeP g = fb::node();
+        g->string(0, lp.name).string(1, "Point").table(2, xf).tables(3, fl).tables(4, {cn}).tables(5, {}).table(6, fb::node());
+        groups.push_back(g);
+    }
+    b = fb::build(*root);
+    return true;
+}
+
 bool za_light_offset(Bytes &b, const Bytes &offset, std::string &err) {
     fb::Table t = fb::Table::root({b.data(), b.size()}), to = fb::Table::root({offset.data(), offset.size()});
     if (!t.ok || !to.ok) { err = "not a light file"; return false; }
@@ -3429,6 +3501,28 @@ bool za_atmosphere_puts(const Json &room, std::vector<LightPut> &puts, std::stri
         if (sk.has("stars")) put("Sky", "SkyStarsIntensity", {(float)sk["stars"].number()});
         if (sk.has("moon")) put("Sky", "SkyMoonBrightness", {(float)sk["moon"].number()});
     } else if (sk.type != Json::Null) { err = "atmosphere sky: an object {zenith, horizon, clouds, coverage, sun...}"; return false; }
+    // a night lit by its own lamps ("night": true or {moon, ambient, specular, exposure, grade}): the time of day set's
+    // own night brightening taken out - every category's directional (moon) light at `moon`, the probe (the bake's, at the floors'
+    // light) at `ambient` x 1 for every category (the master light's night keys raise those 3-5x to keep Lumiose readable), the
+    // reflections dimmed, the night's blue colour offsets off (a neutral grade: Source's grey fog stays grey) - see docs "Night"
+    const Json &nj = atmo["night"];
+    if ((nj.type == Json::Bool && nj.b) || nj.type == Json::Obj) {
+        auto num = [&](const char *k, double d) { return nj.type == Json::Obj ? (float)nj[k].number(d) : (float)d; };
+        float moon = num("moon", 0.08), amb = num("ambient", 1), spec = num("specular", 0.1);
+        for (int c = 0; c < 8; c++) {
+            std::string gname = "dir_" + std::to_string(c);
+            puts.push_back({gname, "Selectable", "CategoryLabel", {(float)c}});
+            puts.push_back({gname, "Selectable", "Intensity", {moon}});
+            put("GILightCommon", ("Intensity" + std::to_string(c)).c_str(), {1});
+        }
+        put("ProbeMain", "DiffuseProbeIntensity", {amb});
+        put("ProbeMain", "SpecularProbeIntensity", {spec}), put("ProbeMain", "SpecularProbe1Intensity", {spec});
+        if (nj["grade"].string() != "blue") put("Global", "CbOffset", {0}), put("Global", "CrOffset", {0});
+        // (the picture's exposure: Global/TMScale multiplies it - x2 lifted a night scene's grey 28 -> 44 in game; the eye adaptation's
+        // TMMinBrightness / TMMaxBrightness (0.1 / 0.8; 0.02 / 0.02 and 0.8 / 0.8 tried) and PfxEyeAdaptationEnable 0 changed nothing
+        // here: the game doesn't brighten a dark scene back up)
+        if (nj.type == Json::Obj && nj.has("exposure")) put("Global", "TMScale", {(float)nj["exposure"].number(1)});
+    } else if (nj.type != Json::Null && nj.type != Json::Bool) { err = "atmosphere night: true or {moon, ambient, specular, exposure, grade}"; return false; }
     const Json &st = atmo["set"];  // ("Group/Param": value or [r, g, b, a] - any value of the game's light files)
     for (const auto &[k, v] : st.obj) {
         size_t sl = k.find('/');

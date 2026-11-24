@@ -54,8 +54,11 @@ struct BakeSettings {
     float albedo_scale = 1;      // the bounce colour: base colour x this (clamped 0.95)
     float layer1 = 0.012f;       // layer 1 = direct light x this
     bool probe = true;           // (a diffuse probe of the room too: BakeOutput::probe)
+    bool clear_blend = true;     // (glTF BLEND materials - glass, windows - cast no shadow: lamps light through them, as VRAD's $translucent)
     bool cast_shadows = true;    // (the room's materials get CastShadow 1: the game's real-time shadows from it fall on people)
     float probe_level = 0.77f;   // its mean
+    bool probe_floors = false;   // ("probe_level": "floors") its mean = the floors' median light instead: people as lit as the ground
+                                 // around them (a night map: dark away from its lamps), not at an interior's grey
     bool denoise = true;
     int threads = 0;             // 0: all cores
     struct Camera { std::string name; float pos[3] = {0, 1.6f, 0}, at[3] = {0, 1.6f, -1}; float fov = 70; int w = 960, h = 540; };
