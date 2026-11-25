@@ -457,6 +457,37 @@ as a copy of the photo studio (`ha_area00_s09`):
   and splashes at the feet); in the deep end they struggle and the game wipes them back to the shore (no swimming without a
   ride). Riding Basculegion on it wasn't tried (the test save has no ride). Navmeshes leave the water surface out.
 
+### Arceus: big maps, fog and sky, moving parts, baked light (plainterior options)
+
+    plainterior ... [tiles=<m>] [mover=<model.glb>@x,y,z[,x|y|z,degrees a second]]... [fog=near,far[,r,g,b]] [sky=r,g,b]
+                    [time=Group/Param=v...] [light=Group/Param=v...] [weather=Group/Param=m...] [env] [bake=<bake.json>]
+
+- **Big maps** (`tiles=64`): the model's triangles cut into square tiles (`split_tiles`, as Z-A's), each tile a model of its own
+  with its own model-table row and bg_parts entry (the room's collision on the first; the others get a stand-in far below).
+  A model with more than 64 materials is split the same way (before, only its first model was placed). Checked in game: the
+  test hall in 10 tiles and a converted test map (internal) of 55 materials in 20 tiles load and draw whole. Arceus has no
+  Trinity scenes: no culling / LOD settings or instancing were found for bg_parts (the model table's field 3 is a 4-entry LOD
+  index list, `[0 1 2 2]` on the game's houses, with no distances; the engine picks them itself), so tiles are the lever.
+- **Atmosphere**: an area's light is its *env set* (`bin/field/env/<set>/` in light.gfpak, named by the area row's field 21:
+  `area.trlgt` - probes laid over `env/common/common.trlgt` -, `light_time_table.bin` - each value at each time of day -,
+  `light_weather_table.bin` - what each of the 9 weathers multiplies it by -, and the two probe pictures). Any of these options
+  gives the area a set of its own (a copy of the studio's; all five files: a set missing light_time_table.bin crashed the
+  area's loading). `fog=` sets the time table's distance fog (Gradation/DepthGradNear, Far, Color) at every time of day;
+  `sky=` its sky and cloud colours (an overcast sky); `time=` / `light=` / `weather=` any value of the time table, the
+  area.trlgt or the weather table. Checked in game: `fog=1,18,1,0.05,0.05` filled the test hall with red fog from 1 m (fully
+  red by 18 m); Gradation values put into area.trlgt, or the weather table's multipliers, changed nothing in an interior.
+- **Moving parts** (`mover=`): the model imported over Jubilife's water wheel (objects_area00_riverside04, every vertex on
+  its `jointroot`), the wheel's skeleton beside it, the wheel's motion set (.tracn / .tracp / .tracr / .tracs / .tracl - the
+  .tracl has no name in the lists) copied and pointed at a generated .tranm turning `jointroot` (`za_mover_files` with
+  `kPlaMoverBase`), its model row a copy of the wheel's (the row's field 9 names the .tracn: the game plays it, as the
+  wheel's) and a bg_parts entry at its pivot. Checked in game: a fan 3 m up in the test hall turning at 45 degrees a second.
+- **Baked light** (`bake=<bake.json>`, the room file's bake settings): Arceus's rooms have no light maps - their light and
+  shadow is in each material's AO map, on the colour's UVs. The room is baked (the light map atlas) and becomes one
+  material on that atlas: its colour picture the room's own pictures resampled into it, its AO picture the baked light
+  (the brightest 5% = 1, `"ao_floor"` 0.08 the darkest); `"into": "colour"` multiplies the light into the colour too. Checked
+  in game: the AO picture is used, but the game's AO shades only the ambient part of its light (a wall facing away from the
+  baked sun ~7% darker; the game's real-time light stays on top).
+
 Checked in game: in through the new door, the room and its collision (slopes, stairs, dome, curved wall), the way out, save
 and restart inside, and two such mods at once (PLARecomp branch interiors-pla: the runtime adds the files later mods add
 to a pack). Doors need a save past the opening story (early on every door says "head to the Wallflower").

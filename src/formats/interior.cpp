@@ -736,7 +736,15 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                     else if (slot == "RoughnessMap") nn = tag + "_rgn.bntx", ok = plain(like, nn, 230, 230, 230, 255);
                     else if (slot == "MetallicMap") nn = tag + "_mtl.bntx", ok = plain(like, nn, 0, 0, 0, 255);
                     else if (slot == "EmissionColorMap") nn = tag + "_emv.bntx", ok = plain(like, nn, 0, 0, 0, 255);
-                    else if (slot == "AOMap") nn = tag + "_ao.bntx", ok = plain(like, nn, 255, 255, 255, 255);
+                    else if (slot == "AOMap") {
+                        auto ap = topt.ao_pic.find(mname);
+                        if (ap != topt.ao_pic.end() && ap->second >= 0 && ap->second < (int)sc.rig.images.size()) {  // (a baked one: pla_bake_room)
+                            std::vector<uint8_t> apx;
+                            uint32_t aw = 0, ah = 0;
+                            if (!png_read(sc.rig.images[(size_t)ap->second].data, apx, aw, ah, err)) return false;
+                            nn = tag + "_" + mname + "_ao.bntx", ok = bntx(like, nn, apx.data(), aw, ah, topt.bc7);
+                        } else nn = tag + "_ao.bntx", ok = plain(like, nn, 255, 255, 255, 255);
+                    }
                     if (!ok) return false;
                     if (!nn.empty()) jobs.push_back({i, slot, nn});
                 }
@@ -2046,6 +2054,114 @@ bool za_add_items(Game &g, const std::string &scene_path, const std::string &tag
     for (SceneNode &n : objs) t.entries.push_back(std::move(n));
     if (!item_ball_rows(g, items, name, log, err)) return false;
     out = t.write();
+    return true;
+}
+
+bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx, std::string &log, std::string &err, float ao_floor, bool into_colour) {
+    BakeOutput bo;
+    if (!light_bake(sc, [](const std::string &) { return true; }, {}, s, bo, err)) return false;
+    log += bo.log;
+    const uint32_t W = bo.w, H = bo.h;
+    if (!W || !H) { err = "the bake made no light map"; return false; }
+    // the room's pictures (material -> RGBA), plain colours for materials without one
+    struct Pic { std::vector<uint8_t> px; uint32_t w = 0, h = 0; };
+    std::map<std::string, Pic> pics;
+    std::map<std::string, std::array<float, 4>> factor;
+    for (auto &ml : sc.rig.material_light) factor[ml.name] = {ml.base[0], ml.base[1], ml.base[2], ml.base[3]};
+    for (auto &[mn, ii] : sc.rig.material_image) {
+        if (ii < 0 || ii >= (int)sc.rig.images.size() || pics.count(mn)) continue;
+        Pic p;
+        std::string e2;
+        if (png_read(sc.rig.images[(size_t)ii].data, p.px, p.w, p.h, e2)) pics[mn] = std::move(p);
+    }
+    for (const ImportPrim &pr : sc.prims)
+        if (!pics.count(pr.material)) {
+            Pic p;
+            auto f = factor.count(pr.material) ? factor[pr.material] : std::array<float, 4>{0.8f, 0.8f, 0.8f, 1};
+            p.w = p.h = 1;
+            for (int c = 0; c < 4; c++) p.px.push_back((uint8_t)std::lround(std::clamp(c < 3 ? std::pow(f[c], 1 / 2.2f) : f[c], 0.f, 1.f) * 255));
+            pics[pr.material] = std::move(p);
+        }
+    // colours resampled into the atlas: each triangle drawn in light map space, its uv0 interpolated, the picture read there (repeating)
+    std::vector<uint8_t> alb((size_t)W * H * 4, 0), got((size_t)W * H, 0);
+    for (const ImportPrim &pr : sc.prims) {
+        if (pr.uv1.size() < pr.verts() * 2) continue;
+        const Pic &pc = pics[pr.material];
+        for (size_t t = 0; t + 2 < pr.idx.size(); t += 3) {
+            float ax[3], ay[3], u0[3], v0[3];
+            for (int j = 0; j < 3; j++) {
+                uint32_t v = pr.idx[t + j];
+                ax[j] = pr.uv1[2 * v] * W, ay[j] = pr.uv1[2 * v + 1] * H;
+                u0[j] = pr.uv0.size() >= pr.verts() * 2 ? pr.uv0[2 * v] : 0, v0[j] = pr.uv0.size() >= pr.verts() * 2 ? pr.uv0[2 * v + 1] : 0;
+            }
+            float den = (ay[1] - ay[2]) * (ax[0] - ax[2]) + (ax[2] - ax[1]) * (ay[0] - ay[2]);
+            if (std::fabs(den) < 1e-12f) continue;
+            int x0 = std::max(0, (int)std::floor(std::min({ax[0], ax[1], ax[2]})) - 1), x1 = std::min((int)W - 1, (int)std::ceil(std::max({ax[0], ax[1], ax[2]})) + 1);
+            int y0 = std::max(0, (int)std::floor(std::min({ay[0], ay[1], ay[2]})) - 1), y1 = std::min((int)H - 1, (int)std::ceil(std::max({ay[0], ay[1], ay[2]})) + 1);
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) {
+                    float px = x + 0.5f, py = y + 0.5f;
+                    float b0 = ((ay[1] - ay[2]) * (px - ax[2]) + (ax[2] - ax[1]) * (py - ay[2])) / den;
+                    float b1 = ((ay[2] - ay[0]) * (px - ax[2]) + (ax[0] - ax[2]) * (py - ay[2])) / den, b2 = 1 - b0 - b1;
+                    const float e = -0.02f;
+                    if (b0 < e || b1 < e || b2 < e) continue;
+                    float u = b0 * u0[0] + b1 * u0[1] + b2 * u0[2], v = b0 * v0[0] + b1 * v0[1] + b2 * v0[2];
+                    u -= std::floor(u), v -= std::floor(v);
+                    uint32_t sx = std::min(pc.w - 1, (uint32_t)(u * pc.w)), sy = std::min(pc.h - 1, (uint32_t)(v * pc.h));
+                    size_t o = ((size_t)y * W + x);
+                    std::memcpy(&alb[o * 4], &pc.px[((size_t)sy * pc.w + sx) * 4], 4);
+                    alb[o * 4 + 3] = 255, got[o] = 1;
+                }
+        }
+    }
+    for (int pass = 0; pass < 8; pass++) {  // (past the charts' edges: mipmaps and filtering read there)
+        std::vector<uint8_t> g2 = got;
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) {
+                size_t o = (size_t)y * W + x;
+                if (got[o]) continue;
+                for (int d = 0; d < 4; d++) {
+                    int nx = (int)x + (d == 0) - (d == 1), ny = (int)y + (d == 2) - (d == 3);
+                    if (nx < 0 || ny < 0 || nx >= (int)W || ny >= (int)H || !got[(size_t)ny * W + nx]) continue;
+                    std::memcpy(&alb[o * 4], &alb[((size_t)ny * W + nx) * 4], 4);
+                    g2[o] = 1;
+                    break;
+                }
+            }
+        got.swap(g2);
+    }
+    // the light as the AO picture: luminance over the 95th percentile of the room's texels (the brightest are 1), at least ao_floor
+    std::vector<float> lum;
+    for (size_t o = 0; o < (size_t)W * H; o++)
+        if (!bo.valid.empty() && bo.valid[o]) lum.push_back(0.2126f * bo.l0[o * 3] + 0.7152f * bo.l0[o * 3 + 1] + 0.0722f * bo.l0[o * 3 + 2]);
+    if (lum.empty()) { err = "the bake lit nothing"; return false; }
+    std::sort(lum.begin(), lum.end());
+    float ref = std::max(1e-4f, lum[(size_t)(lum.size() * 0.95)]);
+    std::vector<uint8_t> ao((size_t)W * H * 4, 255);
+    for (size_t o = 0; o < (size_t)W * H; o++) {
+        float l = 0.2126f * bo.l0[o * 3] + 0.7152f * bo.l0[o * 3 + 1] + 0.0722f * bo.l0[o * 3 + 2];
+        uint8_t a = (uint8_t)std::lround(std::clamp(l / ref, ao_floor, 1.f) * 255);
+        ao[o * 4] = ao[o * 4 + 1] = ao[o * 4 + 2] = a;
+    }
+    if (into_colour)  // (the light multiplied into the colour picture too - the AO map shades only the ambient part of the game's light)
+        for (size_t o = 0; o < (size_t)W * H; o++)
+            for (int c = 0; c < 3; c++) {
+                float lin = std::pow(alb[o * 4 + c] / 255.f, 2.2f) * (ao[o * 4] / 255.f);
+                alb[o * 4 + c] = (uint8_t)std::lround(std::pow(std::clamp(lin, 0.f, 1.f), 1 / 2.2f) * 255);
+            }
+    // one material on the atlas
+    const std::string mat = "lz_baked";
+    int ai = (int)sc.rig.images.size();
+    sc.rig.images.push_back({mat + "_alb", "image/png", png_encode(alb.data(), W, H)});
+    sc.rig.images.push_back({mat + "_ao", "image/png", png_encode(ao.data(), W, H)});
+    sc.rig.material_image.push_back({mat, ai});
+    tx.ao_pic[mat] = ai + 1;
+    tx.exact_images.insert(ai), tx.exact_images.insert(ai + 1);
+    for (ImportPrim &pr : sc.prims)
+        if (pr.uv1.size() >= pr.verts() * 2) pr.uv0 = pr.uv1, pr.material = mat;
+    char ln[200];
+    std::snprintf(ln, sizeof ln, "  baked: one material on a %ux%u atlas (colour resampled, the light in its AO map: 1 = %.3f)\n", W, H, ref);
+    log += ln;
     return true;
 }
 
@@ -3593,6 +3709,10 @@ bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err)
     }
     if (!fb::raw_field(*root, 1)) root->tables(1, {});
     std::vector<fb::NodeP> &groups = fb::raw_field(*root, 1)->tables;
+    // (a new group's field 6 - Z-A's turn over the day - only where the file's groups have one: Arceus's light files have no
+    // field 6, and a group with an empty one there crashed the area's loading)
+    bool has6 = b.empty();
+    for (const fb::NodeP &x : groups) has6 |= fb::raw_field(*x, 6) != nullptr;
     for (const LightPut &p : puts) {
         if (p.v.empty()) continue;
         fb::NodeP g;
@@ -3600,7 +3720,8 @@ bool za_light_put(Bytes &b, const std::vector<LightPut> &puts, std::string &err)
             if (node_str(*x, 0) == p.group) { g = x; break; }
         if (!g) {
             g = fb::node();
-            g->string(0, p.group).string(1, p.type.empty() ? p.group : p.type).tables(3, {}).tables(4, {}).tables(5, {}).table(6, fb::node());
+            g->string(0, p.group).string(1, p.type.empty() ? p.group : p.type).tables(3, {}).tables(4, {}).tables(5, {});
+            if (has6) g->table(6, fb::node());
             groups.push_back(g);
         }
         int kind = p.v.size() >= 3 ? 4 : 3;

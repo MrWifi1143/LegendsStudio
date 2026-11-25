@@ -9,6 +9,7 @@
 //   then lights it) unless the light is baked - the base's own textures are never written.
 //   See docs/interiors.md for the rest of a new interior (the area scene, its doors, collision).
 #pragma once
+#include "lightbake.h"
 #include <set>
 #include <string>
 #include <array>
@@ -55,7 +56,17 @@ struct InteriorTextures {
     std::string out_dir;
     int distance_dither = -1;  // (EnableDistanceDither set on every material: 1 fades a model out by dithering near its culling distance)
     std::set<int> exact_images;  // (pictures kept at their size and left out of budget_mb: atlases, mapatlas.h - sized by their own share)
+    std::map<std::string, int> ao_pic;  // (material -> picture for its AOMap - Arceus's baked light: pla_bake_room; else plain white)
 };
+// Arceus light baking: the game's rooms have no light maps - their light and shadow is painted into each material's AO map, on the
+// same UVs as its colour (room_area00_s09_01_ao.bntx). The room is baked (light_bake: the light map atlas as uv1), then becomes
+// ONE material on that atlas: its colour picture the room's own pictures resampled into the atlas, its AO picture the baked light
+// (the brightest 5% of lit texels = 1; ao_floor the darkest), every prim's uv0 the atlas's. tx gets the AO picture
+// (InteriorTextures::ao_pic); the pictures go into sc.rig.images.
+// (into_colour: the light multiplied into the colour picture as well - in game the AO map shades only the ambient part of the light,
+// a wall facing away from the baked sun came out ~7% darker; real-time lights stay on top)
+bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx, std::string &log, std::string &err, float ao_floor = 0.08f,
+                   bool into_colour = false);
 // A big map's triangles cut into square tiles (x, z) of `size` metres, each triangle by its centre: every prim split into one per tile,
 // its mesh name "<mesh>_x<i>z<j>" (keep_mesh) or "t_x<i>z<j>" - za_interior_model's group_by_mesh then makes each tile a model of its own
 // with tight bounds, which the game leaves out when it's off screen. Returns the number of tiles.

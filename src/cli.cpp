@@ -2147,9 +2147,10 @@ int main(int argc, char **argv) {
         float ex[3] = {0, 0, 0};
         struct PlaMover { std::string file; float pos[3] = {0, 0, 0}; MoverMotion mm; };
         std::vector<PlaMover> movers;
-        std::vector<LightPut> lputs, wmuls;
+        std::vector<LightPut> lputs, wmuls, tsets;
         bool own_env = false;
         float tile_size = 0;
+        std::string bake_file;
         bool navrect_only = false, stair_ramps = true;
         NavAgent ag;
         std::string navobj;
@@ -2164,10 +2165,11 @@ int main(int argc, char **argv) {
             else if (o.rfind("navobj=", 0) == 0) navobj = o.substr(7);  // (an OBJ of the navmesh, to look at)
             else if (o.rfind("navagent=", 0) == 0) std::sscanf(o.c_str() + 9, "%f,%f,%f,%f", &ag.radius, &ag.height, &ag.climb, &ag.slope);
             else if (o.rfind("fog=", 0) == 0) {  // fog=near,far[,r,g,b]: the area's own light (its env set's area.trlgt) - Gradation
+                // (the env set's light_time_table.bin: its values at each time of day - the fog's distances and colour there)
                 float f[5] = {0, 0, -1, -1, -1};
                 if (std::sscanf(o.c_str() + 4, "%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4]) < 2) { std::fprintf(stderr, "fog=near,far[,r,g,b]\n"); return 1; }
-                lputs.push_back({"Gradation", "Gradation", "DepthGradNear", {f[0]}}), lputs.push_back({"Gradation", "Gradation", "DepthGradFar", {f[1]}});
-                if (f[2] >= 0) lputs.push_back({"Gradation", "Gradation", "DepthGradColor", {f[2], f[3], f[4], 1}});
+                tsets.push_back({"Gradation", "", "DepthGradNear", {f[0]}}), tsets.push_back({"Gradation", "", "DepthGradFar", {f[1]}});
+                if (f[2] >= 0) tsets.push_back({"Gradation", "", "DepthGradColor", {f[2], f[3], f[4], 1}});
                 own_env = true;
             }
             else if (o.rfind("light=", 0) == 0) {  // light=Group/Param=v[,v,v,v]: any value put into the area's own area.trlgt
@@ -2181,6 +2183,25 @@ int main(int argc, char **argv) {
                     v = c == std::string::npos ? "" : v.substr(c + 1);
                 }
                 lputs.push_back(lp);
+                own_env = true;
+            }
+            else if (o.rfind("sky=", 0) == 0) {  // sky=r,g,b: an overcast sky - the time table's sky colours (every time of day) and clouds
+                float c[3] = {0.5f, 0.5f, 0.5f};
+                if (std::sscanf(o.c_str() + 4, "%f,%f,%f", &c[0], &c[1], &c[2]) < 3) { std::fprintf(stderr, "sky=r,g,b\n"); return 1; }
+                for (const char *n : {"SkyColor0", "SkyColor1", "SkyColor2", "SkyColor3", "CloudColor"}) tsets.push_back({"Sky", "", n, {c[0], c[1], c[2], 1}});
+                own_env = true;
+            }
+            else if (o.rfind("time=", 0) == 0) {  // time=Group/Param=v[,v,v,v]: the env set's light_time_table - the value at every time of day
+                std::string kv = o.substr(5);
+                size_t sl = kv.find('/'), eq = kv.find('=');
+                if (sl == std::string::npos || eq == std::string::npos) { std::fprintf(stderr, "time=Group/Param=v[,v,v,v]\n"); return 1; }
+                LightPut lp{kv.substr(0, sl), "", kv.substr(sl + 1, eq - sl - 1), {}};
+                for (std::string v = kv.substr(eq + 1); !v.empty();) {
+                    size_t c = v.find(',');
+                    lp.v.push_back((float)std::atof(v.substr(0, c).c_str()));
+                    v = c == std::string::npos ? "" : v.substr(c + 1);
+                }
+                tsets.push_back(lp);
                 own_env = true;
             }
             else if (o.rfind("weather=", 0) == 0) {  // weather=Group/Param=m[,m,m,m]: the env set's weather table - every weather's multiplier
@@ -2198,6 +2219,7 @@ int main(int argc, char **argv) {
             }
             else if (o == "env") own_env = true;  // (an env set of its own, unchanged)
             else if (o.rfind("tiles=", 0) == 0) tile_size = (float)std::atof(o.c_str() + 6);  // (a big map: tiles of that many metres)
+            else if (o.rfind("bake=", 0) == 0) bake_file = o.substr(5);  // (bake=<bake.json>: light baked into the AO map - pla_bake_room)
             else if (o.rfind("mover=", 0) == 0) {  // mover=<model.glb>@x,y,z[,axis x|y|z,degrees a second]: a part turning round its pivot
                 PlaMover mv;
                 size_t at = o.find('@');
@@ -2230,6 +2252,18 @@ int main(int argc, char **argv) {
         }
         InteriorModel im;
         InteriorTextures itx;
+        if (!bake_file.empty()) {  // (the room's light baked: one material on the light map atlas, the light in its AO map)
+            Bytes jb;
+            Json bj;
+            BakeSettings bs;
+            std::string blog;
+            if (!read_file(bake_file, jb) || !Json::parse(std::string(jb.begin(), jb.end()), bj, err)) { if (err.empty()) err = "can't read " + bake_file; return fail("bake"); }
+            const Json &bk = bj.has("bake") ? bj["bake"] : bj;
+            if (!bake_settings_from_json(bk, bs, err) ||
+                !pla_bake_room(msc, bs, itx, blog, err, (float)bk["ao_floor"].number(0.08), bk["into"].string() == "colour"))
+                return fail("bake");
+            std::printf("%s", blog.c_str());
+        }
         if (tile_size > 0) {  // (a big map: its triangles cut into tiles, each a model of its own - the game leaves out what's off screen)
             size_t nt = split_tiles(msc, tile_size, false);
             itx.group_by_mesh = true;
@@ -2433,16 +2467,23 @@ int main(int argc, char **argv) {
         if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
         std::printf("  %s: %s%s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), wname.empty() ? "" : (" + " + wname).c_str(), T[0], T[1], T[2]);
         std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}, {19, "bin/field/terrain/" + area + "/navmesh/navmesh.trnm"}};
-        // 7. its own light (an env set: bin/field/env/<set>/ area.trlgt, light_weather_table.bin, probes - in light.gfpak, named by the
+        // 7. its own light (an env set: bin/field/env/<set>/ area.trlgt, light_time_table.bin, light_weather_table.bin, probes - in
+        // light.gfpak: every one of them, a set missing light_time_table.bin crashed the area's loading - named by the
         // area row's field 21; the game lays area.trlgt over env/common/common.trlgt, the time of day's): the studio's set copied,
         // values put into its area.trlgt (fog=, light=), its weather table's multipliers set for every weather (weather=)
         if (own_env) {
             std::string from = "bin/field/env/" + copy + "/", to = "bin/field/env/" + area + "/";
-            for (const char *f : {"area.trlgt", "light_weather_table.bin", "probemain_diffuse.bntx", "probemain_specular.bntx"}) {
+            for (const char *f : {"area.trlgt", "light_time_table.bin", "light_weather_table.bin", "probemain_diffuse.bntx", "probemain_specular.bntx"}) {
                 Bytes eb;
                 int efi = g.find(fnv1a64(from + f));
                 if (efi < 0 || !g.read_original(g.files()[(size_t)efi], eb, err)) { if (err.empty()) err = "no " + from + f; return fail("env set"); }
                 if (!std::strcmp(f, "area.trlgt") && !lputs.empty() && !za_light_put(eb, lputs, err)) return fail("env set light");
+                if (!std::strcmp(f, "light_time_table.bin"))
+                    for (const LightPut &w : tsets) {
+                        int n = pla_weather_mul(eb, w.group, w.param, w.v);
+                        if (n <= 0) { err = w.group + "/" + w.param + ": not in the time table"; return fail("env set time"); }
+                        std::printf("  time table %s/%s: %d values\n", w.group.c_str(), w.param.c_str(), n);
+                    }
                 if (!std::strcmp(f, "light_weather_table.bin"))
                     for (const LightPut &w : wmuls) {
                         int n = pla_weather_mul(eb, w.group, w.param, w.v);

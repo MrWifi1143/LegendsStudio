@@ -159,8 +159,8 @@ bool pla_bg_parts(Game &g, const std::string &copy_of, const std::vector<PlaBgPa
     std::vector<PlaBgPart> parts = parts_in;
     std::stable_sort(parts.begin(), parts.end(), [](const PlaBgPart &x, const PlaBgPart &y) { return x.keep < y.keep; });
     std::set<int> keep;
-    std::vector<PlaBgPart> again;  // (an entry kept twice: the second a copy of it at the list's end - its name / id and place
-                                   // list shared: only the model differs)
+    std::vector<PlaBgPart> again;  // (an entry kept twice: the second a copy of it at the list's end - its name / id shared,
+                                   // its place list its own)
     for (const PlaBgPart &p : parts) {
         if (p.keep < 0 || (uint32_t)p.keep >= n) { err = copy_of + " has no entry " + std::to_string(p.keep); return false; }
         if (!keep.insert(p.keep).second) again.push_back(p);
@@ -174,7 +174,12 @@ bool pla_bg_parts(Game &g, const std::string &copy_of, const std::vector<PlaBgPa
         std::vector<uint32_t> idx;
         for (const PlaBgPart &p : again) idx.push_back((uint32_t)std::distance(keep.begin(), keep.find(p.keep)));
         fb::GrowShape sh;
-        sh.strs = {0}, sh.share = {3, 4};  // (its place list shared: the copy stands where the original does)
+        sh.strs = {0}, sh.share = {3};
+        fb::GrowShape pl;  // (a place list of its own: a mover / water / tile copy can stand elsewhere - shared, the last one set
+        pl.list = true;    // moved them all: a room moved up with its mover's pivot)
+        pl.deep[7] = fb::GrowShape{}, pl.deep[8] = fb::GrowShape{}, pl.deep[9] = fb::GrowShape{};
+        pl.share = {2, 3, 4, 5, 6};
+        sh.deep[4] = pl;
         Bytes grown;
         std::vector<size_t> made;
         if (!fb::grow(b, 0, idx, sh, grown, made, err)) return false;
