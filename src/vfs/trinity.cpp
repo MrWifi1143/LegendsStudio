@@ -115,35 +115,61 @@ bool TrinityFs::read(uint64_t hash, Bytes &out, std::string &err, Codec *codec_o
     return decompress(c, d, n, out.data(), size, err);
 }
 
-bool TrinityFs::pack_renames(const std::unordered_set<uint64_t> &files, std::vector<std::pair<uint64_t, uint64_t>> &out, std::string &err) {
-    std::lock_guard<std::mutex> g(lock_);
-    for (uint64_t h : files) {
-        auto it = index_.find(h);
-        if (it == index_.end()) continue;
-        uint32_t pi = files_[it->second].pack;
-        if (pi >= packs_.size() || !packs_[pi].size) continue;
+bool TrinityFs::read_pack_hashes(std::string &err) {
+    if (!pack_hashes_.empty()) return true;
+    std::vector<PackHashes> all(packs_.size());
+    for (size_t pi = 0; pi < packs_.size(); pi++) {
         const Pack &pk = packs_[pi];
-        // the pack's root table and hash vector (read just those: some packs are hundreds of MB)
+        if (!pk.size) continue;
         Bytes head;
-        if (!read_file(trpfs_, head, pk.offset, std::min<uint64_t>(pk.size, 1 << 16))) { err = "data.trpfs: read failed"; return false; }
+        if (!read_file(trpfs_, head, pk.offset, std::min<uint64_t>(pk.size, 256))) { err = "data.trpfs: read failed"; return false; }
         uint32_t root = rd<uint32_t>(head.data(), head.size(), 0);
+        if (root + 4 > head.size()) {  // (a root further in: read more)
+            if (!read_file(trpfs_, head, pk.offset, std::min<uint64_t>(pk.size, 1 << 16))) { err = "data.trpfs: read failed"; return false; }
+        }
         int32_t vt = (int32_t)root - rd<int32_t>(head.data(), head.size(), root);
         uint16_t f0 = vt >= 0 ? rd<uint16_t>(head.data(), head.size(), (size_t)vt + 4) : 0;
-        if (!f0) { err = "TRPAK: no hashes"; return false; }
+        if (!f0) continue;
         uint64_t slot = root + f0, vec = slot + rd<uint32_t>(head.data(), head.size(), slot);
         Bytes hv;
-        if (!read_file(trpfs_, hv, pk.offset + vec, 4)) { err = "data.trpfs: read failed"; return false; }
+        if (!read_file(trpfs_, hv, pk.offset + vec, 4)) continue;
         uint32_t n = rd<uint32_t>(hv.data(), 4, 0);
-        if (vec + 4 + 8ull * n > pk.size || !read_file(trpfs_, hv, pk.offset + vec + 4, 8ull * n)) { err = "TRPAK: bad hash vector"; return false; }
-        const uint64_t *hs = (const uint64_t *)hv.data();
-        uint32_t lo = 0, hi = n;
-        while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (hs[mid] < h) lo = mid + 1; else hi = mid; }
-        if (lo == n || hs[lo] != h) continue;
-        uint64_t prev = lo ? hs[lo - 1] : 0, next = lo + 1 < n ? hs[lo + 1] : ~0ull, v = 0;
-        for (uint64_t c : {h + 1, h - 1, h + 2, h - 2, prev + (next - prev) / 2})
-            if (c > prev && c < next && c != h && !index_.count(c)) { v = c; break; }
-        if (!v) { err = "no free hash beside " + hex64(h); return false; }
-        out.push_back({pk.offset + vec + 4 + 8ull * lo, v});
+        if (vec + 4 + 8ull * n > pk.size || !read_file(trpfs_, hv, pk.offset + vec + 4, 8ull * n)) continue;
+        all[pi].at = pk.offset + vec + 4;
+        all[pi].hashes.resize(n);
+        std::memcpy(all[pi].hashes.data(), hv.data(), 8ull * n);
+    }
+    pack_hashes_ = std::move(all);
+    return true;
+}
+
+std::vector<uint32_t> TrinityFs::packs_with(uint64_t hash, std::string &err) {
+    std::lock_guard<std::mutex> g(lock_);
+    std::vector<uint32_t> out;
+    auto it = index_.find(hash);
+    if (it != index_.end()) out.push_back(files_[it->second].pack);
+    if (!read_pack_hashes(err)) return out;
+    for (uint32_t i = 0; i < pack_hashes_.size(); i++)
+        if (std::binary_search(pack_hashes_[i].hashes.begin(), pack_hashes_[i].hashes.end(), hash) && (out.empty() || out[0] != i)) out.push_back(i);
+    return out;
+}
+
+bool TrinityFs::pack_renames(const std::unordered_set<uint64_t> &files, std::vector<std::pair<uint64_t, uint64_t>> &out, std::string &err) {
+    std::lock_guard<std::mutex> g(lock_);
+    if (!read_pack_hashes(err)) return false;
+    for (uint64_t h : files) {
+        if (!index_.count(h)) continue;
+        for (const PackHashes &ph : pack_hashes_) {  // (every pack holding a copy)
+            const std::vector<uint64_t> &hs = ph.hashes;
+            auto it = std::lower_bound(hs.begin(), hs.end(), h);
+            if (it == hs.end() || *it != h) continue;
+            size_t lo = (size_t)(it - hs.begin());
+            uint64_t prev = lo ? hs[lo - 1] : 0, next = lo + 1 < hs.size() ? hs[lo + 1] : ~0ull, v = 0;
+            for (uint64_t c : {h + 1, h - 1, h + 2, h - 2, prev + (next - prev) / 2})
+                if (c > prev && c < next && c != h && !index_.count(c)) { v = c; break; }
+            if (!v) { err = "no free hash beside " + hex64(h); return false; }
+            out.push_back({ph.at + 8ull * lo, v});
+        }
     }
     return true;
 }

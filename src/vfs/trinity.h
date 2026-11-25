@@ -39,6 +39,8 @@ public:
     // its pack gets an unused hash instead (one that keeps the pack's hashes sorted). Returns {offset in
     // data.trpfs, new hash} pairs for the recomp's byte patches (romfs/arc/data.trpfs.bpatch)
     bool pack_renames(const std::unordered_set<uint64_t> &files, std::vector<std::pair<uint64_t, uint64_t>> &out, std::string &err);
+    // (research) the packs holding a copy of the file: the trpfd's first
+    std::vector<uint32_t> packs_with(uint64_t hash, std::string &err);
 
 private:
     std::string romfs_;
@@ -54,6 +56,11 @@ private:
     std::unordered_map<uint64_t, uint32_t> index_;  // hash -> files_ index
     std::vector<std::string> pack_names_;
     std::vector<Pack> packs_;
+    // every pack's sorted hash vector (where it is in data.trpfs, its hashes): read once, for pack_renames - a file
+    // can sit in several packs (a model's trmmt in its own pack and in the outfit's), and each copy must be renamed
+    struct PackHashes { uint64_t at = 0; std::vector<uint64_t> hashes; };
+    std::vector<PackHashes> pack_hashes_;
+    bool read_pack_hashes(std::string &err);
     uint64_t clock_ = 0, cached_bytes_ = 0;
     std::mutex lock_;
 };
