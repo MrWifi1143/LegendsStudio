@@ -5,6 +5,7 @@ romfs/
 exefs/
 *.nsp
 *.xci
+*.nup
 *.keys
 oo2core*
 liboo2core*
