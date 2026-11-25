@@ -29,6 +29,7 @@
 #include "fb/grow.h"
 #include "fb/inspect.h"
 #include "fb/reflection.h"
+#include "formats/bflyt.h"
 #include "formats/material.h"
 #include "formats/level.h"
 #include "formats/foliage.h"
@@ -276,6 +277,36 @@ int main(int argc, char **argv) {
         if (!g.read(g.files()[fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         if (!write_file(argv[a + 3], b.data(), b.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
         std::printf("%zu bytes\n", b.size());
+    } else if (cmd == "uilayouts" || (cmd == "uipanes" && argc - a > 2)) {
+        // uilayouts [filter]: the interface layouts in the game's .arc archives (Z-A ui/..., Arceus bin/appli/...) - what
+        // the recomps' game UI edits call them; uipanes <layout | archive.arc>: a layout's panes (tree, place, size)
+        std::string want = argc - a > 2 ? argv[a + 2] : "";
+        bool panes = cmd == "uipanes";
+        bool by_arc = panes && want.size() > 4 && want.compare(want.size() - 4, 4, ".arc") == 0;
+        int shown = 0;
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());  // (the editor's known names)
+        g.refresh_names();
+        for (const FileRef &f : g.files()) {
+            std::string pth = ui_arc_path(g, f);
+            if (pth.empty()) continue;
+            if (by_arc && pth != want) continue;
+            Bytes b;
+            std::string e;
+            std::vector<UiLayout> ls_;
+            if (!g.read(f, b, e) || !arc_layouts(b, ls_, e)) continue;
+            for (const UiLayout &l : ls_) {
+                if (!panes && !want.empty() && l.name.find(want) == std::string::npos && pth.find(want) == std::string::npos) continue;
+                if (panes && !by_arc && l.name != want) continue;
+                shown++;
+                std::printf("%-40s %4zu panes  %gx%g  %s\n", l.name.c_str(), l.panes.size(), l.w, l.h, pth.c_str());
+                if (!panes) continue;
+                for (const UiPane &q : l.panes)
+                    std::printf("  %*s%-24s %-9s %8.1f %8.1f  %7.1f x %-7.1f%s\n", q.depth * 2, "", q.name.c_str(), ui_pane_type(q.kind),
+                                q.t[0], q.t[1], q.size[0] * q.s[0], q.size[1] * q.s[1], q.visible ? "" : "  (hidden)");
+            }
+            if (panes && shown && !by_arc) break;  // (a layout found: the first archive that has it)
+        }
+        if (!shown) { std::fprintf(stderr, "no such layout\n"); return 1; }
     } else if (cmd == "fbgrow" && argc - a > 4) {  // fbgrow <local file> <entry> <out> [npc|trigger]: root list 0 grown by a copy (tests)
         Bytes in, out;
         if (!read_file(argv[a + 2], in)) { std::fprintf(stderr, "can't read\n"); return 1; }

@@ -19,6 +19,10 @@ namespace ls {
 
 enum class GameKind { None, Arceus, ZA };
 const char *game_title(GameKind k);
+class Game;
+// (formats/bflyt.h) where an interface archive (.arc) may be: Z-A ui/..., Arceus bin/appli/... loose or an entry of a
+// bin/archive/appli/*.gfpak (its languages' packs left out) - the path to show for it, "" not one
+std::string ui_arc_path(Game &g, const struct FileRef &f);
 // a romfs setting as the user gave it -> the RomFS to open: the folder itself, its romfs/ or extracted/romfs/, or the
 // recomps' romfs.bin image there
 std::string resolve_romfs(const std::string &given);
