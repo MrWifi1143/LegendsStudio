@@ -329,6 +329,7 @@ bool pla_place_add(Game &g, const std::string &area, const std::vector<PlaPlaceS
     auto find = [&](const Bytes &x, const std::string &nm) {
         fb::Vec v = fb::Table::root(fb::Buf{x.data(), x.size()}).vec(0);
         if (nm.empty()) return v.count ? 0 : -1;
+        if (nm[0] == '#') { int k = std::atoi(nm.c_str() + 1); return k >= 0 && (uint32_t)k < v.count ? k : -1; }  // (#<index>: by place)
         for (uint32_t i = 0; i < v.count && v.fits(4); i++)
             if (std::string(v.table(i).string(0)) == nm) return (int)i;
         return -1;

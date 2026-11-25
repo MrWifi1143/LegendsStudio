@@ -77,7 +77,7 @@ extern const std::vector<std::pair<int, std::string>> kPlaEmptied;
 // (field 2 an effect), bg_parts, wormhole.
 struct PlaPlaceSpec {
     std::string kind;            // "item", "landmark_item"...
-    std::string copy_of;         // the entry copied (its name; "" = the file's first)
+    std::string copy_of;         // the entry copied (its name; "#<n>" the n-th - many share the name "none"; "" = the first)
     std::string from;            // (the file the entry is taken from when the area's own has none: another area's file)
     std::string name;            // the new entry's name
     float pos[3] = {0, 0, 0}, yaw = 0;

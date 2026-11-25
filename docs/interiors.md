@@ -414,7 +414,8 @@ id the Arceus hash of `<area>/<kind>/<name>`, moved), the file written again who
   item}`); `plaitem` picks the game's object for the item (58 objects: ores, Apricorns, mushrooms, berries, Poke Balls...;
   an item none gives is refused with the list). A row of its own (`new_items=1`) aborted the game when the area loaded.
 - Checked in game (the Obsidian Fieldlands, `testout/maps2/evidence/`): an item spot added in front of the player lay
-  there and was picked up ("Iron Chunk x1"); a copied Apricorn tree (`landmark_item`) stood where put. An area without item
+  there and was picked up ("Iron Chunk x1"); a copied Apricorn tree (`landmark_item`) stood where put; a copy of a path torch's
+  `emitter` (`#2`: by place - many entries are named "none") burns where put - the game's particle effects for maps. An area without item
   spots of its own (Jubilife Village) aborted the game with one added - its kinds need an area that has them. A wisp copy
   (`mkrg`) didn't show (its entry waits for FSYS_MKRG_ENABLE_PLACEMENT).
 
