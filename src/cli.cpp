@@ -46,8 +46,10 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
+#include "formats/questnative.h"
 #include "formats/quests.h"
 #include "formats/questdef.h"
+#include "formats/za_questbin.h"
 #include "formats/terrain.h"
 #include "formats/texpack.h"
 #include "formats/texture.h"
@@ -407,6 +409,10 @@ int main(int argc, char **argv) {
         std::printf("not shown:");
         for (auto &[n, c] : h.notes) std::printf(" %s x%d,", n.c_str(), c);
         std::printf("\n");
+    } else if (cmd == "exeimage" && argc - a > 2) {  // exeimage <out>: the game's code (exefs/main) as one flat image, for a disassembler
+        Bytes img;
+        if (!nso_image(g.exefs() + "/main", img, err) || !write_file(argv[a + 2], img.data(), img.size())) { std::fprintf(stderr, "%s\n", err.empty() ? "can't write" : err.c_str()); return 1; }
+        std::printf("%zu bytes\n", img.size());
     } else if (cmd == "exestrings") {  // exestrings [filter]: the printable strings in the game's code (exefs/main) containing filter
         Bytes img;
         if (!nso_image(g.exefs() + "/main", img, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
@@ -2541,16 +2547,18 @@ int main(int argc, char **argv) {
         }
         if (cmd == "quests") {
             for (const Quest &q : qd.quests()) {
-                if (argc - a > 2 && q.name != argv[a + 2]) continue;
+                bool all = argc - a > 2 && std::string(argv[a + 2]) == "all";  // (quests all: every one in full)
+                if (argc - a > 2 && !all && q.name != argv[a + 2]) continue;
                 std::printf("%-10s #%-4u %-40s client %s\n", q.name.c_str(), q.number, qd.text(g, q, q.title).c_str(), qd.text(g, q, q.client, true).c_str());
                 if (argc - a <= 2) continue;
                 std::printf("  %s\n", qd.description(g, q).c_str());
                 for (const QuestStage &st : q.stages)
-                    std::printf("  stage %3u: %s | outline: %.60s | marker %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
-                                event_data().name(st.marker).c_str());
+                    std::printf("  stage %3u: %s | outline: %.60s | marker %s in %s\n", st.value, qd.text(g, q, st.objective).c_str(), qd.text(g, q, st.outline).c_str(),
+                                event_data().name(st.marker).c_str(), event_data().name(st.marker_area).c_str());
                 for (const QuestStage &st : q.stages)
                     for (const EvAction &r : st.rewards) {
-                        std::printf("  stage %3u then %s", st.value, EventData::action_kind(r.kind));
+                        const char *kn = EventData::action_kind(r.kind);
+                        std::printf("  stage %3u then %s", st.value, *kn ? kn : ("#" + hex64(r.kind)).c_str());
                         for (const std::string &x : r.args) std::printf(" %s", x.c_str());
                         std::printf("\n");
                     }
@@ -2589,6 +2597,19 @@ int main(int argc, char **argv) {
             if (!ed.save(g, err) || !messages().save(g, err) || !qd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             for (const EvTrigger &t : ed.triggers()) if (t.path == EventData::own_trigger_path()) std::printf("%s\n", ed.describe(t).c_str());
         }
+    } else if (cmd == "questnative" && argc - a > 3) {  // --mod <dir> questnative <quest.json> <mod lua dir>: Arceus, the game's own request
+        // for it (questnative.h: stages, texts, rewards, marker zones, banner events) made into the mod, the quest saved
+        std::ifstream f(argv[a + 2], std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        QuestDef q;
+        if (!f || !quest_from_json(ss.str(), q, err)) { std::fprintf(stderr, "%s\n", err.empty() ? "can't read it" : err.c_str()); return 1; }
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        std::string rep;
+        if (!quest_make_native(g, q, err, &rep)) { std::fprintf(stderr, "not made: %s\n%s", err.c_str(), rep.c_str()); return 1; }
+        if (!quest_save(argv[a + 3], q, false, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%ssaved %s/quests/%s.lua (+ .json)\n", rep.c_str(), argv[a + 3], q.id.c_str());
     } else if (cmd == "questgen" && argc - a > 2) {  // questgen <quest.json> [za|pla] [<mod lua dir>]: the Lua the Quest Builder writes for it (with a lua dir: saved there)
         std::string text;
         std::ifstream f(argv[a + 2], std::ios::binary);
@@ -2600,9 +2621,32 @@ int main(int argc, char **argv) {
         std::string chk = quest_check(q, za);
         if (!chk.empty()) std::fprintf(stderr, "%s", chk.c_str());
         if (argc - a > 4) {
+            if (za && !q.native.empty()) {  // (Z-A native: the side mission entry and its texts, into --mod)
+                if (!za_native_save(g, q, err)) { std::fprintf(stderr, "native: %s\n", err.c_str()); return 1; }
+                std::printf("native side mission %s (SYS_WORK_QUEST_%d) written into %s\n", q.native.c_str(), q.native_work, g.mod().c_str());
+            } else if (!za && !q.native.empty()) {  // (Arceus native: the game's own request, into --mod - as questnative)
+                g.names().load_list(names_default_pla());
+                g.refresh_names();
+                std::string rep;
+                if (!quest_make_native(g, q, err, &rep)) { std::fprintf(stderr, "native: %s\n%s", err.c_str(), rep.c_str()); return 1; }
+                std::printf("%snative request %s written into %s\n", rep.c_str(), q.native.c_str(), g.mod().c_str());
+            }
             if (!quest_save(argv[a + 4], q, za, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("saved %s/quests/%s.lua (+ .json, quests.lua)\n", argv[a + 4], q.id.c_str());
         } else std::printf("%s", quest_to_lua(q, za).c_str());
+    } else if (cmd == "zaquestbin" && argc - a > 2) {  // zaquestbin <quest list path>: read and written again (za_questbin), compared
+        g.names().add(argv[a + 2]);
+        g.refresh_names();
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        std::vector<ZqQuest> qs, again;
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], b, err) || !zq_decode(b, qs, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        Bytes w = zq_encode(qs);
+        if (!zq_decode(w, again, err)) { std::fprintf(stderr, "written: %s\n", err.c_str()); return 1; }
+        Bytes w2 = zq_encode(again);
+        std::printf("%zu quests, %zu -> %zu bytes, written again %s\n", qs.size(), b.size(), w.size(), w == w2 ? "identically" : "DIFFERENTLY");
+        for (const ZqQuest &z : qs)
+            if (argc - a > 3) std::printf("  %s %s %s stages %zu\n", z.id ? z.id->c_str() : "-", z.work ? z.work->c_str() : "-", z.title ? z.title->c_str() : "-", z.stages ? z.stages->size() : 0);
     } else if (cmd == "packtex" && argc - a > 2) {  // packtex <gfpak (romfs path)>: its textures - their names, formats and sizes
         Gfpak pk;
         if (!pk.open(g.romfs() + "/" + argv[a + 2], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

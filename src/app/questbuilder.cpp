@@ -11,7 +11,9 @@
 #include "../formats/message.h"
 #include "../formats/pokemon.h"
 #include "../formats/questdef.h"
+#include "../formats/questnative.h"
 #include "../formats/quests.h"
+#include "../formats/za_questbin.h"
 #include "scriptpanel.h"
 #include "ui.h"
 
@@ -146,52 +148,26 @@ void open_quest(Builder &b, const std::string &id, LevelView &lv) {
     mark(b, lv);
 }
 
-// Arceus: the game's request list entry (a copy of sub_001 under a free sub_9NN name: the Quests panel's New request),
-// its title, description and objective the quest's; the quest sets its progress (10 on, 255 done)
-bool make_native(Game &g, QuestDef &q, std::string &err) {
-    QuestData &qd = quest_data();
-    if (!qd.load(g, err)) return false;
-    auto &qs = qd.quests();
-    int like = -1;
-    for (size_t i = 0; i < qs.size(); i++) if (qs[i].name == "sub_001") like = (int)i;
-    if (like < 0) { err = "no sub_001 to copy"; return false; }
-    std::string name;
-    for (unsigned n = 901; n < 1000 && name.empty(); n++) {
-        char nn[16];
-        std::snprintf(nn, sizeof nn, "sub_%03u", n);
-        if (std::none_of(qs.begin(), qs.end(), [&](const Quest &x) { return x.name == nn; })) name = nn;
-    }
-    uint32_t num = 0;
-    for (const Quest &x : qs) if (!x.main() && x.number >= num) num = x.number + 1;
-    int k = qd.add(g, like, name, num, q.title, err);
-    if (k < 0) return false;
-    Quest &nq = qd.quests()[(size_t)k];
-    std::string obj = q.steps.empty() ? q.description : (q.steps[0].text.empty() ? q.description : q.steps[0].text);
-    for (size_t s = 0; s < nq.stages.size(); s++) {
-        if (nq.stages[s].value > 1 && nq.stages[s].value < 255 && nq.stages[s].objective) qd.set_text(g, nq, nq.stages[s].objective, obj);
-        if (nq.stages[s].outline && nq.stages[s].outline != 0xcbf29ce484222645ull) qd.set_text(g, nq, nq.stages[s].outline, q.description.empty() ? q.title : q.description);
-        qd.set_marker(nq, s, "", "");
-        for (size_t i = 0; i < nq.stages[s].rewards.size(); i++)  // (the copied request's own reward: none - the quest gives its own)
-            if (nq.stages[s].rewards[i].args.size() >= 2) qd.set_reward_arg(nq, s, i, 1, "0");
-    }
-    if (!q.giver.name.empty()) qd.set_client(g, nq, q.giver.name);
-    MsgFile *m = messages().get(g, "bin/message/English/script/quest_borad.dat");
-    int li = m ? m->find("quest_desc_" + name) : -1;
-    if (li >= 0) messages().set("bin/message/English/script/quest_borad.dat", (size_t)li, q.description.empty() ? q.title : q.description);
-    if (!qd.save(g, err) || !messages().save(g, err)) return false;
-    q.native = name;
-    return true;
-}
+// Arceus: the game's own request for it (formats/questnative.h): made anew each time it is saved, under the same name
+bool make_native(Game &g, QuestDef &q, std::string &err) { return quest_make_native(g, q, err); }
 
 bool save(Builder &b, Game &g, LevelView &lv) {
     bool za = g.kind() == GameKind::ZA;
     std::string err;
     if (b.q.id != b.id && !b.id.empty() && !b.q.id.empty()) quest_remove(b.dir, b.id, err);  // (renamed)
-    if (!za && b.want_native && b.q.native.empty()) {
+    if (!za && b.want_native) {  // (made anew: its stages, texts, markers and rewards follow the quest)
         if (!make_native(g, b.q, err)) b.status = "Not listed in the request list: " + err + " - ";
         else b.status = "Listed in the game's request list as " + b.q.native + " - ";
     } else b.status.clear();
     if (!za && !b.want_native) b.q.native.clear();
+    if (za && b.want_native) {  // (Z-A: its side mission entry, written anew with every save: steps and texts follow)
+        if (b.q.native.empty()) b.q.native = "auto";
+        if (!za_native_save(g, b.q, err)) b.status = "Not in the side missions: " + err + " - ", b.q.native.clear();
+        else b.status = "Side mission " + b.q.native + " (SYS_WORK_QUEST_" + std::to_string(b.q.native_work) + ") - ";
+    }
+    if (za && !b.want_native && !b.q.native.empty()) {  // (taken off the list)
+        if (za_native_remove(g, b.q.native, err)) b.q.native.clear(), b.q.native_work = 0;
+    }
     if (!quest_save(b.dir, b.q, za, err)) { b.status += err; return false; }
     b.id = b.q.id, b.saved = quest_to_json(b.q);
     b.ids = quest_ids(b.dir);
@@ -282,7 +258,6 @@ bool step_editor(Game &g, QuestDef &q, QuestStep &s, LevelView &lv, bool za) {
         ImGui::SetNextItemWidth(120);
         ch |= ImGui::InputInt("How many", &s.count);
         ch |= ImGui::Checkbox("Taken from the bag", &s.take);
-        if (za) ImGui::TextDisabled("Z-A: the bag's counts can't be read yet - the character takes the player's word");
     }
     if (s.kind == "battle") {
         ch |= edit_str("Encounter", s.encounter, 200);
@@ -295,6 +270,11 @@ bool step_editor(Game &g, QuestDef &q, QuestStep &s, LevelView &lv, bool za) {
     }
     if (s.kind == "wait") { ImGui::SetNextItemWidth(120); ch |= ImGui::DragFloat("Seconds", &s.seconds, 1, 1, 36000, "%.0f"); }
     if (s.kind == "collect" || s.kind == "catch" || s.kind == "show" || s.kind == "item" || s.kind == "battle") ch |= edit_str("What (in words)", s.what, 260);
+    if (za && B().want_native) {
+        ch |= edit_str("Map marker", s.marker, 260);
+        ImGui::SetItemTooltip("Side missions: a game object the map's guidance points at while this step is on - a station\n"
+                              "NPC (npc_sub03_0003), a place (pos_...), a door (mj_...). Empty: none (the quest's own diamond).");
+    }
     bool npc_kind = s.kind == "talk" || s.kind == "show" || s.kind == "item" || s.kind == "battle";
     ch |= edit_lines(npc_kind ? "What they say when it's done" : "Shown when it's done", s.lines, nullptr);
     if (s.kind == "show" || s.kind == "item") ch |= edit_lines("What they say when it's missing", s.missing, nullptr);
@@ -380,6 +360,7 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         ImGui::Text("Delete the quest %s from the mod?", b.id.c_str());
         if (ImGui::Button("Delete it")) {
             std::string err;
+            if (za && !b.q.native.empty()) za_native_remove(g, b.q.native, err);  // (its side mission entry too)
             quest_remove(b.dir, b.id, err);
             b.status = "Deleted " + b.id;
             b.id.clear(), b.ids = quest_ids(b.dir);
@@ -526,7 +507,8 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         if (del >= 0) q.pokemon.erase(q.pokemon.begin() + del), ch = true;
         if (ImGui::SmallButton("+ Pokemon")) q.pokemon.push_back({25, 10, false, "Pikachu"}), ch = true;
         ImGui::SetItemTooltip("Into the first empty box slot");
-        if (!za) { ImGui::SetNextItemWidth(140); ch |= ImGui::InputInt("Money", &q.money); }
+        ImGui::SetNextItemWidth(140);
+        ch |= ImGui::InputInt("Money", &q.money);
     }
     if (ImGui::CollapsingHeader("What it needs first")) {
         ImGui::SetNextItemWidth(140);
@@ -538,11 +520,21 @@ void quest_builder_window(Game &g, LevelView &lv, const std::string &lua_dir, co
         (void)after;
         ch |= ImGui::Checkbox("Taken without asking (no Accept window)", &q.auto_accept);
     }
+    if (za && ImGui::CollapsingHeader("The game's side missions")) {
+        ch |= ImGui::Checkbox("Also list it in the game's side missions (Map > X > Side)", &b.want_native);
+        ImGui::SetItemTooltip("An entry of its own in the game's side mission list (ik_event/bin/quest/sub_quest.bin), written\n"
+                              "when saved: its title, description, client, rewards and one goal per step, in every language.\n"
+                              "The quest keeps its progress in a spare work of the save (10 per step, 255 done) and shows\n"
+                              "the game's own accepted / complete banners. Listed once taken.");
+        if (!q.native.empty() && q.native != "auto") ImGui::TextDisabled("Listed as %s, progress in SYS_WORK_QUEST_%d", q.native.c_str(), q.native_work);
+    }
     if (!za && ImGui::CollapsingHeader("The game's request list")) {
         ch |= ImGui::Checkbox("Also list it in the game's own requests (the Arc Phone)", &b.want_native);
-        ImGui::SetItemTooltip("A request list entry of its own (a copy of sub_001, its title, description and objective the quest's),\n"
-                              "made when saved; the quest sets its progress as it goes (on: 10, done: 255).\n"
-                              "The game's requests open after the story's first chapters (phase 12000).");
+        ImGui::SetItemTooltip("One of the game's own requests (made anew each time it's saved): in Missions & Requests with one\n"
+                              "objective per step, the game's tracker on the field, its Request / COMPLETE banners, its guidance\n"
+                              "markers (the giver, each step's character or place) and its rewards box (the items are given by the\n"
+                              "game, Pokemon and money by the quest). Needs the quest's area set for the markers.\n"
+                              "The Missions & Requests list opens after the story's first chapters (phase 12000).");
         if (!q.native.empty()) ImGui::TextDisabled("Listed as %s", q.native.c_str());
     }
     if (ch) mark(b, lv);
@@ -576,6 +568,7 @@ void quest_builder_test(Game &g, LevelView &lv, const std::string &lua_dir) {
             n.pos = {p[0] + 4, p[1], p[2] + 4};
             b.q.npcs.push_back(n);
         } else if (w == "native") b.want_native = true;
+    else if (w == "marker" && !b.q.steps.empty()) b.q.steps.back().marker = arg;
         else if (w == "play" && b.play) {  // (Play here, in front of the giver: LS_PLAY_DRY logs what would start)
             std::array<float, 3> at = b.q.giver.pos;
             float yr = b.q.giver.yaw * 3.14159265f / 180.0f;

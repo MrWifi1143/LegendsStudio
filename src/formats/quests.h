@@ -15,6 +15,7 @@
 #include "../core/bytes.h"
 #include "../vfs/game.h"
 #include "events.h"
+#include "../fb/flatbuf.h"
 
 namespace ls {
 
@@ -57,6 +58,17 @@ public:
     bool set_reward_arg(Quest &q, size_t stage, size_t action, size_t arg, const std::string &v);  // (a reward's argument)
     bool set_marker(Quest &q, size_t stage, const std::string &target, const std::string &area);  // (by name: hashed)
     bool set_client(Game &g, Quest &q, const std::string &name);  // (a client name of its own: a new namelist line)
+    // the request's rows (its per-stage lists 6, 7, 9, 10, 11, 12 and its values 8) made values.size() long: row 0 as it
+    // was, every other row a copy of an empty template row (7, 10: no condition; 11: an objective label; 6: a reward
+    // with two strings; 12: a marker), the values those given. A Quest made by add() only (its lists its own)
+    bool set_rows(Game &g, const std::string &name, const std::vector<uint32_t> &values, std::string &err);
+    bool set_row_label(Quest &q, size_t row, bool outline, uint64_t label_hash);  // (a row's objective / outline label)
+    // a row of its reward list (6): kind (item_add, a text row 0xf01ae79b0514be34, or the empty FNV of "") and its strings
+    // (at most as many as the row has: a row copied from row 0 has two)
+    bool set_reward(Quest &q, size_t row, uint64_t kind, const std::vector<std::string> &args);
+    int find(const std::string &name) const;  // (its index in quests(), -1 none)
+    // a line of a message file: set when its label is there, else added
+    static bool put_line(Game &g, const std::string &dat_path, const std::string &label, const std::string &text);
     std::vector<const EvTrigger *> triggers(Game &g, const Quest &q);  // (the triggers that start / move / end it or test it)
     bool dirty() const { return dirty_[0] || dirty_[1]; }
     bool save(Game &g, std::string &err);
@@ -67,6 +79,7 @@ public:
 
 private:
     void parse(Game &g, int f);
+    fb::Table entry_table(const Quest &q) const;
     bool loaded_ = false;
     Bytes bytes_[2];
     bool dirty_[2] = {false, false};
