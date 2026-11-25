@@ -475,7 +475,8 @@ as a copy of the photo studio (`ha_area00_s09`):
   area's loading). `fog=` sets the time table's distance fog (Gradation/DepthGradNear, Far, Color) at every time of day;
   `sky=` its sky and cloud colours (an overcast sky); `time=` / `light=` / `weather=` any value of the time table, the
   area.trlgt or the weather table. Checked in game: `fog=1,18,1,0.05,0.05` filled the test hall with red fog from 1 m (fully
-  red by 18 m); Gradation values put into area.trlgt, or the weather table's multipliers, changed nothing in an interior.
+  red by 18 m); `fog=4,45,0.55,0.56,0.58 sky=0.45,0.46,0.48` a grey overcast day, the far end in grey haze; Gradation values
+  put into area.trlgt, or the weather table's multipliers, changed nothing in an interior.
 - **Moving parts** (`mover=`): the model imported over Jubilife's water wheel (objects_area00_riverside04, every vertex on
   its `jointroot`), the wheel's skeleton beside it, the wheel's motion set (.tracn / .tracp / .tracr / .tracs / .tracl - the
   .tracl has no name in the lists) copied and pointed at a generated .tranm turning `jointroot` (`za_mover_files` with
@@ -486,7 +487,9 @@ as a copy of the photo studio (`ha_area00_s09`):
   material on that atlas: its colour picture the room's own pictures resampled into it, its AO picture the baked light
   (the brightest 5% = 1, `"ao_floor"` 0.08 the darkest); `"into": "colour"` multiplies the light into the colour too. Checked
   in game: the AO picture is used, but the game's AO shades only the ambient part of its light (a wall facing away from the
-  baked sun ~7% darker; the game's real-time light stays on top).
+  baked sun ~7% darker; the game's real-time light stays on top); with `"into": "colour"` the bake shows whole - the pillars'
+  long shadows across the floor, walls away from the sun dark. The colour pictures come out at the bake's density (12 texels
+  a metre in the test: patterns soften).
 
 Checked in game: in through the new door, the room and its collision (slopes, stairs, dome, curved wall), the way out, save
 and restart inside, and two such mods at once (PLARecomp branch interiors-pla: the runtime adds the files later mods add
