@@ -23,6 +23,8 @@ struct ShapePart {
     uint32_t first = 0, count = 0;
     std::string material;
     int64_t at_first = -1, at_count = -1;  // byte offsets in the .trmsh (-1: absent, i.e. 0)
+    bool added = false;                    // (a new part: write_mesh rebuilds the .trmsh with it, a copy of the shape's first)
+    bool dropped = false;                  // (a part left out: write_mesh rebuilds the .trmsh without it - no draw of its own)
 };
 
 struct Influence {
@@ -33,6 +35,7 @@ struct Influence {
 
 struct Shape {
     std::string name, mesh_name;
+    bool dropped = false;  // (a shape left out: write_mesh rebuilds the .trmsh / .trmbf without it)
     uint32_t index_type = 1;
     int64_t at_index_type = -1, at_bounds = -1, at_sphere = -1;  // (bounds: min then max, 24 bytes)
     std::vector<VAttr> attrs;

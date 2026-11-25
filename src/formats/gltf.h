@@ -49,6 +49,13 @@ struct GltfRig {
     std::vector<GltfAnimation> anims;
     std::vector<GltfImage> images;
     std::vector<std::pair<std::string, int>> material_image;  // material name -> its base colour image (-1 none)
+    struct MaterialLight {
+        std::string name;
+        float base[4] = {1, 1, 1, 1}, emissive[3] = {0, 0, 0};
+        int alpha = 0;           // alphaMode: 0 OPAQUE, 1 MASK, 2 BLEND
+        float cutoff = 0.5f;     // alphaCutoff (MASK)
+    };
+    std::vector<MaterialLight> material_light;  // material name -> baseColorFactor, emissiveFactor x emissive_strength (light baking)
     // a node's local transform at time (seconds) of animation anim (-1: its rest)
     void local_at(int node, int anim, float time, float t[3], float r[4], float s[3]) const;
     int find(const std::string &name) const;

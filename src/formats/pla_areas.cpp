@@ -1,0 +1,333 @@
+#include "pla_areas.h"
+
+#include <algorithm>
+#include <cstring>
+#include <set>
+
+#include "../fb/flatbuf.h"
+#include "../fb/grow.h"
+#include "../fb/raw.h"
+#include "../fb/builder.h"
+#include "../vfs/game.h"
+
+namespace ls {
+
+uint64_t pla_hash(const std::string &s) {
+    uint64_t h = 0xcbf29ce484222645ull;
+    for (unsigned char c : s) h ^= c, h *= 0x100000001b3ull;
+    return h;
+}
+
+namespace {
+
+bool read_table(Game &g, uint64_t hash, Bytes &b, std::string &err) {
+    int fi = g.find(hash);
+    if (fi < 0) { err = "no table #" + hex64(hash) + " (resident_release.gfpak)"; return false; }
+    return g.read(g.files()[(size_t)fi], b, err);  // (the mod's copy when it has one: rows add up)
+}
+
+int find_row(const Bytes &b, const std::string &name) {
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec v = r.vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++)
+        if (std::string(v.table(i).string(0)) == name) return (int)i;
+    return -1;
+}
+
+bool set_str(Bytes &b, size_t table, int field, const std::string &v, std::string &err) {
+    fb::Table t = fb::Table::at(fb::Buf{b.data(), b.size()}, table);
+    uint16_t o = t.field_off(field);
+    if (!o) { err = "field " + std::to_string(field) + " missing in the copy"; return false; }
+    if (!fb::set_string(b, t.pos + o, v)) { err = "field " + std::to_string(field) + " can't be set"; return false; }
+    return true;
+}
+bool set_floats(Bytes &b, size_t table, int field, const std::vector<std::pair<int, float>> &vals) {
+    fb::Table t = fb::Table::at(fb::Buf{b.data(), b.size()}, table);
+    fb::Table s = t.table(field);
+    if (!s.ok) return false;
+    for (auto &[k, v] : vals) {
+        uint16_t o = s.field_off(k);
+        if (!o) return false;
+        std::memcpy(b.data() + s.pos + o, &v, 4);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool pla_door_add(Game &g, const std::vector<PlaDoorSpec> &doors, Bytes &out, std::string &log, std::string &err) {
+    Bytes b;
+    if (!read_table(g, kPlaDoorTable, b, err)) return false;
+    for (const PlaDoorSpec &d : doors) {
+        if (find_row(b, d.id) >= 0) { err = "a door " + d.id + " is there already"; return false; }
+        int src = find_row(b, d.copy_of);
+        if (src < 0) { err = "no door " + d.copy_of; return false; }
+        fb::GrowShape sh;
+        sh.strs = {0, 2, 3};
+        sh.share = {6, 7, 8, 10, 12, 13, 17, 18, 25};  // (the row's other offset fields: strings and tables, kept shared)
+        fb::GrowShape pl;  // (its placements: each its own, position / rotation tables copied too)
+        pl.list = true;
+        pl.deep[7] = fb::GrowShape{}, pl.deep[8] = fb::GrowShape{}, pl.deep[9] = fb::GrowShape{};
+        pl.share = {2, 3, 4, 5, 6};  // (its strings)
+        sh.deep[23] = pl;
+        Bytes nb;
+        std::vector<size_t> made;
+        if (!fb::grow(b, 0, {(uint32_t)src}, sh, nb, made, err)) return false;
+        size_t t = made[0];
+        if (!set_str(nb, t, 0, d.id, err) || !set_str(nb, t, 2, d.area, err) || !set_str(nb, t, 3, d.exit, err)) return false;
+        {   // (its unique id: the game finds a door's component by it)
+            fb::Table tt = fb::Table::at(fb::Buf{nb.data(), nb.size()}, t);
+            uint16_t o = tt.field_off(1);
+            uint64_t h = pla_hash(d.id);
+            if (o) std::memcpy(nb.data() + tt.pos + o, &h, 8);
+        }
+        if (d.place) {
+            fb::Table tt = fb::Table::at(fb::Buf{nb.data(), nb.size()}, t);
+            fb::Vec v = tt.vec(23);
+            for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+                size_t p = v.table(i).pos;
+                if (!set_floats(nb, p, 7, {{0, d.pos[0]}, {1, d.pos[1]}, {2, d.pos[2]}})) { err = "the copy's position can't be set"; return false; }
+                if (!set_floats(nb, p, 8, {{1, d.yaw}})) err.clear();  // (a rotation without y keeps 0)
+            }
+        }
+        b = std::move(nb);
+        char ln[256];
+        std::snprintf(ln, sizeof ln, "  door %s (a copy of %s) in %s -> %s%s\n", d.id.c_str(), d.copy_of.c_str(), d.area.c_str(), d.exit.c_str(),
+                      d.place ? (" at " + std::to_string(d.pos[0]) + " " + std::to_string(d.pos[1]) + " " + std::to_string(d.pos[2])).c_str() : "");
+        log += ln;
+    }
+    out = std::move(b);
+    return true;
+}
+
+bool pla_area_add(Game &g, const PlaAreaSpec &a, Bytes &out, std::string &log, std::string &err) {
+    Bytes b;
+    if (!read_table(g, kPlaAreaTable, b, err)) return false;
+    if (find_row(b, a.name) >= 0) { err = "an area " + a.name + " is there already"; return false; }
+    int src = find_row(b, a.copy_of);
+    if (src < 0) { err = "no area " + a.copy_of; return false; }
+    fb::Table srow = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table((uint32_t)src);
+    fb::GrowShape sh;
+    std::map<int, std::string> set = a.strings;
+    set[0] = a.name;
+    static const int kStrings[] = {9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 34, 35, 36,
+                                   37, 38, 39, 40, 41, 42, 43, 45, 46, 47, 48, 49, 51};  // (the row's string fields besides 0 / 1)
+    for (int f : kStrings) {
+        std::string_view v = srow.has(f) ? srow.string(f) : std::string_view();
+        if (v.empty()) continue;
+        if (a.own_paths && !set.count(f)) {
+            std::string s(v);
+            size_t at = s.find(a.copy_of);
+            if (at != std::string::npos && s.find('/') != std::string::npos) set[f] = s.replace(at, a.copy_of.size(), a.name);
+        }
+    }
+    for (auto &[f, v] : set) sh.strs.insert(f);
+    sh.deep[2] = fb::GrowShape{}, sh.deep[52] = fb::GrowShape{}, sh.deep[53] = fb::GrowShape{};
+    for (int f : {1, 33, 50}) sh.share.insert(f);  // (the row's other offset fields kept shared: strings and tables)
+    for (int f : kStrings) if (!sh.strs.count(f)) sh.share.insert(f);
+    for (int f : sh.strs) sh.share.erase(f);
+    Bytes nb;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 0, {(uint32_t)src}, sh, nb, made, err)) return false;
+    for (auto &[f, v] : set) {
+        if (!set_str(nb, made[0], f, v, err)) return false;
+        log += "  " + std::to_string(f) + " = " + v + "\n";
+    }
+    if (a.start && !set_floats(nb, made[0], 2, {{0, a.start_pos[0]}, {1, a.start_pos[1]}, {2, a.start_pos[2]}})) { err = "the start can't be set"; return false; }
+    if (a.box && (!set_floats(nb, made[0], 52, {{0, a.box_pos[0]}, {1, a.box_pos[1]}, {2, a.box_pos[2]}}) ||
+                  !set_floats(nb, made[0], 53, {{0, a.box_size[0]}, {1, a.box_size[1]}, {2, a.box_size[2]}}))) { err = "the bounds can't be set (fields 52 / 53)"; return false; }
+    log = "  area " + a.name + " (a copy of " + a.copy_of + ")\n" + log;
+    out = std::move(nb);
+    return true;
+}
+
+bool pla_bg_parts_one(Game &g, const std::string &copy_of, int keep, const std::string &model, const std::string &name,
+                      const float pos[3], float yaw, Bytes &b, std::string &err) {
+    PlaBgPart p;
+    p.keep = keep, p.model = model, p.name = name, p.yaw = yaw;
+    std::memcpy(p.pos, pos, 12);
+    return pla_bg_parts(g, copy_of, {p}, b, err);
+}
+
+bool pla_bg_parts(Game &g, const std::string &copy_of, const std::vector<PlaBgPart> &parts_in, Bytes &b, std::string &err) {
+    int fi = g.find(fnv1a64(copy_of));
+    if (fi < 0) { err = "no " + copy_of; return false; }
+    if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    uint32_t n = r.vec(0).count;
+    std::vector<PlaBgPart> parts = parts_in;
+    std::stable_sort(parts.begin(), parts.end(), [](const PlaBgPart &x, const PlaBgPart &y) { return x.keep < y.keep; });
+    std::set<int> keep;
+    std::vector<PlaBgPart> again;  // (an entry kept twice: the second a copy of it at the list's end - its name / id and place
+                                   // list shared: only the model differs)
+    for (const PlaBgPart &p : parts) {
+        if (p.keep < 0 || (uint32_t)p.keep >= n) { err = copy_of + " has no entry " + std::to_string(p.keep); return false; }
+        if (!keep.insert(p.keep).second) again.push_back(p);
+    }
+    for (int i = (int)n - 1; i >= 0; i--)
+        if (!keep.count(i) && !fb::remove_entry(b, 0, (uint32_t)i, err)) return false;
+    if (!again.empty()) {
+        std::vector<PlaBgPart> first;
+        std::set<int> seen;
+        for (const PlaBgPart &p : parts) if (seen.insert(p.keep).second) first.push_back(p);
+        std::vector<uint32_t> idx;
+        for (const PlaBgPart &p : again) idx.push_back((uint32_t)std::distance(keep.begin(), keep.find(p.keep)));
+        fb::GrowShape sh;
+        sh.strs = {0}, sh.share = {3, 4};  // (its place list shared: the copy stands where the original does)
+        Bytes grown;
+        std::vector<size_t> made;
+        if (!fb::grow(b, 0, idx, sh, grown, made, err)) return false;
+        b = std::move(grown);
+        parts = first;
+        parts.insert(parts.end(), again.begin(), again.end());
+    }
+    // (water entries: field 6 = 1, as Jubilife's own water entries have it (ground_area00_water01 / 03) - without it the water's
+    // collision is a floor: the player walked on the surface; with it they wade in. The file written again from its tables
+    // (fb/raw.h): {0 [entry {0 name, 4 [placement {2..6 (empty tables), 7 position, 8 rotation, 9 scale}]}]})
+    bool any_water = false;
+    for (const PlaBgPart &p : parts) any_water |= p.water;
+    if (any_water) {
+        static const fb::RawShape shape = [] {
+            fb::RawShape pl, ent, r;
+            for (int f = 2; f <= 9; f++) pl.tab(f);
+            ent.str(0).tabs(4, pl);
+            r.tabs(0, ent);
+            return r;
+        }();
+        fb::NodeP root = fb::raw_read(fb::Table::root(fb::Buf{b.data(), b.size()}), shape);
+        fb::Field *ents = root ? fb::raw_field(*root, 0) : nullptr;
+        if (!ents || ents->tables.size() != parts.size()) { err = "the bg_parts list can't be read again"; return false; }
+        for (size_t k = 0; k < parts.size(); k++)
+            if (parts[k].water) {
+                fb::NodeP e = ents->tables[k];
+                ents->tables[k] = std::make_shared<fb::WNode>(*e);  // (its own node: a grown copy shares the original's)
+                ents->tables[k]->u8(6, 1);
+            }
+        b = fb::build(*root);
+    }
+    // {0 name, 1 unique id, 2 model (hash of its name), 3, 4 [placement {.. 7 position, 8 rotation (degrees), 9 scale}]}
+    for (uint32_t k = 0; k < parts.size(); k++) {
+        const PlaBgPart &p = parts[k];
+        fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(k);
+        uint64_t mh = pla_hash(p.model), id = pla_hash(p.name);
+        uint16_t o1 = t.field_off(1), o2 = t.field_off(2);
+        if (!o1 || !o2) { err = "the entry has no id / model fields"; return false; }
+        if (p.model != "-") std::memcpy(b.data() + t.pos + o2, &mh, 8);  // ("-": the entry's own model, name and id kept)
+        if (p.name != "-") {
+            std::memcpy(b.data() + t.pos + o1, &id, 8);
+            if (!fb::set_string(b, t.pos + t.field_off(0), p.name)) { err = "its name can't be set"; return false; }
+        }
+        t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(k);
+        fb::Vec pl = t.vec(4);
+        for (uint32_t i = 0; i < pl.count && pl.fits(4); i++) {
+            size_t q = pl.table(i).pos;
+            if (!set_floats(b, q, 7, {{0, p.pos[0]}, {1, p.pos[1]}, {2, p.pos[2]}})) { err = "the position can't be set"; return false; }
+            set_floats(b, q, 8, {{1, p.yaw}});
+        }
+    }
+    return true;
+}
+
+bool pla_model_add(Game &g, const std::string &name, const std::string &copy_of, Bytes &out, std::string &log, std::string &err) {
+    Bytes b;
+    if (!read_table(g, kPlaModelTable, b, err)) return false;
+    auto find = [&](uint64_t h) {
+        fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+        fb::Vec v = r.vec(0);
+        for (uint32_t i = 0; i < v.count && v.fits(4); i++)
+            if (v.table(i).scalar<uint64_t>(0, 0) == h) return (int)i;
+        return -1;
+    };
+    if (find(pla_hash(name)) >= 0) { err = "the model table has " + name + " already"; return false; }
+    int src = find(pla_hash(copy_of));
+    if (src < 0) { err = "no model " + copy_of + " in the bg_parts model table"; return false; }
+    fb::Table srow = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table((uint32_t)src);
+    fb::GrowShape sh;
+    std::map<int, std::string> set;
+    for (int f : {1, 2, 5, 8, 9, 10}) {
+        std::string_view v = srow.has(f) ? srow.string(f) : std::string_view();
+        std::string sv(v);
+        size_t at = sv.find(copy_of);
+        if (v.empty() || at == std::string::npos) continue;
+        while (at != std::string::npos) sv.replace(at, copy_of.size(), name), at = sv.find(copy_of, at + name.size());
+        set[f] = sv;
+    }
+    for (auto &[f, v] : set) sh.strs.insert(f);
+    for (int f : {1, 2, 3, 4, 5, 8, 9, 10}) if (!sh.strs.count(f)) sh.share.insert(f);
+    Bytes nb;
+    std::vector<size_t> made;
+    if (!fb::grow(b, 0, {(uint32_t)src}, sh, nb, made, err)) return false;
+    for (auto &[f, v] : set) {
+        if (!set_str(nb, made[0], f, v, err)) return false;
+        log += "  " + std::to_string(f) + " = " + v + "\n";
+    }
+    fb::Table t = fb::Table::at(fb::Buf{nb.data(), nb.size()}, made[0]);
+    uint64_t h = pla_hash(name);
+    if (uint16_t o = t.field_off(0)) std::memcpy(nb.data() + t.pos + o, &h, 8);
+    log = "  model " + name + " (#" + hex64(h) + ", a copy of " + copy_of + "'s row)\n" + log;
+    out = std::move(nb);
+    return true;
+}
+
+bool pla_location_one(Game &g, const std::string &copy_of, int keep, const std::string &label, const float pos[3],
+                      const float size[3], Bytes &b, std::string &err) {
+    int fi = g.find(fnv1a64(copy_of));
+    if (fi < 0) { err = "no " + copy_of; return false; }
+    if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;
+    uint32_t n = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).count;
+    if (keep < 0 || (uint32_t)keep >= n) { err = copy_of + " has no entry " + std::to_string(keep); return false; }
+    for (int i = (int)n - 1; i >= 0; i--)
+        if (i != keep && !fb::remove_entry(b, 0, (uint32_t)i, err)) return false;
+    fb::Table t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(0);
+    for (int k = 0; k < 3; k++)
+        if (uint16_t o = t.field_off(4 + k)) std::memcpy(b.data() + t.pos + o, &size[k], 4);
+        else { err = "the entry has no box size"; return false; }
+    if (!t.field_off(8) || !fb::set_string(b, t.pos + t.field_off(8), label) ||
+        !fb::set_string(b, fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(0).pos + t.field_off(0), label)) { err = "its label can't be set"; return false; }
+    t = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0).table(0);
+    fb::Vec pl = t.vec(2);
+    for (uint32_t i = 0; i < pl.count && pl.fits(4); i++)
+        if (!set_floats(b, pl.table(i).pos, 7, {{0, pos[0]}, {1, pos[1]}, {2, pos[2]}})) { err = "the box's position can't be set"; return false; }
+    return true;
+}
+
+const std::vector<std::pair<int, std::string>> kPlaEmptied = {
+    {9, "npc/npc.bin"}, {10, "npc_pokemon/npc_pokemon.bin"}, {12, "emitter/emitter.bin"}, {13, "item/item.bin"},
+    {14, "search_item/search_item.bin"}, {16, "pos/pos.bin"}, {17, "bg_event/bg_event.bin"}, {29, "sound_event/sound_event.bin"},
+    {30, "area_camera/area_camera.bin"}, {40, "area_wall/area_wall.bin"}, {46, "popup_event/popup_event.bin"}};
+
+bool pla_placement_empty(Game &g, const std::string &copy_of, Bytes &b, std::string &err) {
+    int fi = g.find(fnv1a64(copy_of));
+    if (fi < 0) { err = "no " + copy_of; return false; }
+    if (!g.read_original(g.files()[(size_t)fi], b, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    if (!r.ok || !r.has(0)) return true;  // (already nothing in it)
+    for (uint32_t n = r.vec(0).count; n > 0; n--)
+        if (!fb::remove_entry(b, 0, n - 1, err)) return false;
+    return true;
+}
+
+bool pla_list(Game &g, bool doors, std::vector<PlaRow> &out, std::string &err) {
+    Bytes b;
+    if (!read_table(g, doors ? kPlaDoorTable : kPlaAreaTable, b, err)) return false;
+    fb::Table r = fb::Table::root(fb::Buf{b.data(), b.size()});
+    fb::Vec v = r.vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++) {
+        fb::Table t = v.table(i);
+        PlaRow row;
+        row.name = std::string(t.string(0));
+        if (doors) {
+            row.area = std::string(t.string(2)), row.exit = std::string(t.string(3));
+            fb::Vec pl = t.vec(23);
+            if (pl.count && pl.fits(4)) {
+                fb::Table p = pl.table(0).table(7);
+                if (p.ok) for (int k = 0; k < 3; k++) row.pos[k] = p.scalar<float>(k, 0.f);
+                row.has_pos = p.ok;
+            }
+        } else row.area = std::string(t.string(1));
+        out.push_back(row);
+    }
+    return true;
+}
+
+}  // namespace ls

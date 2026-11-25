@@ -144,28 +144,34 @@ bool Gfpak::add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntr
         uint16_t ctype = 2;
         int32_t size = (int32_t)e.data.size(), packed = cn;
         std::memcpy(r.raw + 2, &ctype, 2), std::memcpy(r.raw + 4, &size, 4), std::memcpy(r.raw + 8, &packed, 4);
-        folders[(size_t)sib_folder].ents.emplace_back(e.name_hash, (int32_t)recs.size());
+        int ef = sib_folder;  // (its own folder: found, else a new one)
+        if (e.folder && e.folder != folders[(size_t)sib_folder].hash) {
+            ef = -1;
+            for (size_t f = 0; f < folders.size(); f++) if (folders[f].hash == e.folder) ef = (int)f;
+            if (ef < 0) folders.push_back(Folder{e.folder, {}}), ef = (int)folders.size() - 1;
+        }
+        folders[(size_t)ef].ents.emplace_back(e.name_hash, (int32_t)recs.size());
         ph.push_back(e.path_hash);
         recs.push_back(r);
     }
     // the layout: header, folder offsets, path hashes, folders, file table, data
-    int32_t nf2 = (int32_t)recs.size();
-    uint64_t o = 0x28 + (uint64_t)nd * 8;
+    int32_t nf2 = (int32_t)recs.size(), nd2 = (int32_t)folders.size();
+    uint64_t o = 0x28 + (uint64_t)nd2 * 8;
     uint64_t h2 = o;
     o += (uint64_t)nf2 * 8;
-    std::vector<uint64_t> fo2((size_t)nd);
-    for (int f = 0; f < nd; f++) fo2[(size_t)f] = o, o += 0x10 + folders[(size_t)f].ents.size() * 0x10;
+    std::vector<uint64_t> fo2((size_t)nd2);
+    for (int f = 0; f < nd2; f++) fo2[(size_t)f] = o, o += 0x10 + folders[(size_t)f].ents.size() * 0x10;
     uint64_t ft2 = o;
     o += (uint64_t)nf2 * 0x18;
     uint64_t d2 = (o + 0xF) & ~0xFull;
     int64_t delta = (int64_t)d2 - (int64_t)data0;
     Bytes out(d2, 0);
     std::memcpy(out.data(), p, 0x10);  // (magic, version, relocated)
-    std::memcpy(out.data() + 0x10, &nf2, 4), std::memcpy(out.data() + 0x14, &nd, 4);
+    std::memcpy(out.data() + 0x10, &nf2, 4), std::memcpy(out.data() + 0x14, &nd2, 4);
     std::memcpy(out.data() + 0x18, &ft2, 8), std::memcpy(out.data() + 0x20, &h2, 8);
-    for (int f = 0; f < nd; f++) std::memcpy(out.data() + 0x28 + (size_t)f * 8, &fo2[(size_t)f], 8);
+    for (int f = 0; f < nd2; f++) std::memcpy(out.data() + 0x28 + (size_t)f * 8, &fo2[(size_t)f], 8);
     for (int i = 0; i < nf2; i++) std::memcpy(out.data() + h2 + (size_t)i * 8, &ph[(size_t)i], 8);
-    for (int f = 0; f < nd; f++) {
+    for (int f = 0; f < nd2; f++) {
         uint8_t *q = out.data() + fo2[(size_t)f];
         int32_t cnt = (int32_t)folders[(size_t)f].ents.size();
         std::memcpy(q, &folders[(size_t)f].hash, 8), std::memcpy(q + 8, &cnt, 4);

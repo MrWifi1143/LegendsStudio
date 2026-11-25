@@ -4,8 +4,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 #include "miniz.h"
+#include "bc6h.h"
 
 namespace ls {
 
@@ -40,6 +42,39 @@ TexFormat tex_format(uint32_t code) {
 
 static uint32_t u32at(const Bytes &b, size_t o) { return rd<uint32_t>(b.data(), b.size(), o); }
 static uint64_t u64at(const Bytes &b, size_t o) { return rd<uint64_t>(b.data(), b.size(), o); }
+
+bool bntx_rename(Bytes &f, const std::string &name, std::string &err) {
+    if (f.size() < 0x40 || std::memcmp(f.data(), "BNTX", 4) || std::memcmp(f.data() + 0x20, "NX  ", 4)) { err = "not a BNTX texture"; return false; }
+    if (u32at(f, 0x24) != 1) { err = "not a single texture"; return false; }
+    size_t brti = (size_t)u64at(f, (size_t)u64at(f, 0x28));
+    if (brti + 0xa0 > f.size() || std::memcmp(f.data() + brti, "BRTI", 4)) { err = "bad BNTX texture info"; return false; }
+    size_t nm = (size_t)u64at(f, brti + 0x60);
+    if (nm + 2 > f.size()) { err = "bad texture name"; return false; }
+    uint16_t len = rd<uint16_t>(f.data(), f.size(), nm);
+    if (name.empty() || name.size() > len || nm + 2 + len + 1 > f.size()) { err = "the new name is longer than the old"; return false; }
+    uint16_t nl = (uint16_t)name.size();
+    std::memcpy(f.data() + nm, &nl, 2);
+    std::memcpy(f.data() + nm + 2, name.data(), nl);
+    std::memset(f.data() + nm + 2 + nl, 0, (size_t)len - nl + 1);
+    size_t dic = (size_t)u64at(f, 0x38);  // (_DIC: count, then nodes {u32 bit, u16 left, u16 right, u64 key}: the root, the entry)
+    if (dic && dic + 8 + 32 <= f.size() && !std::memcmp(f.data() + dic, "_DIC", 4) && u32at(f, dic + 4) == 1) {
+        uint32_t bit = 0;  // (the first bit of the key, counted from its last character's lowest)
+        while (bit < 8u * nl && !((uint8_t)name[nl - 1 - bit / 8] >> (bit % 8) & 1)) bit++;
+        std::memcpy(f.data() + dic + 8 + 16, &bit, 4);
+    }
+    return true;
+}
+
+std::string bntx_unique_name(const std::string &like_name, const std::string &path) {
+    size_t L = like_name.size();
+    std::string tail = L >= 4 ? like_name.substr(L - 4) : like_name;
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", (unsigned long long)fnv1a64(path));
+    std::string head = std::string("lz") + hex;
+    size_t want = L - tail.size();
+    while (head.size() < want) head += "z";
+    return head.substr(0, want) + tail;
+}
 
 bool Bntx::parse(const Bytes &data, std::string &err) {
     file = data;
@@ -343,7 +378,7 @@ bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w,
         }
         return true;
     }
-    if (f.kind == TexFormat::ASTC || f.kind == TexFormat::BC6H) { err = std::string(f.name) + " textures aren't decoded yet"; return false; }
+    if (f.kind == TexFormat::ASTC) { err = std::string(f.name) + " textures aren't decoded yet"; return false; }
     uint8_t blk[64];
     for (size_t by = 0; by < hb; by++)
         for (size_t bx = 0; bx < wb; bx++) {
@@ -377,6 +412,18 @@ bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w,
                 break;
             }
             case TexFormat::BC7: bc7::block(s, blk); break;
+            case TexFormat::BC6H: {  // (HDR: shown with a soft roll-off, x / (1 + x), as sRGB)
+                float px[48];
+                bc6h_decode_block(s, px, f.sign);
+                for (int p = 0; p < 16; p++) {
+                    for (int c = 0; c < 3; c++) {
+                        float v = std::max(0.0f, px[p * 3 + c]);
+                        blk[p * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+                    }
+                    blk[p * 4 + 3] = 255;
+                }
+                break;
+            }
             default: err = "format not decoded"; return false;
             }
             for (int py = 0; py < 4; py++)
@@ -385,6 +432,31 @@ bool decode_blocks(const TexFormat &f, const uint8_t *src, size_t n, uint32_t w,
                     if (x < w && y < h) std::memcpy(&rgba[(y * w + x) * 4], &blk[(py * 4 + px) * 4], 4);
                 }
         }
+    return true;
+}
+
+bool Bntx::rgb_float(int t, int mip, int layer, std::vector<float> &out, uint32_t &w, uint32_t &h, std::string &err) const {
+    Bytes lin;
+    if (!mip_linear(t, mip, layer, lin, w, h, err)) return false;
+    TexFormat f = tex_format(tex[t].format);
+    out.assign((size_t)w * h * 3, 0.0f);
+    if (f.kind == TexFormat::BC6H) {
+        size_t wb = (w + 3) / 4, hb = (h + 3) / 4;
+        for (size_t by = 0; by < hb; by++)
+            for (size_t bx = 0; bx < wb; bx++) {
+                float px[48];
+                bc6h_decode_block(lin.data() + (by * wb + bx) * 16, px, f.sign);
+                for (int p = 0; p < 16; p++) {
+                    size_t x = bx * 4 + p % 4, y = by * 4 + p / 4;
+                    if (x < w && y < h) std::memcpy(&out[(y * w + x) * 3], &px[p * 3], 12);
+                }
+            }
+        return true;
+    }
+    std::vector<uint8_t> px;
+    if (!decode_blocks(f, lin.data(), lin.size(), w, h, px, err)) return false;
+    for (size_t i = 0; i < (size_t)w * h; i++)
+        for (int c = 0; c < 3; c++) out[i * 3 + c] = px[i * 4 + c] / 255.0f;
     return true;
 }
 
@@ -613,7 +685,86 @@ void bc7_encode_block(const uint8_t px[64], uint8_t out[16]) {
     for (int i = 0; i < 16; i++) w.put((uint32_t)idx[i], i == 0 || i == bc7::anchor2[bpart] ? 1 : 2);
 }
 
-bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes &out, std::string &err) const {
+bool Bntx::replaced_layers(int t, uint32_t w, uint32_t h, const std::vector<Bytes> &layers, Bytes &out, std::string &err) const {
+    if (t < 0 || t >= (int)tex.size() || tex.size() != 1) { err = "only single-texture BNTX files can be replaced"; return false; }
+    const TexInfo &ti = tex[t];
+    TexFormat f = tex_format(ti.format);
+    if (f.bw != 4 || layers.empty() || !w || !h || w > 16384 || h > 16384) { err = "not a block-compressed texture / bad size"; return false; }
+    size_t wb = (w + 3) / 4, hb = (h + 3) / 4, row = wb * f.bpp;
+    uint32_t bh_log2 = 4;
+    while (bh_log2 > 0 && (hb + 7) / 8 <= (1u << (bh_log2 - 1))) bh_log2--;
+    size_t bh = (size_t)1 << bh_log2, width_gobs = (row + 63) / 64;
+    size_t size = width_gobs * 512 * bh * ((hb + 8 * bh - 1) / (8 * bh));  // (a whole number of GOB blocks: layers stay aligned)
+    size_t data_start = ti.mip_offsets.empty() ? brtd + 0x10 : (size_t)ti.mip_offsets[0];
+    Bytes data(size * layers.size(), 0);
+    for (size_t L = 0; L < layers.size(); L++) {
+        if (layers[L].size() != row * hb) { err = "a layer isn't the texture's size"; return false; }
+        for (size_t y = 0; y < hb; y++)
+            for (size_t x = 0; x < row; x += 16) std::memcpy(&data[L * size + gob_offset(x, y, width_gobs, bh)], &layers[L][y * row + x], std::min<size_t>(16, row - x));
+    }
+    uint32_t rlt = u32at(file, 0x18);
+    if (rlt > file.size() || rlt < brtd || std::memcmp(file.data() + rlt, "_RLT", 4)) { err = "unexpected BNTX layout"; return false; }
+    Bytes rlt_block(file.begin() + rlt, file.end());
+    out.assign(file.begin(), file.begin() + (long)data_start);
+    out.insert(out.end(), data.begin(), data.end());
+    while (out.size() % 8) out.push_back(0);
+    size_t new_rlt = out.size();
+    out.insert(out.end(), rlt_block.begin(), rlt_block.end());
+    uint64_t brtd_size = new_rlt - brtd;
+    put64(out, brtd + 8, brtd_size);
+    put32(out, 0x18, (uint32_t)new_rlt);
+    put32(out, 0x1c, (uint32_t)out.size());
+    put32(out, new_rlt + 4, (uint32_t)new_rlt);
+    uint32_t nsec = u32at(out, new_rlt + 8);
+    for (uint32_t s = 0; s < nsec && s < 8; s++) {
+        size_t so = new_rlt + 0x10 + s * 0x18;
+        if (u32at(out, so + 8) == brtd) put32(out, so + 12, (uint32_t)brtd_size);
+    }
+    size_t a = ti.at;
+    uint16_t m16 = 1;
+    std::memcpy(&out[a + 0x16], &m16, 2);
+    put32(out, a + 0x24, w), put32(out, a + 0x28, h);
+    put32(out, a + 0x30, (uint32_t)layers.size());
+    put32(out, a + 0x34, (u32at(out, a + 0x34) & ~7u) | bh_log2);
+    put32(out, a + 0x50, (uint32_t)data.size());
+    put32(out, a + 0x54, 512);
+    size_t mp = (size_t)u64at(out, a + 0x70);
+    for (uint32_t m = 0; m < ti.mips; m++) put64(out, mp + 8 * m, data_start);
+    return true;
+}
+
+void rgba_fit(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, uint32_t max_side, bool srgb) {
+    while (max_side && std::max(w, h) > max_side && w > 1 && h > 1) {
+        uint32_t nw, nh;
+        rgba = half(rgba, w, h, srgb, nw, nh);
+        w = nw, h = nh;
+    }
+}
+
+// an RGBA image as BC7 blocks, rows of blocks (edge pixels repeated into a last partial block), on all cores
+static Bytes bc7_blocks(const std::vector<uint8_t> &img, uint32_t w, uint32_t h) {
+    uint32_t bw = (w + 3) / 4, bhh = (h + 3) / 4;
+    Bytes out((size_t)bw * bhh * 16);
+    auto rows = [&](uint32_t y0, uint32_t y1) {
+        uint8_t px[64];
+        for (uint32_t by = y0; by < y1; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                for (int i = 0; i < 16; i++) {
+                    uint32_t x = std::min(w - 1, bx * 4 + (uint32_t)(i & 3)), y = std::min(h - 1, by * 4 + (uint32_t)(i >> 2));
+                    std::memcpy(px + 4 * i, &img[((size_t)y * w + x) * 4], 4);
+                }
+                bc7_encode_block(px, &out[((size_t)by * bw + bx) * 16]);
+            }
+    };
+    unsigned nt = std::max(1u, std::min(std::thread::hardware_concurrency(), bhh / 4));
+    if (nt <= 1) { rows(0, bhh); return out; }
+    std::vector<std::thread> th;
+    for (unsigned k = 0; k < nt; k++) th.emplace_back(rows, bhh * k / nt, bhh * (k + 1) / nt);
+    for (auto &x : th) x.join();
+    return out;
+}
+
+bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes &out, std::string &err, bool bc7) const {
     if (t < 0 || t >= (int)tex.size()) { err = "no such texture"; return false; }
     if (tex.size() != 1) { err = "only single-texture BNTX files can be replaced"; return false; }
     const TexInfo &ti = tex[t];
@@ -624,8 +775,8 @@ bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes
     while (mips < ti.mips && (w >> mips) >= 1 && (h >> mips) >= 1 && (std::max(w, h) >> mips) > 0) mips++;
     mips = std::min(mips, ti.mips);
     // block height for the top mip: as the original layout would pick (height in GOB rows, at most 16)
-    uint32_t bh_log2 = 4;
-    while (bh_log2 > 0 && (h + 7) / 8 <= (1u << (bh_log2 - 1))) bh_log2--;
+    uint32_t bh_log2 = 4, rows0 = bc7 ? (h + 3) / 4 : h;  // (BC7: rows of blocks)
+    while (bh_log2 > 0 && (rows0 + 7) / 8 <= (1u << (bh_log2 - 1))) bh_log2--;
     size_t bh0 = (size_t)1 << bh_log2;
     // the data: each mip swizzled, aligned to 512
     Bytes data;
@@ -636,13 +787,17 @@ bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes
     for (uint32_t m = 0; m < mips; m++) {
         while (data.size() % 512) data.push_back(0);
         offs.push_back(data_start + data.size());
-        size_t row = (size_t)lw * 4, width_gobs = (row + 63) / 64;
-        size_t bh = mip_block_height(lh, bh0);
-        size_t size = width_gobs * 512 * bh * ((lh + 8 * bh - 1) / (8 * bh));
+        Bytes blocks;
+        const uint8_t *src = level.data();
+        size_t row = (size_t)lw * 4, nrows = lh;
+        if (bc7) blocks = bc7_blocks(level, lw, lh), src = blocks.data(), row = (size_t)((lw + 3) / 4) * 16, nrows = (lh + 3) / 4;
+        size_t width_gobs = (row + 63) / 64;
+        size_t bh = mip_block_height(nrows, bh0);
+        size_t size = width_gobs * 512 * bh * ((nrows + 8 * bh - 1) / (8 * bh));
         size_t at = data.size();
         data.resize(at + size, 0);
-        for (size_t y = 0; y < lh; y++)
-            for (size_t x = 0; x < row; x += 16) std::memcpy(&data[at + gob_offset(x, y, width_gobs, bh)], &level[y * row + x], std::min<size_t>(16, row - x));
+        for (size_t y = 0; y < nrows; y++)
+            for (size_t x = 0; x < row; x += 16) std::memcpy(&data[at + gob_offset(x, y, width_gobs, bh)], &src[y * row + x], std::min<size_t>(16, row - x));
         if (m + 1 < mips) {
             uint32_t nw, nh;
             level = half(level, lw, lh, srgb, nw, nh);
@@ -672,7 +827,7 @@ bool Bntx::replaced(int t, const uint8_t *rgba_in, uint32_t w, uint32_t h, Bytes
     size_t a = ti.at;
     uint16_t m16 = (uint16_t)mips;
     std::memcpy(&out[a + 0x16], &m16, 2);
-    put32(out, a + 0x1c, srgb ? 0x0b06 : 0x0b01);
+    put32(out, a + 0x1c, bc7 ? (srgb ? 0x2006 : 0x2001) : (srgb ? 0x0b06 : 0x0b01));
     put32(out, a + 0x24, w), put32(out, a + 0x28, h);
     put32(out, a + 0x34, (u32at(out, a + 0x34) & ~7u) | bh_log2);
     put32(out, a + 0x50, (uint32_t)data.size());
@@ -759,6 +914,15 @@ bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_
     bool ok = write_file(path, (const uint8_t *)png, n);
     mz_free(png);
     return ok;
+}
+
+Bytes png_encode(const uint8_t *rgba, uint32_t w, uint32_t h) {
+    size_t n = 0;
+    void *png = tdefl_write_image_to_png_file_in_memory(rgba, (int)w, (int)h, 4, &n);
+    if (!png) return {};
+    Bytes out((const uint8_t *)png, (const uint8_t *)png + n);
+    mz_free(png);
+    return out;
 }
 
 uint64_t tex_pack_key(const uint8_t *p, size_t n) {  // (the recomps' textures.c hash_full, | 1)

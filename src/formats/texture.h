@@ -41,9 +41,27 @@ struct Bntx {
     bool rgba(int t, int mip, std::vector<uint8_t> &out, uint32_t &w, uint32_t &h, std::string &err) const;
     // one mip of one layer written back from its unswizzled form (as mip_linear gives it), in place: same size
     bool mip_store(int t, int mip, int layer, const Bytes &linear, std::string &err);
+    // one mip of one layer as RGB floats (BC6H, the HDR light maps; other formats as 0..1)
+    bool rgb_float(int t, int mip, int layer, std::vector<float> &out, uint32_t &w, uint32_t &h, std::string &err) const;
+    // the file with texture t replaced by block data of the same format (a BC6H light map array): w x h, one mip, one entry
+    // of `layers` per array layer, each in rows of blocks (as mip_linear gives them)
+    bool replaced_layers(int t, uint32_t w, uint32_t h, const std::vector<Bytes> &layers, Bytes &out, std::string &err) const;
     // the file with texture t replaced by an RGBA image (mips generated, as many as the original has room for)
-    bool replaced(int t, const uint8_t *rgba, uint32_t w, uint32_t h, Bytes &out, std::string &err) const;
+    // bc7: stored as BC7 (our encoder, threaded: a quarter of RGBA8's size) instead of RGBA8
+    bool replaced(int t, const uint8_t *rgba, uint32_t w, uint32_t h, Bytes &out, std::string &err, bool bc7 = false) const;
 };
+
+// a one-texture BNTX's texture renamed in place (the name in its string table: the header's file name, the dictionary's key and the
+// texture info's name all point at it; the dictionary's bit index worked out again). `name` at most as long as the old name.
+// The game keeps textures by this name: two files whose texture has the same name show one picture (Z-A: room materials copied
+// from one template drew the template's texture until each texture got a name of its own - checked in game)
+bool bntx_rename(Bytes &file, const std::string &name, std::string &err);
+// a unique name for a texture made from `like_name` for the game file `path`: as long as like_name, its last 4 characters
+// ("_alb", "_nrm"...) kept, the rest a hash of path
+std::string bntx_unique_name(const std::string &like_name, const std::string &path);
+
+// an RGBA image halved (box filter, sRGB-aware) until neither side is over max_side
+void rgba_fit(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, uint32_t max_side, bool srgb);
 
 float half_to_float(uint16_t h);
 uint16_t float_to_half(float f);
@@ -66,5 +84,6 @@ const char *tex_pack_kind(const TexInfo &ti, const TexFormat &f);
 // PNG: read (8-bit gray / gray-alpha / RGB / RGBA / palette, not interlaced) and write (RGBA)
 bool png_read(const Bytes &file, std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, std::string &err);
 bool png_write(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h);
+Bytes png_encode(const uint8_t *rgba, uint32_t w, uint32_t h);  // (in memory; empty on failure)
 
 }  // namespace ls

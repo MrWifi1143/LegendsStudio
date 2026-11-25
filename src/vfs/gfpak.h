@@ -27,7 +27,8 @@ public:
     // pack with new entries (path hash, file name hash, data) put in the folder an existing entry (sibling: its path hash)
     // is in: the tables rebuilt in the game's order (header, folder offsets, path hashes, folders, file table, data), the
     // data shifted after them, the new entries LZ4-compressed at the end
-    struct NewEntry { uint64_t path_hash, name_hash; Bytes data; };
+    struct NewEntry { uint64_t path_hash, name_hash; Bytes data; uint64_t folder = 0; };  // (folder: its folder's hash - 0: the sibling's; a
+    // folder the pack lacks is added)
     static bool add_entries(Bytes &pack, uint64_t sibling, const std::vector<NewEntry> &add, std::string &err);
     // a new pack of one folder (folder: FNV-1a 64 of its path with the trailing '/') holding these files, LZ4 each;
     // header and record flags as in `like` (a pack of the game's of the same kind)

@@ -424,6 +424,32 @@ struct GltfFile {
         return true;
     }
 
+    // indices exactly (as floats they lose precision past 2^24 vertices: big maps)
+    bool read_idx(int ai, std::vector<uint32_t> &out) {
+        const Json &a = j["accessors"][(size_t)ai];
+        if (a.type != Json::Obj || a["type"].string() != "SCALAR") return false;
+        size_t count = (size_t)a["count"].number();
+        int ct = a["componentType"].integer();
+        int csz = ct == 5121 ? 1 : ct == 5123 ? 2 : ct == 5125 ? 4 : 0;
+        if (!csz) return false;
+        out.assign(count, 0);
+        if (!a.has("bufferView")) return true;
+        const Json &v = j["bufferViews"][(size_t)a["bufferView"].integer()];
+        int bi = v["buffer"].integer(0);
+        if (bi < 0 || bi >= (int)buffers.size()) return false;
+        const Bytes &b = buffers[bi];
+        size_t base = (size_t)v["byteOffset"].number() + (size_t)a["byteOffset"].number();
+        size_t stride = v.has("byteStride") ? (size_t)v["byteStride"].number() : (size_t)csz;
+        if (count && base + (count - 1) * stride + (size_t)csz > b.size()) return false;
+        for (size_t e = 0; e < count; e++) {
+            const uint8_t *q = b.data() + base + e * stride;
+            if (csz == 1) out[e] = *q;
+            else if (csz == 2) { uint16_t x; std::memcpy(&x, q, 2); out[e] = x; }
+            else std::memcpy(&out[e], q, 4);
+        }
+        return true;
+    }
+
     void local(const Json &n, float m[16]) {
         if (n["matrix"].size() == 16) {
             for (int i = 0; i < 16; i++) m[i] = (float)n["matrix"][(size_t)i].number();
@@ -560,8 +586,7 @@ bool load_gltf(const std::string &file, ImportScene &out, std::string &err) {
                     for (int c = 0; c < 4; c++) p.col[v * 4 + c] = c < comps ? tmp[v * comps + c] : 1.0f;
             }
             if (pr.has("indices")) {
-                if (!gf.read(pr["indices"].integer(), tmp, comps, true)) { out.warnings.push_back(mesh_name + ": unreadable indices"); continue; }
-                for (float x : tmp) p.idx.push_back((uint32_t)x);
+                if (!gf.read_idx(pr["indices"].integer(), p.idx)) { out.warnings.push_back(mesh_name + ": unreadable indices"); continue; }
             } else
                 for (size_t v = 0; v < nv; v++) p.idx.push_back((uint32_t)v);
             p.idx.resize(p.idx.size() / 3 * 3);
@@ -726,6 +751,16 @@ static void read_rig(GltfFile &gf, GltfRig &rig) {
             if (tx.has("source")) img = tx["source"].integer(-1);
         }
         rig.material_image.emplace_back(mt["name"].string(), img);
+        GltfRig::MaterialLight ml;
+        ml.name = mt["name"].string();
+        const Json &bf = mt["pbrMetallicRoughness"]["baseColorFactor"], &ef = mt["emissiveFactor"];
+        for (size_t k = 0; k < 4 && bf.size() >= 4; k++) ml.base[k] = (float)bf[k].number(1);
+        float es = (float)mt["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"].number(1);
+        for (size_t k = 0; k < 3 && ef.size() >= 3; k++) ml.emissive[k] = (float)ef[k].number(0) * es;
+        const std::string am = mt["alphaMode"].string();
+        ml.alpha = am == "MASK" ? 1 : am == "BLEND" ? 2 : 0;
+        ml.cutoff = (float)mt["alphaCutoff"].number(0.5);
+        rig.material_light.push_back(ml);
     }
 }
 

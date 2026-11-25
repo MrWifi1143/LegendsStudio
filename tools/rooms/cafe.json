@@ -1,0 +1,144 @@
+{
+ "map": "t1_lzcafe",
+ "model": "cafe.glb",
+ "settings": {
+  "copy": "t1_i003",
+  "name": "Studio Cafe",
+  "music": "A_T1_I001"
+ },
+ "light": {
+  "brightness": 1.3,
+  "tint": [
+   1.0,
+   0.92,
+   0.8
+  ]
+ },
+ "navmesh": "auto",
+ "minimap": true,
+ "collision": "collision.json",
+ "exit": {
+  "name": "mj_lzcafe_out",
+  "pos": [
+   0,
+   0,
+   4.45
+  ],
+  "yaw": 180,
+  "to_map": "t1_i001",
+  "to_door": "mj_t1_i001_lzcafe",
+  "model": "field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl"
+ },
+ "doors": [],
+ "entrances": [
+  {
+   "scene": "world/ik_scene/field/area/t1_i001/sub_scene/t1_i001_gimmick/t1_i001_map_change_gimmick_/t1_i001_map_change_gimmick_0.trscn",
+   "copy_of": "mj_t1_i001_1",
+   "name": "mj_t1_i001_lzcafe",
+   "pos": [
+    -5.65,
+    0,
+    -2.0
+   ],
+   "yaw": 90,
+   "model": "field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl"
+  }
+ ],
+ "props": [
+  {
+   "model": "field/model/t1/t1_i/t1_i001/t1_i001_deurochairdefault.trmdl",
+   "pos": [
+    -4.2,
+    0,
+    -1.8
+   ],
+   "yaw": 90,
+   "solid": true
+  },
+  {
+   "model": "field/model/t1/t1_i/t1_i001/t1_i001_deurochairdefault.trmdl",
+   "pos": [
+    -2.2,
+    0,
+    -1.8
+   ],
+   "yaw": -90,
+   "solid": true
+  },
+  {
+   "model": "field/model/t1/t1_i/t1_i001/t1_i001_deurochairdefault.trmdl",
+   "pos": [
+    -4.2,
+    0,
+    2.0
+   ],
+   "yaw": 90,
+   "solid": true
+  },
+  {
+   "model": "field/model/t1/t1_i/t1_i001/teapot.trmdl",
+   "pos": [
+    -3.2,
+    0.78,
+    -1.8
+   ],
+   "yaw": 20
+  },
+  {
+   "model": "field/model/t1/t1_i/t1_i001/teapot.trmdl",
+   "pos": [
+    4.9,
+    1.12,
+    1.0
+   ],
+   "yaw": -40
+  },
+  {
+   "model": "field/model/t1/t1_i/t1_i001/teacup01.trmdl",
+   "pos": [
+    -3.0,
+    0.78,
+    2.1
+   ],
+   "yaw": 0
+  }
+ ],
+ "npcs": [
+  {
+   "pos": [
+    4.1,
+    0,
+    1.2
+   ],
+   "yaw": -90,
+   "look": "npc_main_t1_i003_001",
+   "lines": [
+    "Welcome to the Studio Cafe!",
+    "Everything in here was made with Legends Studio's Room Builder."
+   ]
+  },
+  {
+   "pos": [
+    -2.2,
+    0,
+    2.0
+   ],
+   "yaw": -90,
+   "look": "npc_schoolkids_f_02",
+   "lines": [
+    "The tea here is lovely."
+   ]
+  }
+ ],
+ "items": [
+  {
+   "pos": [
+    5.2,
+    0,
+    -3.6
+   ],
+   "item": 17
+  }
+ ],
+ "pokemon": []
+}

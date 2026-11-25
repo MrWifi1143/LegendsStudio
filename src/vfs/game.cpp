@@ -124,6 +124,12 @@ void Game::set_mod(const std::string &mod_romfs) {
             std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
             if (!ec && rel.find(".gfpak") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
         }
+    if (kind_ == GameKind::ZA && !mod_.empty() && fs::is_directory(mod_, ec))  // (Z-A: files only the mod has - a new quest's trigger file...)
+        for (auto it = fs::recursive_directory_iterator(mod_, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string rel = fs::relative(it->path(), mod_, ec).generic_string();
+            if (!ec && rel.rfind("arc/", 0) != 0 && rel.find(".bpatch") == std::string::npos && find(fnv1a64(rel)) < 0) add_file(rel);
+        }
     if (!mod_.empty())
         for (size_t c = 0; c < containers_.size(); c++) index_mod_pack((int)c);
     refresh_names();
@@ -235,7 +241,9 @@ bool Game::add_mod_files(const std::string &sibling, const std::vector<std::pair
     std::vector<Gfpak::NewEntry> add;
     for (auto &[path, data] : files) {
         size_t sl = path.rfind('/');
-        add.push_back({fnv1a64(path), fnv1a64(path.substr(sl == std::string::npos ? 0 : sl + 1)), data});
+        // (in its own folder: a new folder of the pack when the sibling's is another - the game finds files by folder and name)
+        add.push_back({fnv1a64(path), fnv1a64(path.substr(sl == std::string::npos ? 0 : sl + 1)), data,
+                       sl == std::string::npos ? 0 : fnv1a64(path.substr(0, sl + 1))});
     }
     if (!Gfpak::add_entries(pk, fnv1a64(sibling), add, err)) return false;
     if (!write_file(mod_ + "/" + cp, pk.data(), pk.size())) { err = "can't write into " + mod_; return false; }

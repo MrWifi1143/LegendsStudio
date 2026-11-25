@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,10 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/message.h"
 #include "formats/meshio.h"
 #include "formats/navmesh.h"
+#include "formats/havokcol.h"
+#include "formats/hknav.h"
+#include "formats/navgen.h"
+#include "formats/pla_areas.h"
 #include "formats/npc.h"
 #include "formats/places.h"
 #include "formats/pokemon.h"
@@ -46,6 +51,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/terrain.h"
 #include "formats/texpack.h"
 #include "formats/texture.h"
+#include "formats/bc6h.h"
+#include "formats/lightbake.h"
 #include "formats/model.h"
 #include "formats/arceus_tables.h"
 #include "formats/events.h"
@@ -65,6 +72,8 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "formats/skeleton.h"
 #include "formats/rig.h"
 #include "fb/raw.h"
+#include "core/json.h"
+#include "formats/interior.h"
 #include "vfs/game.h"
 #include "vfs/gfpak.h"
 
@@ -670,6 +679,34 @@ int main(int argc, char **argv) {
         }
         if (!pd.save(g, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%d spawners, %d rows -> %s (saved)\n", spawners, rows, pd.name(g, sp).c_str());
+    } else if (cmd == "scenetypes" && argc - a > 2) {  // scenetypes <type part> [path part]: scene entries of a component type, with their object
+        g.names().load_list(names_default());
+        g.refresh_names();
+        g.follow_scenes();
+        std::string want = argv[a + 2], pf = argc - a > 3 ? argv[a + 3] : "";
+        std::map<std::string, int> counts;
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || (f.path.compare(f.path.size() - 6, 6, ".trscn") != 0 && f.path.compare(f.path.size() - 6, 6, ".trsot") != 0)) continue;
+            if (!pf.empty() && f.path.find(pf) == std::string::npos) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            Scene sc;
+            if (!sc.parse(b, err)) continue;
+            std::function<void(const std::vector<SceneEntry> &, const std::string &)> walk = [&](const std::vector<SceneEntry> &es, const std::string &obj) {
+                for (const SceneEntry &e : es) {
+                    std::string nm = obj;
+                    if (e.size) {
+                        fb::Table t = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+                        if (t.ok && (e.type == "trinity_SceneObject" || e.type == "trinity_ObjectTemplate")) nm = std::string(t.string(0));
+                    }
+                    counts[e.type]++;
+                    if (e.type.find(want) != std::string::npos) { std::printf("%s\t%s\t%s\n", f.path.c_str(), e.type.c_str(), nm.c_str()); std::fflush(stdout); }
+                    walk(e.kids, nm);
+                }
+            };
+            walk(sc.entries, "");
+        }
+        for (const auto &[t, n] : counts) std::fprintf(stderr, "%8d %s\n", n, t.c_str());
     } else if (cmd == "scenestats") {  // scenestats: every .trscn's root and entry fields (their layout, for the scene writer)
         g.names().load_list(names_default());
         g.refresh_names();
@@ -1225,6 +1262,14 @@ int main(int argc, char **argv) {
             for (const EvAction &a : t.actions) { s += " ->"; for (const std::string &x : a.args) s += " " + x; }
             return s;
         };
+        if (cmd == "events" && argc - a > 2 && std::string(argv[a + 2]) == "describe") {  // (events describe [filter]: every trigger in words)
+            std::string f = argc - a > 3 ? argv[a + 3] : "";
+            for (const EvTrigger &t : ed.triggers()) {
+                std::string d = ed.describe(t);
+                if (f.empty() || d.find(f) != std::string::npos) std::printf("[%s] %s\n", t.file.c_str(), d.c_str());
+            }
+            return 0;
+        }
         if (cmd == "events" && argc - a > 3 && std::string(argv[a + 2]) == "users") {  // (events users <name>: the scripts naming it)
             for (const std::string &u : ed.users(argv[a + 3])) {
                 std::printf("%s\n", u.c_str());
@@ -1719,6 +1764,640 @@ int main(int argc, char **argv) {
             std::printf("\n");
         }
         std::printf("%zu files, %d unreadable\n", files.size(), bad);
+    } else if (cmd == "navbuild" && argc - a > 3) {  // [--mod <dir>] navbuild <in> <out> [radius= height= climb= slope= cell= scale=
+        // seed=x,y,z... clip=x0,y0,z0,x1,y1,z1 obj=<file> local=<file>]: a navmesh generated from collision (formats/navgen.h) - in: .glb /
+        // .gltf / .obj / .trcol, or a .json list of solid boxes [{"min": [x,y,z], "max": [x,y,z]}] (several inputs: in1+in2). out: a game
+        // path (into the mod) or, without --mod, a local file
+        NavGenInput ni;
+        NavAgent ag;
+        float scale = 1;
+        std::string objf, local;
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            auto val = [&](const char *key) { return o.rfind(key, 0) == 0 ? o.c_str() + std::strlen(key) : nullptr; };
+            float v[6];
+            if (auto x = val("radius=")) ag.radius = (float)std::atof(x);
+            else if (auto x2 = val("height=")) ag.height = (float)std::atof(x2);
+            else if (auto x3 = val("climb=")) ag.climb = (float)std::atof(x3);
+            else if (auto x4 = val("slope=")) ag.slope = (float)std::atof(x4);
+            else if (auto x5 = val("cell=")) ag.cell = (float)std::atof(x5);
+            else if (auto xe = val("edge=")) ag.max_edge = (float)std::atof(xe);
+            else if (auto x6 = val("scale=")) scale = (float)std::atof(x6);
+            else if (auto x7 = val("obj=")) objf = x7;
+            else if (auto x8 = val("local=")) local = x8;
+            else if (auto x9 = val("seed="); x9 && std::sscanf(x9, "%f,%f,%f", &v[0], &v[1], &v[2]) == 3) ni.seeds.push_back({v[0], v[1], v[2]});
+            else if (auto xa = val("clip="); xa && std::sscanf(xa, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
+                ni.clip = true;
+                for (int q = 0; q < 3; q++) ni.lo[q] = v[q], ni.hi[q] = v[3 + q];
+            } else { std::fprintf(stderr, "navbuild: what is %s?\n", o.c_str()); return 2; }
+        }
+        std::string ins = argv[a + 2];
+        for (size_t at = 0; at <= ins.size();) {
+            size_t e = ins.find('+', at);
+            if (e == std::string::npos) e = ins.size();
+            std::string in = ins.substr(at, e - at);
+            at = e + 1;
+            if (in.size() > 5 && in.compare(in.size() - 5, 5, ".json") == 0) {
+                Bytes jb;
+                Json j;
+                if (!read_file(in, jb) || !Json::parse(std::string(jb.begin(), jb.end()), j, err)) { std::fprintf(stderr, "%s: %s\n", in.c_str(), err.c_str()); return 1; }
+                for (size_t i = 0; i < j.size(); i++) {
+                    std::array<float, 6> b;
+                    for (int q = 0; q < 3; q++) b[(size_t)q] = (float)j[i]["min"][(size_t)q].number() * scale, b[(size_t)q + 3] = (float)j[i]["max"][(size_t)q].number() * scale;
+                    navgen_box(b, ni.tris);
+                }
+            } else if (!navgen_load(in, scale, ni.tris, err)) { std::fprintf(stderr, "%s: %s\n", in.c_str(), err.c_str()); return 1; }
+        }
+        HkNavMesh m;
+        std::string log;
+        Bytes file;
+        if (!navgen_build(ni, ag, g.kind() == GameKind::ZA, m, log, err)) { std::fprintf(stderr, "%s%s\n", log.c_str(), err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        if (!objf.empty()) navgen_obj(m, objf);
+        if (!navgen_file(g, m, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%zu bytes\n", file.size());
+        std::string out = argv[a + 3];
+        if (!local.empty() && !write_file(local, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", local.c_str()); return 1; }
+        if (g.mod().empty()) { if (!write_file(out, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", out.c_str()); return 1; } }
+        else {
+            g.names().add(out), g.refresh_names();
+            const char *sib = g.kind() == GameKind::ZA ? "field/navmesh/navmesh/t1_i003_navmesh.trnm" : "bin/field/terrain/ha_area00_s09/navmesh/navmesh.trnm";
+            if (!g.put_mod_file(sib, out, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s into the mod\n", out.c_str());
+        }
+    } else if (cmd == "navexport" && argc - a > 3) {  // navexport <.trnm: a local file or a game / mod path> <out.obj> [mesh #]: its faces as an OBJ
+        Bytes d;
+        HkNavFile nf;
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        if (!(fi >= 0 ? g.read(g.files()[(size_t)fi], d, err) : read_file(argv[a + 2], d)) || !hknav_read(d, nf, err)) { std::fprintf(stderr, "%s: %s\n", argv[a + 2], err.c_str()); return 1; }
+        size_t mi = argc - a > 4 ? (size_t)std::atoi(argv[a + 4]) : 0;
+        if (mi >= nf.meshes.size() || !navgen_obj(nf.meshes[mi], argv[a + 3])) { std::fprintf(stderr, "no mesh %zu / can't write\n", mi); return 1; }
+        std::string c = hknav_check(nf.meshes[mi]);
+        std::printf("%zu faces, %zu vertices; check: %s\n", nf.meshes[mi].faces.size(), nf.meshes[mi].verts.size(), c.empty() ? "fine" : c.c_str());
+    } else if (cmd == "navtest" && argc - a > 2) {  // navtest <all | path part>: every such game .trnm read and written again (the same bytes?),
+        // checked (faces convex and wound as the game's, edges paired, the face tree holding every face), its tree and cluster graph
+        // made again by the editor (checked, and every face found again through the new tree)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::string part = argv[a + 2] == std::string("all") ? "" : argv[a + 2];
+        int files = 0, same = 0, skipped = 0, bad = 0, checked = 0, rebuilt = 0, found = 0, lost = 0;
+        for (const std::string &p : navmesh_files(g, "")) {
+            if (!part.empty() && p.find(part) == std::string::npos) continue;
+            Bytes d, w;
+            HkNavFile nf;
+            files++;
+            int fi = g.find(fnv1a64(p));
+            if (fi < 0 || !g.read(g.files()[(size_t)fi], d, err)) { std::printf("%s: %s\n", p.c_str(), err.c_str()); bad++; continue; }
+            if (!hknav_read(d, nf, err)) { std::printf("%s: not kept: %s\n", p.c_str(), err.c_str()); skipped++; continue; }
+            if (!hknav_write(nf, d, w, err)) { std::printf("%s: write: %s\n", p.c_str(), err.c_str()); bad++; continue; }
+            if (w == d) same++;
+            else {
+                size_t k = 0;
+                while (k < w.size() && k < d.size() && w[k] == d[k]) k++;
+                std::printf("%s: written again, %zu -> %zu bytes, first difference at %zu\n", p.c_str(), d.size(), w.size(), k);
+                if (getenv("NAVTEST_DUMP")) write_file(getenv("NAVTEST_DUMP"), w.data(), w.size());
+            }
+            bool ok = true;
+            for (size_t mi = 0; mi < nf.meshes.size(); mi++) {
+                std::string c = hknav_check(nf.meshes[mi]);
+                if (!c.empty()) { std::printf("%s mesh %zu: %s\n", p.c_str(), mi, c.c_str()); ok = false; }
+                HkNavMesh m = nf.meshes[mi];
+                HkNavGraph gr;
+                hknav_build_tree(m, nf.za);
+                hknav_build_graph(m, gr, nf.za);
+                c = hknav_check(m);
+                if (!c.empty()) { std::printf("%s mesh %zu rebuilt: %s\n", p.c_str(), mi, c.c_str()); ok = false; continue; }
+                for (size_t f = 0; f < m.faces.size(); f += std::max<size_t>(1, m.faces.size() / 200)) {
+                    float s[3] = {0, 0, 0};
+                    const HkNavFace &F = m.faces[f];
+                    for (int k = 0; k < F.n; k++) for (int q = 0; q < 3; q++) s[q] += m.verts[(size_t)m.edges[(size_t)(F.edge + k)].a][q] / F.n;
+                    int got = hknav_find_face(m, s[0], s[1] + 0.05f, s[2]);
+                    if (got == (int)f) found++;
+                    else if (got < 0) lost++;
+                    else found++;  // (an overlapping face above / below at that spot)
+                }
+                if (mi == 0) rebuilt++;
+            }
+            checked += ok;
+        }
+        std::printf("%d files: %d unreadable, %d with parts not kept, %d written again byte for byte, %d checked fine, %d trees + graphs rebuilt; "
+                    "faces found through the new trees %d, missed %d\n", files, bad, skipped, same, checked, rebuilt, found, lost);
+    } else if ((cmd == "colinfo" || cmd == "colexport") && argc - a > 2) {  // colinfo <.trcol>, colexport <.trcol> <out.obj>: a mesh
+        // collision (formats/havokcol.h; a game path, or a local file): its sections, triangles, materials / as an OBJ (a group per material)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        Bytes d;
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        if (fi >= 0) { if (!g.read(g.files()[fi], d, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; } }
+        else if (!read_file(argv[a + 2], d)) { std::fprintf(stderr, "no such file\n"); return 1; }
+        HkCol c;
+        if (!hkcol_read(d, c, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<ColTri> ts = hkcol_triangles(c);
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (auto &t : ts) for (auto &p : t.p) for (int k = 0; k < 3; k++) lo[k] = std::min(lo[k], p[k]), hi[k] = std::max(hi[k], p[k]);
+        size_t quads = 0;
+        for (auto &s : c.sections) for (auto &p : s.prims) quads += p[2] != p[3];
+        std::printf("%s: Havok %s, %zu sections, %zu triangles (%zu quads), %.2f %.2f %.2f .. %.2f %.2f %.2f, key bits %d%s\n", argv[a + 2],
+                    c.za ? "2022 (Z-A)" : "2020 (Arceus)", c.sections.size(), ts.size(), quads, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], c.key_bits,
+                    c.za ? "" : (", data size " + std::to_string(c.mesh_data_size)).c_str());
+        std::vector<size_t> per(c.mats.size() + 1, 0);
+        for (auto &t : ts) per[std::min<size_t>(t.mat, c.mats.size())]++;
+        for (size_t i = 0; i < c.mats.size(); i++) std::printf("  material %zu %s: %zu triangles\n", i, c.mats[i].c_str(), per[i]);
+        if (cmd == "colexport") {
+            std::string o = "# " + std::string(argv[a + 2]) + "\n";
+            char ln[160];
+            for (auto &t : ts) for (auto &p : t.p) { std::snprintf(ln, sizeof ln, "v %.5f %.5f %.5f\n", p[0], p[1], p[2]); o += ln; }
+            for (size_t m = 0; m <= c.mats.size(); m++) {
+                bool any = false;
+                for (size_t i = 0; i < ts.size(); i++) {
+                    if (std::min<size_t>(ts[i].mat, c.mats.size()) != m) continue;
+                    if (!any) o += "g " + (m < c.mats.size() ? c.mats[m] : std::string("none")) + "\nusemtl " + (m < c.mats.size() ? c.mats[m] : std::string("none")) + "\n", any = true;
+                    std::snprintf(ln, sizeof ln, "f %zu %zu %zu\n", 3 * i + 1, 3 * i + 2, 3 * i + 3);
+                    o += ln;
+                }
+            }
+            if (!write_file(argv[a + 3], (const uint8_t *)o.data(), o.size())) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
+            std::printf("%s written\n", argv[a + 3]);
+        }
+    } else if (cmd == "colbuild" && argc - a > 3) {  // [--mod <dir>] colbuild <in.glb|gltf|obj> <game path .trcol> [scale=<s>] [mat=<name>]
+        // [local=<file>] [beside=<file>]: a mesh collision made from the file's triangles (formats/havokcol.h). A glTF material named as a
+        // surface ("attr_shiba", Arceus "attribute_soil"...) gives its triangles that surface, the rest get mat= (Z-A attr_dairiseki,
+        // Arceus attribute_wood). Into the mod (Arceus: into the .gfpak of beside=, default the room collisions' collision.gfpak),
+        // and/or a local file
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        ImportScene sc;
+        if (!load_import(argv[a + 2], sc, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string out = argv[a + 3], local, beside, defmat = g.kind() == GameKind::ZA ? "attr_dairiseki" : "attribute_wood";
+        float scale = 1;
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            if (o.rfind("scale=", 0) == 0) scale = (float)std::atof(o.c_str() + 6);
+            else if (o.rfind("mat=", 0) == 0) defmat = o.substr(4);
+            else if (o.rfind("local=", 0) == 0) local = o.substr(6);
+            else if (o.rfind("beside=", 0) == 0) beside = o.substr(7);
+        }
+        std::vector<std::string> mats = {defmat};
+        std::vector<ColTri> tris;
+        for (const ImportPrim &p : sc.prims) {
+            uint16_t mi = 0;
+            if (p.material.rfind("attr", 0) == 0) {
+                auto it = std::find(mats.begin(), mats.end(), p.material);
+                mi = (uint16_t)(it - mats.begin());
+                if (it == mats.end()) mats.push_back(p.material);
+            }
+            for (size_t i = 0; i + 2 < p.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) t.p[j][k] = p.pos[3 * p.idx[i + j] + k] * scale;
+                t.mat = mi;
+                tris.push_back(t);
+            }
+        }
+        HkCol c;
+        Bytes tpl, file;
+        if (!hkcol_build(tris, mats, g.kind() == GameKind::ZA, c, err) || !hkcol_template(g, tpl, err) || !hkcol_write(c, tpl, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        size_t n = hkcol_triangles(c).size();
+        std::printf("%zu triangles in, %zu kept, %zu sections, %zu bytes\n", tris.size(), n, c.sections.size(), file.size());
+        for (size_t i = 0; i < mats.size(); i++) std::printf("  material %zu: %s\n", i, mats[i].c_str());
+        if (!local.empty() && !write_file(local, file.data(), file.size())) { std::fprintf(stderr, "can't write %s\n", local.c_str()); return 1; }
+        if (!g.mod().empty()) {
+            if (beside.empty()) beside = g.kind() == GameKind::Arceus ? "bin/field/model/pack/room_area00_s09_col.trcol" : out;
+            g.names().add(out), g.refresh_names();
+            if (!g.put_mod_file(beside, out, file, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            std::printf("%s into the mod\n", out.c_str());
+        }
+    } else if (cmd == "coltest" && argc - a > 2) {  // coltest <all | path part> [rays]: every such game .trcol read and written again (the
+        // same bytes?), and rebuilt from its triangles: the same triangles, ray casts through the new trees = brute force
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::string part = argv[a + 2] == std::string("all") ? "" : argv[a + 2];
+        int rays = argc - a > 3 ? std::atoi(argv[a + 3]) : 20;
+        Bytes tpl;
+        if (!hkcol_template(g, tpl, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::set<std::string> seen;
+        int files = 0, same = 0, bad = 0, rebuilt = 0, raybad = 0, rayn = 0;
+        uint32_t rnd = 12345;
+        auto rf = [&] { rnd = rnd * 1664525u + 1013904223u; return (rnd >> 8) / 16777216.f; };
+        for (const FileRef &f : g.files()) {
+            if (f.path.size() < 6 || f.path.compare(f.path.size() - 6, 6, ".trcol") || (!part.empty() && f.path.find(part) == std::string::npos) || !seen.insert(f.path).second) continue;
+            Bytes d, w;
+            HkCol c, c2;
+            files++;
+            if (!g.read(f, d, err) || !hkcol_read(d, c, err)) { std::printf("%s: %s\n", f.path.c_str(), err.c_str()); bad++; continue; }
+            if (hkcol_write(c, tpl, w, err) && w == d) same++;
+            else std::printf("%s: written again, %zu -> %zu bytes (not the same)\n", f.path.c_str(), d.size(), w.size());
+            std::vector<ColTri> ts = hkcol_triangles(c);
+            if (ts.empty()) continue;
+            if (!hkcol_build(ts, c.mats, c.za, c2, err) || !hkcol_write(c2, tpl, w, err) || !hkcol_read(w, c2, err)) { std::printf("%s: rebuild: %s\n", f.path.c_str(), err.c_str()); bad++; continue; }
+            std::vector<ColTri> t2 = hkcol_triangles(c2);
+            auto key = [](const ColTri &t) {
+                std::array<std::array<long, 3>, 3> k;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) k[j][q] = std::lround(t.p[j][q] * 512);
+                std::sort(k.begin(), k.end());
+                return std::make_pair(k, t.mat);
+            };
+            std::vector<decltype(key(ts[0]))> k1, k2;
+            for (auto &t : ts) k1.push_back(key(t));
+            for (auto &t : t2) k2.push_back(key(t));
+            std::sort(k1.begin(), k1.end()), std::sort(k2.begin(), k2.end());
+            k1.erase(std::unique(k1.begin(), k1.end()), k1.end()), k2.erase(std::unique(k2.begin(), k2.end()), k2.end());
+            if (k1 == k2) rebuilt++;
+            else std::printf("%s: rebuilt triangles differ (%zu / %zu)\n", f.path.c_str(), k1.size(), k2.size());
+            for (int r = 0; r < rays; r++) {  // (a ray from around the mesh at one of its triangles; the trees vs every triangle)
+                const ColTri &t = ts[(size_t)(rf() * ts.size()) % ts.size()];
+                float tg[3], o[3], dir[3], len = 0;
+                for (int k = 0; k < 3; k++) tg[k] = (t.p[0][k] + t.p[1][k] + t.p[2][k]) / 3, o[k] = tg[k] + (rf() - 0.5f) * 20, dir[k] = tg[k] - o[k], len += dir[k] * dir[k];
+                len = std::sqrt(len);
+                if (len < 1e-3f) continue;
+                for (float &x : dir) x /= len;
+                float h = hkcol_raycast(c2, o, dir), b = -1;
+                for (const ColTri &u : t2) {  // (brute force: a one-section shape per triangle would be slow; Moller-Trumbore inline)
+                    double e1[3], e2[3], p[3], s0[3], q[3];
+                    for (int k = 0; k < 3; k++) e1[k] = u.p[1][k] - u.p[0][k], e2[k] = u.p[2][k] - u.p[0][k], s0[k] = o[k] - u.p[0][k];
+                    p[0] = dir[1] * e2[2] - dir[2] * e2[1], p[1] = dir[2] * e2[0] - dir[0] * e2[2], p[2] = dir[0] * e2[1] - dir[1] * e2[0];
+                    double det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+                    if (std::fabs(det) < 1e-12) continue;
+                    double iv = 1 / det, uu = (s0[0] * p[0] + s0[1] * p[1] + s0[2] * p[2]) * iv;
+                    if (uu < -1e-9 || uu > 1 + 1e-9) continue;
+                    q[0] = s0[1] * e1[2] - s0[2] * e1[1], q[1] = s0[2] * e1[0] - s0[0] * e1[2], q[2] = s0[0] * e1[1] - s0[1] * e1[0];
+                    double vv = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) * iv;
+                    if (vv < -1e-9 || uu + vv > 1 + 1e-9) continue;
+                    double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * iv;
+                    if (tt >= 0 && (b < 0 || tt < b)) b = (float)tt;
+                }
+                rayn++;
+                if ((h < 0) != (b < 0) || (h >= 0 && std::fabs(h - b) > 1e-3f)) raybad++;
+            }
+        }
+        std::printf("%d files: %d unreadable, %d written again byte for byte, %d rebuilt with the same triangles; %d / %d ray casts differ\n", files, bad, same,
+                    rebuilt, raybad, rayn);
+    } else if ((cmd == "pladoors" || cmd == "plaareas") && argc - a > 1) {  // pladoors [part] / plaareas [part]: Arceus's door / area rows
+        std::vector<PlaRow> rows;
+        if (!pla_list(g, cmd == "pladoors", rows, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::string part = argc - a > 2 ? argv[a + 2] : "";
+        for (const PlaRow &r : rows) {
+            if (!part.empty() && (r.name + " " + r.area + " " + r.exit).find(part) == std::string::npos) continue;
+            if (cmd == "pladoors") std::printf("%-36s in %-18s -> %-36s at %.2f %.2f %.2f\n", r.name.c_str(), r.area.c_str(), r.exit.c_str(), r.pos[0], r.pos[1], r.pos[2]);
+            else std::printf("%-32s %s\n", r.name.c_str(), r.area.c_str());
+        }
+        std::printf("%zu rows\n", rows.size());
+    } else if (cmd == "pladooradd" && argc - a > 5) {  // --mod <dir> pladooradd <id> <copy of> <area> <exit door> [x y z yaw] [; <id> ...]:
+        // Arceus doors added (formats/pla_areas.h): standing in <area> (moved to x y z facing yaw), leading to the exit door's area
+        std::vector<PlaDoorSpec> ds;
+        for (int k = a + 2; k < argc;) {
+            if (std::string(argv[k]) == ";") { k++; continue; }
+            if (argc - k < 4) { std::fprintf(stderr, "a door needs <id> <copy of> <area> <exit>\n"); return 1; }
+            PlaDoorSpec d;
+            d.id = argv[k], d.copy_of = argv[k + 1], d.area = argv[k + 2], d.exit = argv[k + 3];
+            k += 4;
+            if (argc - k >= 4 && std::string(argv[k]) != ";") {
+                for (int q = 0; q < 3; q++) d.pos[q] = (float)std::atof(argv[k + q]);
+                d.yaw = (float)std::atof(argv[k + 3]), d.place = true;
+                k += 4;
+            }
+            ds.push_back(d);
+        }
+        Bytes out;
+        std::string log;
+        if (!pla_door_add(g, ds, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaDoorTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("door table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+    } else if (cmd == "plabgparts" && argc - a > 10) {  // --mod <dir> plabgparts <new bg_parts.bin path> <copy of> <entry> <model> <name> x y z yaw:
+        // an Arceus placement file of one model (an entry of copy_of, its others left out), into the mod beside copy_of (its .gfpak)
+        float pos[3] = {(float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8]), (float)std::atof(argv[a + 9])};
+        Bytes out;
+        if (!pla_bg_parts_one(g, argv[a + 3], std::atoi(argv[a + 4]), argv[a + 5], argv[a + 6], pos, (float)std::atof(argv[a + 10]), out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: %s (model %s, hash %s) at %s %s %s, %zu bytes\n", argv[a + 2], argv[a + 6], argv[a + 5], hex64(pla_hash(argv[a + 5])).c_str(), argv[a + 7], argv[a + 8], argv[a + 9], out.size());
+    } else if (cmd == "plamodeladd" && argc - a > 3) {  // --mod <dir> plamodeladd <model name> <copy of>: an Arceus bg_parts model's row
+        // (formats/pla_areas.h kPlaModelTable: its .trmdl and collision paths), a copy of another model's, renamed
+        Bytes out;
+        std::string log;
+        if (!pla_model_add(g, argv[a + 2], argv[a + 3], out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaModelTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("model table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+    } else if (cmd == "plalocation" && argc - a > 11) {  // --mod <dir> plalocation <new location.bin> <copy of> <entry> <label> x y z sx sy sz:
+        // an Arceus place name box (formats/pla_areas.h pla_location_one), into the mod beside copy_of
+        float pos[3], size[3];
+        for (int k = 0; k < 3; k++) pos[k] = (float)std::atof(argv[a + 6 + k]), size[k] = (float)std::atof(argv[a + 9 + k]);
+        Bytes out;
+        if (!pla_location_one(g, argv[a + 3], std::atoi(argv[a + 4]), argv[a + 5], pos, size, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: %s, a %s x %s x %s box at %s %s %s\n", argv[a + 2], argv[a + 5], argv[a + 9], argv[a + 10], argv[a + 11], argv[a + 6], argv[a + 7], argv[a + 8]);
+    } else if (cmd == "plainterior" && argc - a > 7) {  // --mod <dir> plainterior <area> <model.glb> <collision.glb | -> <outside x y z yaw>
+        // [exit=<x,y,z>] [outside=ha_area00] [name=<place name>] [tag=<model tag>]: a whole new Arceus interior (formats/pla_areas.h,
+        // havokcol.h) as the photo studio's copy (ha_area00_s09): its room model (the glTF imported over room_area00_s09, materials
+        // named room_area00_s09_01 / _04 get their pictures), a generated Havok collision (of the collision file, else the model's),
+        // the model's row, a placement file of it, the area row (its terrain pack copied), a place name box and text, and two
+        // doors: a way in standing in the outside area at x y z facing yaw, and the way out standing where the studio's own does
+        // (its navmesh places the player: the room is moved so that its exit point - exit=, in the glTF's frame, the player
+        // coming out facing +x - lands there). The area's navmesh is generated from the collision (walls and obstacles cut out,
+        // slopes and steps followed; navagent=radius,height,climb,slope), nav=rect: the old one rectangle. Stairs get ramps laid on
+        // their step edges in the collision (the player doesn't step up 0.25 m risers; ramps=0: none)
+        if (g.kind() != GameKind::Arceus) { std::fprintf(stderr, "plainterior: Arceus only (Z-A: interior)\n"); return 1; }
+        if (g.mod().empty()) { std::fprintf(stderr, "plainterior needs --mod\n"); return 1; }
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        const std::string area = argv[a + 2], glb = argv[a + 3], colglb = argv[a + 4];
+        float in[4] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8])};
+        std::string outside = "ha_area00", place, tag = area.rfind("ha_", 0) == 0 ? area.substr(3) : area;
+        float ex[3] = {0, 0, 0};
+        bool navrect_only = false, stair_ramps = true;
+        NavAgent ag;
+        std::string navobj;
+        for (int k = a + 9; k < argc; k++) {
+            std::string o = argv[k];
+            if (o.rfind("exit=", 0) == 0) std::sscanf(o.c_str() + 5, "%f,%f,%f", &ex[0], &ex[1], &ex[2]);
+            else if (o.rfind("outside=", 0) == 0) outside = o.substr(8);
+            else if (o.rfind("name=", 0) == 0) place = o.substr(5);
+            else if (o.rfind("tag=", 0) == 0) tag = o.substr(4);
+            else if (o == "nav=rect") navrect_only = true;  // (the old one-rectangle navmesh)
+            else if (o == "ramps=0") stair_ramps = false;   // (no ramps over stairs in the collision)
+            else if (o.rfind("navobj=", 0) == 0) navobj = o.substr(7);  // (an OBJ of the navmesh, to look at)
+            else if (o.rfind("navagent=", 0) == 0) std::sscanf(o.c_str() + 9, "%f,%f,%f,%f", &ag.radius, &ag.height, &ag.climb, &ag.slope);
+            else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
+        }
+        const std::string copy = "ha_area00_s09", base = "bin/field/model/pack/room_area00_s09.trmdl", model = "room_area00_s09_" + tag;
+        const float door[3] = {9.763f, 1.974f, 9.93f};  // (the studio's way out; the player comes out 2.2 m along +x)
+        const float T[3] = {door[0] - ex[0], door[1] - ex[1], door[2] - ex[2]};
+        auto fail = [&](const std::string &what) { std::fprintf(stderr, "%s: %s\n", what.c_str(), err.c_str()); return 1; };
+        // 1. the room model (its water - glTF materials "water" / "water_<kind>" - a model of its own: 5.)
+        ImportScene msc, wsc;
+        std::vector<std::string> wkinds;
+        if (!load_fbx_or_import(glb, msc, err)) return fail("model");
+        {
+            std::vector<ImportPrim> rest;
+            for (ImportPrim &pr : msc.prims) {
+                std::string k;
+                if (water_material(pr.material, k)) wkinds.push_back(k), wsc.prims.push_back(pr);
+                else rest.push_back(std::move(pr));
+            }
+            msc.prims = std::move(rest);
+        }
+        InteriorModel im;
+        if (!za_interior_model(g, base, &msc, tag, im, err)) return fail("model");
+        std::printf("%s", im.log.c_str());
+        for (auto &[path, data] : im.files)
+            if (!g.put_mod_file(base, path, data, err)) return fail(path);
+        // 2. its collision (water surfaces - "water..." / attribute_water / attribute_pond - a collision of the water model's own)
+        ImportScene sc;
+        if (!load_import(colglb == "-" ? glb : colglb, sc, err)) return fail("collision");
+        std::vector<std::string> mats = {"attribute_wood"}, wsurf;
+        std::vector<ColTri> tris, wtris;
+        auto add_w = [&](const ImportPrim &pr, const std::string &surface) {
+            uint16_t mi = (uint16_t)(std::find(wsurf.begin(), wsurf.end(), surface) - wsurf.begin());
+            if (mi == wsurf.size()) wsurf.push_back(surface);
+            for (size_t i = 0; i + 2 < pr.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = pr.pos[3 * pr.idx[i + j] + q];
+                t.mat = mi;
+                wtris.push_back(t);
+            }
+        };
+        for (const ImportPrim &pr : sc.prims) {
+            std::string wk;
+            if (pr.material.rfind("attribute_water", 0) == 0 || pr.material.rfind("attribute_pond", 0) == 0) { add_w(pr, pr.material); continue; }
+            if (water_material(pr.material, wk)) {
+                WaterKind k;
+                if (!water_kind(g, wk, k, err)) return fail("water");
+                add_w(pr, k.surface);
+                continue;
+            }
+            uint16_t mi = 0;
+            if (pr.material.rfind("attr", 0) == 0) {
+                auto it = std::find(mats.begin(), mats.end(), pr.material);
+                mi = (uint16_t)(it - mats.begin());
+                if (it == mats.end()) mats.push_back(pr.material);
+            }
+            for (size_t i = 0; i + 2 < pr.idx.size(); i += 3) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = pr.pos[3 * pr.idx[i + j] + q];
+                t.mat = mi;
+                tris.push_back(t);
+            }
+        }
+        if (stair_ramps) {  // (the player doesn't step up stairs in Arceus: ramps laid on their step edges, in the collision only)
+            std::vector<float> flat, rp;
+            for (auto &t : tris) for (auto &v : t.p) flat.insert(flat.end(), v, v + 3);
+            int cells = 0;
+            navgen_step_ramps(flat, ag.climb, 30.f, 0.1f, rp, cells);
+            for (size_t i = 0; i + 8 < rp.size(); i += 9) {
+                ColTri t;
+                for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) t.p[j][q] = rp[i + 3 * j + q];
+                tris.push_back(t);
+            }
+            if (cells) std::printf("  stair ramps: %d grid cells lifted (%zu triangles added to the collision)\n", cells, rp.size() / 9);
+        }
+        HkCol hc;
+        Bytes tpl, colfile;
+        if (!hkcol_build(tris, mats, false, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, colfile, err)) return fail("collision");
+        std::string colpath = "bin/field/model/pack/" + model + "_col.trcol";
+        g.names().add(colpath), g.refresh_names();
+        if (!g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", colpath, colfile, err)) return fail(colpath);
+        std::printf("  %s: %zu triangles, %zu sections\n", colpath.c_str(), hkcol_triangles(hc).size(), hc.sections.size());
+        // 3. the model's row, a placement of it, a place name box
+        Bytes tab;
+        std::string log;
+        int fi = g.find(kPlaModelTable);
+        if (!pla_model_add(g, model, "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("model row");
+        std::printf("%s", log.c_str());
+        std::string pdir = "bin/field/param/placement/" + area + "/", sdir = "bin/field/param/placement/" + copy + "/";
+        // 5. the water: a model of its own over a game water model (water_model: its Water material, the textures copied into the
+        // studio's pack), its row (a copy of that model's), its collision (attribute_water) and a second bg_parts entry
+        std::string wname;
+        if (!wsc.prims.empty()) {
+            if (wtris.empty())
+                for (size_t i = 0; i < wsc.prims.size(); i++) {
+                    WaterKind k;
+                    if (!water_kind(g, wkinds[i], k, err)) return fail("water");
+                    add_w(wsc.prims[i], k.surface);
+                }
+            InteriorModel wm;
+            if (!water_model(g, wsc, wkinds, WaterOptions(), tag, wm, err)) return fail("water");
+            std::printf("%s", wm.log.c_str());
+            int bfi = g.find(fnv1a64(base));
+            for (auto &[path, data] : wm.files) {
+                int f = g.find(fnv1a64(path));
+                bool here = f >= 0 && bfi >= 0 && g.files()[(size_t)f].container == g.files()[(size_t)bfi].container;
+                if (f >= 0 && !here) {  // (a texture of another area's pack: a copy in the studio's)
+                    if (!g.add_mod_files(base, {{path, data}}, err)) return fail(path);
+                } else if (!g.put_mod_file(base, path, data, err)) return fail(path);
+            }
+            wname = wm.trmdl.substr(wm.trmdl.rfind('/') + 1);
+            wname = wname.substr(0, wname.size() - 6);
+        }
+        if (!wtris.empty()) {
+            if (wname.empty()) { err = "water surfaces in the collision but no water in the model"; return fail("water"); }
+            HkCol wc;
+            Bytes wfile;
+            if (!hkcol_build(wtris, wsurf, false, wc, err) || !hkcol_write(wc, tpl, wfile, err)) return fail("water collision");
+            std::string wpath = "bin/field/model/pack/" + wname + "_col.trcol";
+            g.names().add(wpath), g.refresh_names();
+            if (!g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", wpath, wfile, err)) return fail(wpath);
+            std::printf("  %s: %zu water surface triangles (%s)\n", wpath.c_str(), wtris.size(), wsurf[0].c_str());
+        }
+        if (!wname.empty()) {
+            log.clear();
+            fi = g.find(kPlaModelTable);
+            if (!pla_model_add(g, wname, "ground_area01_s01_water01", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err))
+                return fail("water model row");
+            std::printf("%s", log.c_str());
+        }
+        Bytes bp;
+        std::vector<PlaBgPart> parts(1);
+        parts[0].keep = 0, parts[0].model = model, std::memcpy(parts[0].pos, T, 12);
+        if (!wname.empty()) {
+            parts.push_back(parts[0]);  // (a copy of the room's entry: the studio's others are its photo screens and chair, made
+            // only with their events)
+            parts[1].model = wname, parts[1].water = true;
+        }
+        if (!pla_bg_parts(g, sdir + "bg_parts/bg_parts.bin", parts, bp, err)) return fail("bg_parts");
+        g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
+        if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
+        std::printf("  %s: %s%s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), wname.empty() ? "" : (" + " + wname).c_str(), T[0], T[1], T[2]);
+        std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}, {19, "bin/field/terrain/" + area + "/navmesh/navmesh.trnm"}};
+        // (the studio's own people, photo spots, events, cameras and limit walls left out: empty files of the area's own)
+        for (auto &[f, rel] : kPlaEmptied) {
+            Bytes eb;
+            if (!pla_placement_empty(g, sdir + rel, eb, err)) return fail(sdir + rel);
+            g.names().add(pdir + rel), g.refresh_names();
+            if (!g.put_mod_file(sdir + rel, pdir + rel, eb, err)) return fail(pdir + rel);
+            fields[f] = pdir + rel;
+        }
+        std::printf("  %zu placement files of its own, empty (npc, pos, events, area walls...)\n", kPlaEmptied.size());
+        if (!place.empty()) {
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) lo[q] = std::min(lo[q], v[q] + T[q]), hi[q] = std::max(hi[q], v[q] + T[q]);
+            float c[3], sz[3];
+            for (int q = 0; q < 3; q++) c[q] = (lo[q] + hi[q]) / 2, sz[q] = hi[q] - lo[q] + 2;
+            std::string label = "PLACENAME_LZ_" + tag;
+            for (char &ch : label) ch = (char)std::toupper((unsigned char)ch);
+            Bytes lb;
+            if (!pla_location_one(g, sdir + "location/location.bin", 1, label, c, sz, lb, err)) return fail("location");
+            g.names().add(pdir + "location/location.bin"), g.refresh_names();
+            if (!g.put_mod_file(sdir + "location/location.bin", pdir + "location/location.bin", lb, err)) return fail("location");
+            fields[27] = pdir + "location/location.bin";
+            for (const char *lang : {"English", "French", "German", "Italian", "Spanish", "JPN", "JPN_KANJI", "Korean", "Simp_Chinese", "Trad_Chinese"}) {
+                std::string f1 = std::string("bin/message/") + lang + "/script/place_name.dat", f2 = std::string("bin/message/") + lang + "/common/place_name_indirect.dat";
+                if (g.find(fnv1a64(f1)) < 0) continue;
+                g.names().add(f1), g.names().add(f2), g.refresh_names();
+                if (!messages().add_line(g, f1, label, place, 0) || !messages().add_line(g, f2, label, "at the " + place, 0)) { err = lang; return fail("place name"); }
+            }
+            if (!messages().save(g, err)) return fail("place name");
+            std::printf("  place name %s: \"%s\" over %.0f x %.0f x %.0f m\n", label.c_str(), place.c_str(), sz[0], sz[1], sz[2]);
+        }
+        // 4. the area row (+ its terrain pack: navmesh), the doors
+        PlaAreaSpec as;
+        as.name = area, as.copy_of = copy, as.strings = fields;
+        {   // (its bounds - the player is kept inside them: the room's, 1 m bigger)
+            float blo[3] = {1e30f, 1e30f, 1e30f}, bhi[3] = {-1e30f, -1e30f, -1e30f};
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) blo[q] = std::min(blo[q], v[q] + T[q]), bhi[q] = std::max(bhi[q], v[q] + T[q]);
+            as.box = true;
+            for (int q = 0; q < 3; q++) as.box_pos[q] = blo[q] - 1, as.box_size[q] = bhi[q] + 1;
+            std::printf("  bounds %.1f %.1f %.1f .. %.1f %.1f %.1f\n", as.box_pos[0], as.box_pos[1], as.box_pos[2], as.box_size[0], as.box_size[1], as.box_size[2]);
+        }
+        Bytes at;
+        log.clear();
+        fi = g.find(kPlaAreaTable);
+        if (!pla_area_add(g, as, at, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], at, err)) return fail("area row");
+        std::printf("%s", log.c_str());
+        // its terrain pack (the game opens bin/archive/field/terrain/<area>.gfpak): a navmesh of its own, one rectangle over the room
+        // at the floor - Arceus keeps the player on the area's navmesh (the studio's would wall them in where its room ends)
+        Bytes tb, navtpl, nav, pack;
+        std::string tp = "bin/archive/field/terrain/" + copy + ".gfpak", tn = "bin/archive/field/terrain/" + area + ".gfpak";
+        std::string nvdir = "bin/field/terrain/" + area + "/navmesh/", nvsrc = "bin/field/terrain/" + copy + "/navmesh/navmesh.trnm";
+        int nfi = g.find(fnv1a64(nvsrc));
+        float flo[3] = {1e30f, 1e30f, 1e30f}, fhi[3] = {-1e30f, -1e30f, -1e30f};
+        for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) flo[q] = std::min(flo[q], v[q] + T[q]), fhi[q] = std::max(fhi[q], v[q] + T[q]);
+        std::string navlog;
+        if (!navrect_only) {  // generated from the collision (formats/navgen.h): walls and obstacles cut out, slopes and steps followed
+            NavGenInput ni;
+            for (auto &t : tris) for (auto &v : t.p) for (int q = 0; q < 3; q++) ni.tris.push_back(v[q] + T[q]);
+            ni.seeds.push_back({door[0] + 2.2f, door[1], door[2]});  // (where the player comes in: the floor reached from there)
+            HkNavMesh nm;
+            std::string e2;
+            if (!navgen_build(ni, ag, false, nm, navlog, err)) {
+                ni.seeds.clear(), navlog.clear();
+                if (!navgen_build(ni, ag, false, nm, navlog, e2)) return fail("navmesh");
+            }
+            if (!navobj.empty()) navgen_obj(nm, navobj);
+            if (!navgen_file(g, std::move(nm), nav, err)) return fail("navmesh");
+            std::printf("  %s", navlog.c_str());
+        }
+        if (!read_file(g.romfs() + "/" + tp, tb) || nfi < 0 || !g.read(g.files()[(size_t)nfi], navtpl, err) ||
+            (navrect_only && !hknav_rect(navtpl, flo[0] + 0.3f, flo[2] + 0.3f, fhi[0] - 0.3f, fhi[2] - 0.3f, door[1] + 0.12f, nav, err)) ||
+            !Gfpak::build(tb, fnv1a64(nvdir), {Gfpak::NewEntry{fnv1a64(nvdir + "navmesh.trnm"), fnv1a64("navmesh.trnm"), nav}}, pack, err) ||
+            !write_file(g.mod() + "/" + tn, pack.data(), pack.size())) { if (err.empty()) err = tp; return fail("terrain pack"); }
+        std::string up = tag;
+        for (char &ch : up) ch = (char)std::toupper((unsigned char)ch);
+        PlaDoorSpec din, dout;
+        din.id = "DOOR_LZ_" + up + "_IN", din.copy_of = "DOOR_AREA00_S09_TO_AREA00", din.area = outside, din.exit = "DOOR_LZ_" + up + "_OUT";
+        din.place = true, din.pos[0] = in[0], din.pos[1] = in[1], din.pos[2] = in[2], din.yaw = in[3];
+        dout.id = din.exit, dout.copy_of = "DOOR_AREA00_TO_AREA00_S09", dout.area = area, dout.exit = din.id;
+        dout.place = true, dout.pos[0] = door[0], dout.pos[1] = door[1], dout.pos[2] = door[2], dout.yaw = 90;
+        Bytes dt;
+        log.clear();
+        fi = g.find(kPlaDoorTable);
+        if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
+        std::printf("%s  %s: its navmesh (%s), %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), navrect_only ? "one rectangle" : "generated",
+                    flo[0], fhi[0], flo[2], fhi[2], area.c_str());
+    } else if (cmd == "plaempty" && argc - a > 3) {  // --mod <dir> plaempty <new path> <copy of>: an empty placement file (copy_of's
+        // list left empty), into the mod beside copy_of
+        Bytes out;
+        if (!pla_placement_empty(g, argv[a + 3], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!g.mod().empty() && !g.put_mod_file(argv[a + 3], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s: empty (%zu bytes)\n", argv[a + 2], out.size());
+    } else if (cmd == "navrect" && argc - a > 7) {  // navrect <out.trnm> x0 z0 x1 z1 y [template .trnm]: a one-rectangle navmesh
+        // (formats/havokcol.h hknav_rect) over the photo studio's (or the template's); "same" as out: the template rewritten unchanged
+        std::string tp = argc - a > 8 ? argv[a + 8] : "bin/field/terrain/ha_area00_s09/navmesh/navmesh.trnm";
+        Bytes tpl, out;
+        int fi = g.find(fnv1a64(tp));
+        if (fi < 0 || !g.read(g.files()[(size_t)fi], tpl, err)) { std::fprintf(stderr, "no %s\n", tp.c_str()); return 1; }
+        if (!hktag_rewrite(tpl, {}, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("template rewritten unchanged: %s\n", out == tpl ? "the same bytes" : "DIFFERENT");
+        if (!hknav_rect(tpl, (float)std::atof(argv[a + 3]), (float)std::atof(argv[a + 4]), (float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]),
+                        (float)std::atof(argv[a + 7]), out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::vector<NavMesh> ms;
+        if (!parse_navmeshes(out, ms, err)) { std::fprintf(stderr, "read back: %s\n", err.c_str()); return 1; }
+        std::printf("%zu bytes, %zu faces, %zu verts, %.1f..%.1f x %.1f..%.1f z\n", out.size(), ms[0].faces(), ms[0].pos.size() / 3, ms[0].lo[0], ms[0].hi[0], ms[0].lo[2], ms[0].hi[2]);
+        if (!write_file(argv[a + 2], out.data(), out.size())) return 1;
+    } else if (cmd == "plaareaadd" && argc - a > 3) {  // --mod <dir> plaareaadd <area> <copy of> [own] [start=x,y,z] [<field>=<value>...]: an Arceus
+        // area added (formats/pla_areas.h); own = its placement / navmesh / model pack paths named after it (else the copy's files)
+        PlaAreaSpec sp;
+        sp.name = argv[a + 2], sp.copy_of = argv[a + 3];
+        for (int k = a + 4; k < argc; k++) {
+            std::string o = argv[k];
+            size_t eq = o.find('=');
+            if (o == "own") sp.own_paths = true;
+            else if (o.rfind("start=", 0) == 0) { sp.start = std::sscanf(o.c_str() + 6, "%f,%f,%f", &sp.start_pos[0], &sp.start_pos[1], &sp.start_pos[2]) == 3; }
+            else if (o.rfind("bounds=", 0) == 0)  // (min x,y,z, max x,y,z: where the player can be)
+                sp.box = std::sscanf(o.c_str() + 7, "%f,%f,%f,%f,%f,%f", &sp.box_pos[0], &sp.box_pos[1], &sp.box_pos[2], &sp.box_size[0], &sp.box_size[1], &sp.box_size[2]) == 6;
+            else if (eq != std::string::npos && std::isdigit((unsigned char)o[0])) sp.strings[std::atoi(o.c_str())] = o.substr(eq + 1);
+            else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
+        }
+        Bytes out;
+        std::string log;
+        if (!pla_area_add(g, sp, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        int fi = g.find(kPlaAreaTable);
+        if (!g.mod().empty() && (fi < 0 || !g.write_mod(g.files()[(size_t)fi], out, err))) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("area table %zu bytes%s\n", out.size(), g.mod().empty() ? " (no --mod: not saved)" : ", into the mod");
+        // the area's terrain pack (the game opens bin/archive/field/terrain/<area>.gfpak for every area; an interior's holds its
+        // navmesh - without one the map change crashes in Havok's loader): the copied area's, under the new name
+        std::string tp = "bin/archive/field/terrain/" + sp.copy_of + ".gfpak", tn = "bin/archive/field/terrain/" + sp.name + ".gfpak";
+        Bytes tb;
+        if (!read_file(g.romfs() + "/" + tp, tb)) std::printf("  (no %s: none copied)\n", tp.c_str());
+        else if (!g.mod().empty()) {
+            if (!write_file(g.mod() + "/" + tn, tb.data(), tb.size())) { std::fprintf(stderr, "can't write %s\n", tn.c_str()); return 1; }
+            std::printf("  %s (a copy of %s's terrain pack: its navmesh)\n", tn.c_str(), sp.copy_of.c_str());
+        }
     } else if (cmd == "groundcheck" && argc - a > 2) {  // groundcheck <Arceus area>: placed things' heights vs the terrain under them
         g.names().load_list(names_default_pla());
         g.refresh_names();
@@ -2369,6 +3048,31 @@ int main(int argc, char **argv) {
         }
         for (auto &[k, c] : use) std::printf("%6d  %s\n", c, k.c_str());
         std::printf("%d meshes, %d buffers rebuilt identically, %d .trmsh unchanged (bounds recomputed), %d unreadable\n", n, same, msh_same, bad);
+    } else if (cmd == "mtrstats") {  // mtrstats: the most materials a .trmtr has, the most parts a mesh shape has (engine limits research)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        std::vector<std::pair<uint32_t, std::string>> mt, pt, st;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            bool tr = f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmtr"), ms = f.path.size() > 6 && !f.path.compare(f.path.size() - 6, 6, ".trmsh");
+            if (!tr && !ms) continue;
+            Bytes b;
+            if (!g.read(f, b, err)) continue;
+            fb::Table r = fb::Table::root({b.data(), b.size()});
+            if (!r.ok) continue;
+            if (tr) mt.emplace_back(r.vec(1).count, f.path);
+            else {
+                uint32_t mp = 0, tot = 0;
+                fb::Vec sh = r.vec(1);
+                for (uint32_t s = 0; s < sh.count && sh.fits(4); s++) mp = std::max(mp, sh.table(s).vec(4).count), tot += sh.table(s).vec(4).count;
+                pt.emplace_back(mp, f.path), st.emplace_back(tot, f.path);
+            }
+        }
+        for (auto *v : {&mt, &pt, &st}) {
+            std::sort(v->rbegin(), v->rend());
+            std::printf("%s (%zu files):\n", v == &mt ? "materials per .trmtr" : v == &pt ? "parts per shape" : "parts per .trmsh", v->size());
+            for (size_t i = 0; i < v->size() && i < 6; i++) std::printf("  %5u  %s\n", (*v)[i].first, (*v)[i].second.c_str());
+        }
     } else if (cmd == "export" && argc - a > 3) {  // export <model.trmdl> <out.glb | out.gltf>: for Blender and the like
         if (!export_gltf(g, argv[a + 2], argv[a + 3], err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         std::printf("%s written\n", argv[a + 3]);
@@ -2406,6 +3110,187 @@ int main(int argc, char **argv) {
         bool fok = finish_import(g, argv[a + 2], r, fn, err);
         for (const std::string &n : fn) std::printf("  %s\n", n.c_str());
         if (!fok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "sceneareaadd" && argc - a > 3) {  // --mod <dir> sceneareaadd <new area> <copy of> [areaInfo field=value...]: a map (Z-A
+        // scene area) registered in world/ik_data/field/area/field_scene_area/field_scene_area_array.bin - a copy of another's row, its
+        // name and scene path set (scenePath world/ik_scene/field/area/<name>_/<name>.trscn), then any other areaInfo strings / values
+        std::string path = "world/ik_data/field/area/field_scene_area/field_scene_area_array.bin";
+        g.names().add(path), g.refresh_names();
+        int fi = g.find(fnv1a64(path)), si = g.find(fnv1a64(path.substr(0, path.rfind('.')) + ".bfbs"));
+        fb::Schema sc;
+        Bytes d, sb;
+        if (fi < 0 || si < 0 || !g.read(g.files()[fi], d, err) || !g.read(g.files()[si], sb, err) || !sc.parse(sb.data(), sb.size(), err)) { std::fprintf(stderr, "no table: %s\n", err.c_str()); return 1; }
+        fb::Doc doc;
+        if (!doc.read(sc, d.data(), d.size(), err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        fb::DVal *vals = doc.at("values");
+        std::string nm = argv[a + 2], from = argv[a + 3];
+        int src = -1;
+        for (size_t i = 0; vals && i < vals->items.size(); i++) {
+            std::string n = doc.get_string("values/" + std::to_string(i) + "/areaInfo/areaName");
+            if (n == nm) { doc.remove("values", i); vals = doc.at("values"); i--; continue; }  // (made again)
+            if (n == from) src = (int)i;
+        }
+        if (src < 0) { std::fprintf(stderr, "no area %s to copy\n", from.c_str()); return 1; }
+        doc.duplicate("values", (size_t)src);
+        // (the copy last: moved there so the game's own rows keep their places)
+        vals = doc.at("values");
+        fb::DVal cp = vals->items[(size_t)src + 1];
+        vals->items.erase(vals->items.begin() + src + 1);
+        vals->items.push_back(cp);
+        doc.reshaped = true;
+        std::string at = "values/" + std::to_string(vals->items.size() - 1) + "/areaInfo/";
+        bool ok = doc.set_string(at + "areaName", nm) && doc.set_string(at + "scenePath", "world/ik_scene/field/area/" + nm + "_/" + nm + ".trscn");
+        for (int i = a + 4; i < argc && ok; i++) {
+            std::string kv = argv[i];
+            size_t eq = kv.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            const fb::DVal *cur = doc.at(at + k);
+            ok = cur && cur->kind == fb::DVal::String ? doc.set_string(at + k, v) : doc.set_scalar(at + k, v);
+            if (!ok) std::fprintf(stderr, "%s: not set\n", k.c_str());
+        }
+        if (!ok) { std::fprintf(stderr, "not made\n"); return 1; }
+        Bytes out = doc.write();
+        if (!g.write_mod(g.files()[fi], out, err)) { std::fprintf(stderr, "not saved: %s\n", err.c_str()); return 1; }
+        std::printf("%s: a copy of %s's row (%zu rows, %zu -> %zu bytes)\n", nm.c_str(), from.c_str(), vals->items.size(), d.size(), out.size());
+    } else if (cmd == "interiorarea" && argc - a > 3) {  // --mod <dir> interiorarea <map> [copy=<map>] key=value...: a map's music,
+        // ambience, weather, light / time of day, place name, outdoor or room... (formats/interior.h za_area_settings); interiorarea - list
+        // <music|ambience|time|light|weather|field>: the values the game's own maps use
+        std::string map = argv[a + 2], copy;
+        if (map == "-" && !std::strcmp(argv[a + 3], "list") && argc - a > 4) {
+            for (const std::string &l : za_area_values(g, argv[a + 4], err)) std::printf("%s\n", l.c_str());
+            if (!err.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+            return 0;
+        }
+        std::vector<std::pair<std::string, std::string>> kv;
+        for (int i = a + 3; i < argc; i++) {
+            std::string o = argv[i];
+            size_t eq = o.find('=');
+            if (eq == std::string::npos) { std::fprintf(stderr, "%s: key=value\n", o.c_str()); return 2; }
+            if (o.substr(0, eq) == "copy") copy = o.substr(eq + 1);
+            else kv.push_back({o.substr(0, eq), o.substr(eq + 1)});
+        }
+        std::string log;
+        bool ok = za_area_settings(g, map, copy, kv, log, err);
+        std::printf("%s", log.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "room" && argc - a > 2) {  // --mod <dir> room <room.json>: a whole new room (formats/interior.h za_room_build;
+        // docs/interiors.md "Room files")
+        Bytes jb;
+        Json js;
+        std::string jp = argv[a + 2], log;
+        if (!read_file(jp, jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "%s: %s\n", jp.c_str(), err.c_str()); return 1; }
+        size_t sl = jp.rfind('/');
+        bool ok = za_room_build(g, js, sl == std::string::npos ? "." : jp.substr(0, sl), log, err);
+        std::printf("%s", log.c_str());
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "interior" && argc - a > 11) {  // --mod <dir> interior <map> <model.trmdl> <boxes.json> x y z yaw <to map> <to door> <door name> [full]:
+        // a new interior's scenes (formats/interior.h): the model, collision boxes ([{"min":[x,y,z],"max":[x,y,z]}] in the map's frame),
+        // its way out standing at x y z facing yaw (where the player arrives); register the map with sceneareaadd
+        InteriorSpec sp;
+        sp.map = argv[a + 2], sp.model = argv[a + 3];
+        Bytes jb;
+        Json js;
+        if (!read_file(argv[a + 4], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "boxes: %s\n", err.c_str()); return 1; }
+        for (size_t i = 0; i < js.size(); i++) {
+            const Json &b = js[i];
+            sp.boxes.push_back({(float)b["min"][0].number(), (float)b["min"][1].number(), (float)b["min"][2].number(),
+                                (float)b["max"][0].number(), (float)b["max"][1].number(), (float)b["max"][2].number()});
+        }
+        for (int k = 0; k < 3; k++) sp.exit.pos[k] = (float)std::atof(argv[a + 5 + k]);
+        sp.exit.yaw = (float)std::atof(argv[a + 8]);
+        sp.exit.to_map = argv[a + 9], sp.exit.to_door = argv[a + 10], sp.exit.name = argv[a + 11];
+        for (int k = a + 12; k < argc; k++) {
+            std::string o = argv[k];
+            if (o == "half") sp.half_extents = true;
+            else if (o.rfind("model=", 0) == 0) sp.extra_models.push_back(o.substr(6));
+            else if (o.rfind("mesh=", 0) == 0) sp.mesh_col = o.substr(5);
+            else if (o.rfind("navmesh=", 0) == 0) {  // (a navmesh file made already - navbuild ... local=<file>)
+                if (!read_file(o.substr(8), sp.navmesh_file)) { std::fprintf(stderr, "can't read %s\n", o.c_str() + 8); return 1; }
+                sp.navmesh = true;
+            }
+        }
+        std::vector<std::pair<std::string, Bytes>> files;
+        std::string log;
+        if (!za_interior_scenes(g, sp, files, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", log.c_str());
+        for (auto &[path, data] : files) {
+            if (!g.put_mod_file(path, path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+        }
+    } else if (cmd == "interiordoor" && argc - a > 10) {  // --mod <dir> interiordoor <door scene> <copy of> <name> x y z yaw <to map> <to door> [open close]:
+        // a map change door added to a map's door scene (Lumiose: t1's t1_map_change_gimmick)
+        InteriorDoor d;
+        d.name = argv[a + 4];
+        for (int k = 0; k < 3; k++) d.pos[k] = (float)std::atof(argv[a + 5 + k]);
+        d.yaw = (float)std::atof(argv[a + 8]);
+        d.to_map = argv[a + 9], d.to_door = argv[a + 10];
+        if (argc - a > 12) d.open_cmd = argv[a + 11], d.close_cmd = argv[a + 12];
+        Bytes out;
+        std::string log;
+        g.names().add(argv[a + 2]), g.refresh_names();
+        if (!za_add_door(g, argv[a + 2], argv[a + 3], d, out, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        if (!g.put_mod_file(argv[a + 2], argv[a + 2], out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s  %s (%zu bytes)\n", log.c_str(), argv[a + 2], out.size());
+        if (!mod.empty()) {  // (the mod's maps.ini: where to stand outside this map's door - the runtime's way out of a save made inside
+            // the map when the mod is gone)
+            std::string at = za_door_map(argv[a + 2]), mi = mod + "/../maps.ini";
+            if (!at.empty() && maps_ini_set(mi, d, at, err)) std::printf("  %s: %s\n", mi.c_str(), d.to_map.c_str());
+            else if (!at.empty()) std::fprintf(stderr, "%s: %s\n", mi.c_str(), err.c_str());
+        }
+    } else if (cmd == "colscan") {  // colscan [path part] [max files]: the collision components of every scene / template (research)
+        g.names().load_list(names_default());
+        g.refresh_names();
+        std::string part = argc - a > 2 ? argv[a + 2] : "world/";
+        size_t maxf = argc - a > 3 ? (size_t)std::atol(argv[a + 3]) : 100000, nf = 0;
+        std::map<std::string, std::pair<int, std::string>> kinds;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (f.path.find(part) == std::string::npos || (f.path.find(".trscn") == std::string::npos && f.path.find(".trsot") == std::string::npos)) continue;
+            if (nf++ >= maxf) break;
+            Bytes b;
+            Scene sc;
+            std::string e2;
+            if (!g.read(f, b, e2) || !sc.parse(b, e2)) continue;
+            std::function<void(const std::vector<SceneEntry> &)> walk = [&](const std::vector<SceneEntry> &v) {
+                for (const SceneEntry &e : v) {
+                    if (e.type == "trinity_CollisionComponent" && e.size) {
+                        fb::Table r = fb::Table::root(fb::Buf{b.data() + e.data, e.size});
+                        fb::Table c = r.table(1);
+                        char k[200];
+                        std::snprintf(k, sizeof k, "shape %u trig %u layer %u name %s", (unsigned)c.scalar<uint8_t>(0), (unsigned)c.scalar<uint8_t>(3),
+                                      c.scalar<uint32_t>(6), std::string(c.string(9)).c_str());
+                        auto &x = kinds[k];
+                        if (!x.first++) x.second = f.path;
+                    }
+                    walk(e.kids);
+                }
+            };
+            walk(sc.entries);
+        }
+        for (auto &[k, v] : kinds) std::printf("%6d  %s   (%s)\n", v.first, k.c_str(), v.second.c_str());
+        std::printf("%zu files\n", nf);
+    } else if (cmd == "interiormodel" && argc - a > 4) {  // --mod <dir> interiormodel <base.trmdl> <in.glb> <tag> [bake.json]: a model of
+        // the interior's own beside a static field model (formats/interior.h): glTF materials named as the base's go to their parts
+        InteriorModel im;
+        BakeSettings bs;
+        bool bk = false;
+        if (argc - a > 5) {  // ([bake.json]: the light baked - formats/lightbake.h)
+            Bytes jb;
+            Json js;
+            if (!read_file(argv[a + 5], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err) || !bake_settings_from_json(js.has("bake") ? js["bake"] : js, bs, err)) {
+                std::fprintf(stderr, "%s: %s\n", argv[a + 5], err.c_str());
+                return 1;
+            }
+            bk = true;
+        }
+        if (!za_interior_model(g, argv[a + 2], argv[a + 3], argv[a + 4], im, err, bk ? &bs : nullptr)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", im.log.c_str());
+        for (auto &[path, data] : im.files) {
+            if (!g.put_mod_file(argv[a + 2], path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+            std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
+        }
+        std::printf("model %s\n", im.trmdl.c_str());
+        for (const std::string &m : im.more_trmdl) std::printf("  and %s (place it with the model: interior ... model=%s)\n", m.c_str(), m.c_str());
     } else if (cmd == "texstats" && argc - a > 2) {  // texstats <max files>: texture formats in use, and how many decode
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         g.refresh_names();
@@ -2465,6 +3350,147 @@ int main(int argc, char **argv) {
             std::string o = std::string(argv[a + 3]) + "." + std::to_string(k) + ".png";
             png_write(o.c_str(), px.data(), w, h);
             std::printf("%s: %ux%u %s -> %s\n", t.tex[k].name.c_str(), w, h, tex_format(t.tex[k].format).name, o.c_str());
+        }
+    } else if (cmd == "lightbake" && argc - a > 4) {  // lightbake <model.glb> <bake.json | room.json> <out dir>: a light bake on its own (formats/lightbake.h) -
+        // the light map as pictures (<out>/lightmap0.png, lightmap1.png: x / (1 + x)), the game's file (<out>/lightmap.bntx), the bake's previews
+        ImportScene sc;
+        Bytes jb;
+        Json js;
+        if (!load_import(argv[a + 2], sc, err) || !read_file(argv[a + 3], jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) {
+            std::fprintf(stderr, "%s\n", err.empty() ? "can't read the settings" : err.c_str());
+            return 1;
+        }
+        BakeSettings bs;
+        if (!bake_settings_from_json(js.has("bake") ? js["bake"] : js, bs, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        BakeOutput bo;
+        std::string last;
+        auto t0 = std::chrono::steady_clock::now();
+        bool ok = light_bake(sc, [](const std::string &) { return true; }, {}, bs, bo, err, [&](const std::string &st, float f) {
+            if (st != last || f >= 1) {
+                auto t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::printf("  [%6.1f s] %s\n", t, st.c_str()), std::fflush(stdout), last = st;
+            }
+        });
+        if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s", bo.log.c_str());
+        std::string od = argv[a + 4];
+        std::filesystem::create_directories(od);
+        for (int L = 0; L < 2; L++) {
+            const std::vector<float> &src = L ? bo.l1 : bo.l0;
+            std::vector<uint8_t> px((size_t)bo.w * bo.h * 4, 255);
+            float k = L ? 1 / std::max(1e-6f, bs.layer1) : 1;
+            for (size_t i = 0; i < (size_t)bo.w * bo.h; i++)
+                for (int c = 0; c < 3; c++) {
+                    float v = src[i * 3 + c] * k;
+                    px[i * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+                }
+            png_write(od + "/lightmap" + std::to_string(L) + ".png", px.data(), bo.w, bo.h);
+        }
+        for (auto &[n, img] : bo.previews) {
+            for (const BakeSettings::Camera &c : bs.previews)
+                if (c.name == n) png_write(od + "/" + n + ".png", img.data(), (uint32_t)c.w, (uint32_t)c.h);
+        }
+        Bytes lmf;
+        if (!za_lightmap_file(g, bo, lmf, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        write_file(od + "/lightmap.bntx", lmf.data(), lmf.size());
+        Bntx back;  // (read back: the encoded map against the baked one)
+        std::vector<float> px;
+        uint32_t w, h;
+        double e2 = 0, ref = 0;
+        if (back.parse(lmf, err) && back.rgb_float(0, 0, 0, px, w, h, err))
+            for (size_t i = 0; i < px.size(); i++) e2 += (px[i] - bo.l0[i]) * (px[i] - bo.l0[i]), ref += bo.l0[i] * bo.l0[i];
+        auto t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("%s/lightmap.bntx: %zu bytes, BC6H error %.2f%%; %.1f s in all\n", od.c_str(), lmf.size(), 100 * std::sqrt(e2 / std::max(ref, 1e-30)), t);
+    } else if (cmd == "lightset" && argc - a > 3) {  // lightset <in.trlgt> <out.trlgt> Group/Param=v[,v,v,v]...: values of a light file put
+        // (constant all day: their time of day keys dropped; a missing group or value added) - formats/interior.h za_light_put
+        Bytes lb;
+        if (!read_file(argv[a + 2], lb)) { std::fprintf(stderr, "can't read %s\n", argv[a + 2]); return 1; }
+        std::vector<LightPut> puts;
+        std::vector<LightPoint> points;
+        for (int i = a + 4; i < argc; i++) {
+            std::string kv = argv[i];
+            size_t sl = kv.find('/'), eq = kv.find('=');
+            if (sl == std::string::npos || eq == std::string::npos || eq < sl) { std::fprintf(stderr, "%s: Group/Param=value\n", argv[i]); return 1; }
+            LightPut p;
+            p.group = kv.substr(0, sl), p.param = kv.substr(sl + 1, eq - sl - 1);
+            if (p.group == "point") {  // (point/<name>=x,y,z,r,g,b,intensity,range: a real-time point light added)
+                LightPoint lp;
+                lp.name = p.param;
+                float f[8] = {0, 0, 0, 1, 1, 1, 8, 7};
+                std::sscanf(kv.c_str() + eq + 1, "%f,%f,%f,%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4], &f[5], &f[6], &f[7]);
+                for (int k = 0; k < 3; k++) lp.pos[k] = f[k], lp.color[k] = f[3 + k];
+                lp.intensity = f[6], lp.range = f[7];
+                points.push_back(lp);
+                continue;
+            }
+            std::string v = kv.substr(eq + 1);
+            for (size_t at = 0; at <= v.size();) {
+                size_t c = v.find(',', at);
+                p.v.push_back(std::strtof(v.substr(at, c == std::string::npos ? std::string::npos : c - at).c_str(), nullptr));
+                if (c == std::string::npos) break;
+                at = c + 1;
+            }
+            puts.push_back(p);
+        }
+        if (!za_light_put(lb, puts, err) || !za_light_points(lb, points, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        write_file(argv[a + 3], lb.data(), lb.size());
+        std::printf("%s: %zu values put, %zu point lights\n", argv[a + 3], puts.size(), points.size());
+    } else if (cmd == "lightmapinfo" && argc - a > 2) {  // lightmapinfo <file.bntx> [out prefix]: a (BC6H array) light map - each layer's
+        // range and mean, written as PNGs (<prefix>_<layer>.png, x / (1 + x)) and as floats (<prefix>_<layer>.pfm); BC6H re-encoded, the error
+        int fi = g.find(fnv1a64(argv[a + 2]));
+        Bytes b;
+        Bntx t;
+        if (fi < 0 || !g.read(g.files()[fi], b, err) || !t.parse(b, err)) { std::fprintf(stderr, "%s\n", fi < 0 ? "no such file" : err.c_str()); return 1; }
+        for (size_t k = 0; k < t.tex.size(); k++) {
+            const TexInfo &ti = t.tex[k];
+            std::printf("%s: %ux%u %s (0x%04x) tile %u, %u mips, %u layers, depth %u, image %u bytes\n", ti.name.c_str(), ti.width, ti.height,
+                        tex_format(ti.format).name, ti.format, ti.tile, ti.mips, ti.layers, ti.depth, ti.image_size);
+            for (uint32_t L = 0; L < ti.layers; L++) {
+                std::vector<float> px;
+                uint32_t w, h;
+                if (!t.rgb_float((int)k, 0, (int)L, px, w, h, err)) { std::printf("  layer %u: %s\n", L, err.c_str()); continue; }
+                float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+                double sum[3] = {0, 0, 0};
+                size_t zero = 0;
+                for (size_t i = 0; i < (size_t)w * h; i++) {
+                    for (int c = 0; c < 3; c++) mn[c] = std::min(mn[c], px[i * 3 + c]), mx[c] = std::max(mx[c], px[i * 3 + c]), sum[c] += px[i * 3 + c];
+                    zero += px[i * 3] == 0 && px[i * 3 + 1] == 0 && px[i * 3 + 2] == 0;
+                }
+                double n = (double)w * h;
+                std::printf("  layer %u: min %.4g %.4g %.4g  max %.4g %.4g %.4g  mean %.4g %.4g %.4g  black %.1f%%\n", L, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2],
+                            sum[0] / n, sum[1] / n, sum[2] / n, 100.0 * zero / n);
+                if (tex_format(ti.format).kind == TexFormat::BC6H) {  // (our encoder on the decoded pixels: its error)
+                    Bytes lin;
+                    t.mip_linear((int)k, 0, (int)L, lin, w, h, err);
+                    double e2 = 0, ref = 0;
+                    for (size_t bk = 0; bk < lin.size() / 16; bk++) {
+                        float in[48], back[48];
+                        uint8_t enc[16];
+                        bc6h_decode_block(lin.data() + bk * 16, in);
+                        bc6h_encode_block(in, enc);
+                        bc6h_decode_block(enc, back);
+                        for (int q = 0; q < 48; q++) e2 += (back[q] - in[q]) * (back[q] - in[q]), ref += in[q] * in[q];
+                    }
+                    std::printf("           our BC6H re-encode: rms error %.3g%% of the signal\n", 100.0 * std::sqrt(e2 / std::max(ref, 1e-30)));
+                }
+                if (argc - a > 3) {
+                    std::string pre = std::string(argv[a + 3]) + "_" + std::to_string(L);
+                    std::vector<uint8_t> rgba((size_t)w * h * 4, 255);
+                    for (size_t i = 0; i < (size_t)w * h; i++)
+                        for (int c = 0; c < 3; c++) {
+                            float v = std::max(0.0f, px[i * 3 + c]);
+                            rgba[i * 4 + c] = (uint8_t)std::lround(std::pow(v / (1 + v), 1 / 2.2f) * 255);
+                        }
+                    png_write(pre + ".png", rgba.data(), w, h);
+                    std::string hdr = "PF\n" + std::to_string(w) + " " + std::to_string(h) + "\n-1.0\n";
+                    Bytes pf(hdr.begin(), hdr.end());
+                    for (uint32_t y = h; y-- > 0;) {
+                        const uint8_t *r = (const uint8_t *)&px[(size_t)y * w * 3];
+                        pf.insert(pf.end(), r, r + w * 12);
+                    }
+                    write_file(pre + ".pfm", pf.data(), pf.size());
+                }
+            }
         }
     } else if (cmd == "texput" && argc - a > 3) {  // --mod <dir> texput <file.bntx> <in.png>: a custom texture in its place
         int fi = g.find(fnv1a64(argv[a + 2]));
@@ -2572,6 +3598,7 @@ int main(int argc, char **argv) {
         std::printf("%s added to %s\n", argv[a + 3], argv[a + 2]);
     } else if (cmd == "msg" && argc - a > 2) {  // msg <file.dat>: its lines
         g.names().add(argv[a + 2]);
+        g.names().add(std::string(argv[a + 2]).substr(0, std::strlen(argv[a + 2]) - 4) + ".tbl");  // (named: the mod's copy read, not the game's)
         g.refresh_names();
         std::string p = argv[a + 2];
         int fi = g.find(fnv1a64(p)), ti = g.find(fnv1a64(p.substr(0, p.size() - 4) + ".tbl"));
