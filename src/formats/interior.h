@@ -142,8 +142,12 @@ struct MoverMotion {
     int keys = 0;   // (keys a turn: 0 = 24)
 };
 // a moving part's motion set (dir/<stem>.tracn .tracr .tracs .tranm): the files to write
+// (base: the skinned model's motion set copied - its path without extension, the motion's file stem, the bone turned and the
+// set's files; null = Z-A's Lumiose boat t1_ar038b. Arceus: kPlaMoverBase, Jubilife's water wheel)
+struct MoverBase { std::string set_stem, motion, bone; std::vector<std::string> exts; };
+extern const MoverBase kPlaMoverBase;
 bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
-                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err);
+                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err, const MoverBase *base = nullptr);
 struct InteriorNpc {                 // a person standing in the map (a copy of a Quasartico visitor's spawner, always there)
     float pos[3] = {0, 0, 0}, yaw = 0;
     std::string look = "npc_main_t1_i003_001";  // an npc_asset_data id (NpcData::assets(): npc_schoolkids_f_02 ...)

@@ -69,6 +69,39 @@ bool pla_placement_empty(Game &g, const std::string &copy_of, Bytes &out, std::s
 // sound_event, area_camera, area_wall, popup_event): field -> the file name under bin/field/param/placement/<area>/
 extern const std::vector<std::pair<int, std::string>> kPlaEmptied;
 
+// Arceus's other placement kinds (bin/field/param/placement/<area>/<kind>/<kind>.bin): entries {0 name, 1 unique id (u64), ...,
+// L [placement {0 / 1 condition hashes, 2-6 strings (flags), 7 position, 8 rotation (degrees), 9 scale}]...}. A new entry is a
+// copy of one of the file's own (or, for an empty file, of another area's file's entry), renamed (its id = Arceus hash of
+// "<area>/<kind>/<name>") and moved. Kinds known: item (field 2 = the item object: kPlaItemObjects), search_item, landmark_item
+// (shakeable trees and ore: field 2 kind, 8 drop table), mkrg (Spiritomb's wisps), unnn (Unown), balloon, ai_target, emitter
+// (field 2 an effect), bg_parts, wormhole.
+struct PlaPlaceSpec {
+    std::string kind;            // "item", "landmark_item"...
+    std::string copy_of;         // the entry copied (its name; "" = the file's first)
+    std::string from;            // (the file the entry is taken from when the area's own has none: another area's file)
+    std::string name;            // the new entry's name
+    float pos[3] = {0, 0, 0}, yaw = 0;
+    bool has_yaw = false;
+    uint64_t item_object = 0;    // (item: field 2 set to this; 0 kept)
+};
+// the kinds' list fields and offset fields (pla_place_add); false: a kind it doesn't know
+bool pla_place_kind(const std::string &kind, int &list_field, std::vector<int> &offsets);
+// the area's file with the entries added (file: bin/field/param/placement/<area>/<kind>/<kind>.bin)
+bool pla_place_add(Game &g, const std::string &area, const std::vector<PlaPlaceSpec> &specs, Bytes &out, std::string &log, std::string &err);
+// The item objects of item spots (resident_release.gfpak #50314b165714ec47): [{0 key (Arceus hash of its name: "item_001"...),
+// 1 / 2 model .trmdl / _col.trcol, 3 (10), 4 the item it gives}]. An item spot's field 2 names one. The key of a row giving `item`
+// (found; allow_new: else a copy of the first row made, "item_lz_<item>" - in game such a row aborted the game when the area
+// loaded, cause not found, so it's off by default); table: the table written when a row was made (empty: unchanged).
+// Checked in game: a copy of the Fieldlands' item spot 001 giving the game's item 1613 lay where put, picked up: "Iron Chunk x1".
+// An area without item spots of its own (Jubilife) aborted with one added.
+constexpr uint64_t kPlaItemObjects = 0x50314b165714ec47ull;
+bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new = false);
+
+// An env set's weather table (bin/field/env/<set>/light_weather_table.bin: [{0 group, 1 param, 2 kind, 3..38 the 9 weathers' values,
+// 4 a weather (a colour's channels / a float's first)}] - what each weather multiplies the light file's value by): every weather's
+// multiplier of group/param set to m (1 value: all channels). Returns how many values were set (only those the file holds).
+int pla_weather_mul(Bytes &b, const std::string &group, const std::string &param, const std::vector<float> &m);
+
 struct PlaRow { std::string name, area, exit; float pos[3] = {0, 0, 0}; bool has_pos = false; };
 // the rows (areas: name / region; doors: id / area / exit / first placement)
 bool pla_list(Game &g, bool doors, std::vector<PlaRow> &out, std::string &err);

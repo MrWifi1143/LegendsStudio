@@ -1908,8 +1908,14 @@ static const char *kMoverSet = "field/model/t1/t1_ar/t1_ar038b/t1_ar038b_move";
 static const char *kMoverMotion = "t1_ar038b_move";  // (the motion's name in the set, kept: the state machine names it)
 namespace { bool atmo_colour(const Json &j, std::vector<float> &out, float alpha); }
 static std::string mt_dir_of(const std::string &map) { return "field/lzmdl/t1/t1_ar/" + map + "/"; }
+// Arceus: Jubilife's water wheel (objects_area00_riverside04: bones -> "jointroot", every vertex on it; its set's .tracn / .tracp /
+// .tracr / .tracs / .tracl in animation.gfpak loop objects_area00_riverside04.tranm)
+const MoverBase kPlaMoverBase = {"bin/field/model/pack/objects_area00_riverside04", "objects_area00_riverside04", "jointroot",
+                                 {".tracn", ".tracp", ".tracr", ".tracs", ".tracl"}};  // (the .tracl has no name in the lists)
 bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
-                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err) {
+                    std::vector<std::pair<std::string, Bytes>> &files, std::string &err, const MoverBase *base) {
+    static const MoverBase za = {kMoverSet, kMoverMotion, "joint", {".tracn", ".tracr", ".tracs", ".tracl"}};
+    if (!base) base = &za;
     float ax[3] = {mm.axis[0], mm.axis[1], mm.axis[2]}, al = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
     if (al < 1e-6f) { err = "a mover's axis is zero"; return false; }
     for (float &c : ax) c /= al;
@@ -1917,7 +1923,7 @@ bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, co
     Animation an;
     an.loops = true, an.fps = fps;
     BoneTrack bt;
-    bt.bone = "joint";
+    bt.bone = base->bone;
     bt.has_r = bt.has_t = true;
     bt.t.v = {0, 0, 0};
     auto key = [&](uint32_t f, float deg) {
@@ -1950,12 +1956,13 @@ bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, co
     // the set: .tracn {0 [{0 "resource", 1 <set>.tracr}, {"layer", .tracl}, {"state", .tracs}]}, .tracr {0 {0 [{0 motion, 3 {0 {0 .tranm}}}]}},
     // .tracs (the state machine) and .tracl (the layers) kept as they are. Every file the .tracn names must be there: without the
     // .tracl (a file with no name in the game's lists) the map's loading waited forever (checked in game)
-    std::string set_stem = kMoverSet + std::string(), set_name = set_stem.substr(set_stem.rfind('/') + 1);
-    for (const char *ext : {".tracn", ".tracr", ".tracs", ".tracl"}) {
+    std::string set_stem = base->set_stem, set_name = set_stem.substr(set_stem.rfind('/') + 1);
+    for (const std::string &ext : base->exts) {
         Bytes b;
         if (!read_orig(g, set_stem + ext, b, err)) return false;
-        fb_rename(b, {{set_name + ".tracr", stem + ".tracr"}, {set_name + ".tracl", stem + ".tracl"}, {set_name + ".tracs", stem + ".tracs"},
-                      {std::string(kMoverMotion) + ".tranm", stem + ".tranm"}});
+        std::map<std::string, std::string> ren = {{base->motion + ".tranm", stem + ".tranm"}};
+        for (const std::string &e2 : base->exts) ren[set_name + e2] = stem + e2;
+        fb_rename(b, ren);
         files.emplace_back(dir + stem + ext, std::move(b));
     }
     return true;

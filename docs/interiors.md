@@ -397,6 +397,27 @@ table; a new table for an item none gives alone). Running it again with the same
 the scene's top-level entries and the rows by id, so several such mods work together. Checked in game: three balls in a
 Lumiose square, the Master Ball picked up ("Master Ball x1", `testout/maps2/za-items/`).
 
+## Arceus placements: item spots and the other kinds
+
+An Arceus area's placement files (`bin/field/param/placement/<area>/<kind>/<kind>.bin`, in resident_release.gfpak) list
+entries `{0 name, 1 unique id, ..., [placement {0 / 1 condition hashes, 2-6 flag strings, 7 position, 8 rotation (degrees),
+9 scale}]}` (formats/pla_areas.h `pla_place_add`). Studio adds an entry as a copy of one of the file's own (renamed, its
+id the Arceus hash of `<area>/<kind>/<name>`, moved), the file written again whole:
+
+    --mod <dir> plaplace <area> <kind> <copy of | -> <new name> x y z [yaw] [from=<area>]
+    --mod <dir> plaitem <area> <item>@x,y,z[,yaw]... [copy=<entry>] [tag=<name>]
+
+- Kinds: `item` (item spots), `search_item`, `landmark_item` (the trees and ore rocks you shake / break: field 2 its kind,
+  8 its drop table), `mkrg` (Spiritomb's wisps), `unnn` (Unown), `balloon`, `ai_target`, `emitter` (field 2 an effect),
+  `bg_parts`, `wormhole`. `from=` takes the entry from another area's file when this one is empty.
+- Item spots: field 2 names an item object (resident_release #50314b165714ec47: `{0 key, 1 / 2 model / collision, 3, 4 the
+  item}`); `plaitem` picks the game's object for the item (58 objects: ores, Apricorns, mushrooms, berries, Poke Balls...;
+  an item none gives is refused with the list). A row of its own (`new_items=1`) aborted the game when the area loaded.
+- Checked in game (the Obsidian Fieldlands, `testout/maps2/evidence/`): an item spot added in front of the player lay
+  there and was picked up ("Iron Chunk x1"); a copied Apricorn tree (`landmark_item`) stood where put. An area without item
+  spots of its own (Jubilife Village) aborted the game with one added - its kinds need an area that has them. A wisp copy
+  (`mkrg`) didn't show (its entry waits for FSYS_MKRG_ENABLE_PLACEMENT).
+
 ## Arceus interiors
 
 Arceus has no scene files: an area is a row of the area table, a door a row of the door table (both in

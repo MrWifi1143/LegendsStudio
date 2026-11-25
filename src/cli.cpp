@@ -2145,6 +2145,11 @@ int main(int argc, char **argv) {
         float in[4] = {(float)std::atof(argv[a + 5]), (float)std::atof(argv[a + 6]), (float)std::atof(argv[a + 7]), (float)std::atof(argv[a + 8])};
         std::string outside = "ha_area00", place, tag = area.rfind("ha_", 0) == 0 ? area.substr(3) : area;
         float ex[3] = {0, 0, 0};
+        struct PlaMover { std::string file; float pos[3] = {0, 0, 0}; MoverMotion mm; };
+        std::vector<PlaMover> movers;
+        std::vector<LightPut> lputs, wmuls;
+        bool own_env = false;
+        float tile_size = 0;
         bool navrect_only = false, stair_ramps = true;
         NavAgent ag;
         std::string navobj;
@@ -2158,9 +2163,55 @@ int main(int argc, char **argv) {
             else if (o == "ramps=0") stair_ramps = false;   // (no ramps over stairs in the collision)
             else if (o.rfind("navobj=", 0) == 0) navobj = o.substr(7);  // (an OBJ of the navmesh, to look at)
             else if (o.rfind("navagent=", 0) == 0) std::sscanf(o.c_str() + 9, "%f,%f,%f,%f", &ag.radius, &ag.height, &ag.climb, &ag.slope);
+            else if (o.rfind("fog=", 0) == 0) {  // fog=near,far[,r,g,b]: the area's own light (its env set's area.trlgt) - Gradation
+                float f[5] = {0, 0, -1, -1, -1};
+                if (std::sscanf(o.c_str() + 4, "%f,%f,%f,%f,%f", &f[0], &f[1], &f[2], &f[3], &f[4]) < 2) { std::fprintf(stderr, "fog=near,far[,r,g,b]\n"); return 1; }
+                lputs.push_back({"Gradation", "Gradation", "DepthGradNear", {f[0]}}), lputs.push_back({"Gradation", "Gradation", "DepthGradFar", {f[1]}});
+                if (f[2] >= 0) lputs.push_back({"Gradation", "Gradation", "DepthGradColor", {f[2], f[3], f[4], 1}});
+                own_env = true;
+            }
+            else if (o.rfind("light=", 0) == 0) {  // light=Group/Param=v[,v,v,v]: any value put into the area's own area.trlgt
+                std::string kv = o.substr(6);
+                size_t sl = kv.find('/'), eq = kv.find('=');
+                if (sl == std::string::npos || eq == std::string::npos || eq < sl) { std::fprintf(stderr, "light=Group/Param=v[,v...]\n"); return 1; }
+                LightPut lp{kv.substr(0, sl), kv.substr(0, sl), kv.substr(sl + 1, eq - sl - 1), {}};
+                for (std::string v = kv.substr(eq + 1); !v.empty();) {
+                    size_t c = v.find(',');
+                    lp.v.push_back((float)std::atof(v.substr(0, c).c_str()));
+                    v = c == std::string::npos ? "" : v.substr(c + 1);
+                }
+                lputs.push_back(lp);
+                own_env = true;
+            }
+            else if (o.rfind("weather=", 0) == 0) {  // weather=Group/Param=m[,m,m,m]: the env set's weather table - every weather's multiplier
+                std::string kv = o.substr(8);
+                size_t sl = kv.find('/'), eq = kv.find('=');
+                if (sl == std::string::npos || eq == std::string::npos) { std::fprintf(stderr, "weather=Group/Param=m[,m,m,m]\n"); return 1; }
+                LightPut lp{kv.substr(0, sl), "", kv.substr(sl + 1, eq - sl - 1), {}};
+                for (std::string v = kv.substr(eq + 1); !v.empty();) {
+                    size_t c = v.find(',');
+                    lp.v.push_back((float)std::atof(v.substr(0, c).c_str()));
+                    v = c == std::string::npos ? "" : v.substr(c + 1);
+                }
+                wmuls.push_back(lp);
+                own_env = true;
+            }
+            else if (o == "env") own_env = true;  // (an env set of its own, unchanged)
+            else if (o.rfind("tiles=", 0) == 0) tile_size = (float)std::atof(o.c_str() + 6);  // (a big map: tiles of that many metres)
+            else if (o.rfind("mover=", 0) == 0) {  // mover=<model.glb>@x,y,z[,axis x|y|z,degrees a second]: a part turning round its pivot
+                PlaMover mv;
+                size_t at = o.find('@');
+                if (at == std::string::npos) { std::fprintf(stderr, "mover=<model.glb>@x,y,z[,axis,speed]\n"); return 1; }
+                mv.file = o.substr(6, at - 6);
+                char axc = 'y';
+                int n = std::sscanf(o.c_str() + at + 1, "%f,%f,%f,%c,%f", &mv.pos[0], &mv.pos[1], &mv.pos[2], &axc, &mv.mm.speed);
+                if (n < 3) { std::fprintf(stderr, "mover=<model.glb>@x,y,z[,axis,speed]\n"); return 1; }
+                mv.mm.axis[0] = axc == 'x', mv.mm.axis[1] = axc == 'y', mv.mm.axis[2] = axc == 'z';
+                movers.push_back(mv);
+            }
             else { std::fprintf(stderr, "what is %s?\n", o.c_str()); return 1; }
         }
-        const std::string copy = "ha_area00_s09", base = "bin/field/model/pack/room_area00_s09.trmdl", model = "room_area00_s09_" + tag;
+        const std::string copy = "ha_area00_s09", base = "bin/field/model/pack/room_area00_s09.trmdl";
         const float door[3] = {9.763f, 1.974f, 9.93f};  // (the studio's way out; the player comes out 2.2 m along +x)
         const float T[3] = {door[0] - ex[0], door[1] - ex[1], door[2] - ex[2]};
         auto fail = [&](const std::string &what) { std::fprintf(stderr, "%s: %s\n", what.c_str(), err.c_str()); return 1; };
@@ -2178,10 +2229,28 @@ int main(int argc, char **argv) {
             msc.prims = std::move(rest);
         }
         InteriorModel im;
-        if (!za_interior_model(g, base, &msc, tag, im, err)) return fail("model");
+        InteriorTextures itx;
+        if (tile_size > 0) {  // (a big map: its triangles cut into tiles, each a model of its own - the game leaves out what's off screen)
+            size_t nt = split_tiles(msc, tile_size, false);
+            itx.group_by_mesh = true;
+            std::printf("  tiles: %.0f m, %zu tiles\n", tile_size, nt);
+        }
+        if (!za_interior_model(g, base, &msc, tag, im, err, nullptr, nullptr, 64, itx)) return fail("model");
         std::printf("%s", im.log.c_str());
         for (auto &[path, data] : im.files)
             if (!g.put_mod_file(base, path, data, err)) return fail(path);
+        std::vector<std::string> mnames;  // (the room's models: one, or one per tile / per 64 materials)
+        {
+            std::vector<std::string> paths;
+            if (!im.groups.empty()) for (auto &[mesh, tp] : im.groups) paths.push_back(tp);
+            else { paths.push_back(im.trmdl); paths.insert(paths.end(), im.more_trmdl.begin(), im.more_trmdl.end()); }
+            for (const std::string &tp : paths) {
+                std::string nm = tp.substr(tp.rfind('/') + 1);
+                mnames.push_back(nm.substr(0, nm.size() - 6));
+            }
+        }
+        if (mnames.empty()) { err = "no model made"; return fail("model"); }
+        const std::string model = mnames[0];
         // 2. its collision (water surfaces - "water..." / attribute_water / attribute_pond - a collision of the water model's own)
         ImportScene sc;
         if (!load_import(colglb == "-" ? glb : colglb, sc, err)) return fail("collision");
@@ -2234,6 +2303,18 @@ int main(int argc, char **argv) {
         HkCol hc;
         Bytes tpl, colfile;
         if (!hkcol_build(tris, mats, false, hc, err) || !hkcol_template(g, tpl, err) || !hkcol_write(hc, tpl, colfile, err)) return fail("collision");
+        // (a model whose row needs a collision but the room's is elsewhere: a small triangle far below - it stops no one)
+        auto pla_stand_in_col = [&](const std::string &mname) {
+            std::vector<ColTri> ct(1);
+            float lo[3] = {-0.1f, -60.f, -0.1f};
+            for (int j = 0; j < 3; j++) for (int q = 0; q < 3; q++) ct[0].p[j][q] = lo[q] + (q == 0 && j == 1 ? 0.2f : 0) + (q == 2 && j == 2 ? 0.2f : 0);
+            HkCol mc;
+            Bytes mcol;
+            std::string cp = "bin/field/model/pack/" + mname + "_col.trcol";
+            if (!hkcol_build(ct, {"attribute_wood"}, false, mc, err) || !hkcol_write(mc, tpl, mcol, err)) return false;
+            g.names().add(cp), g.refresh_names();
+            return g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", cp, mcol, err);
+        };
         std::string colpath = "bin/field/model/pack/" + model + "_col.trcol";
         g.names().add(colpath), g.refresh_names();
         if (!g.put_mod_file("bin/field/model/pack/room_area00_s09_col.trcol", colpath, colfile, err)) return fail(colpath);
@@ -2242,8 +2323,14 @@ int main(int argc, char **argv) {
         Bytes tab;
         std::string log;
         int fi = g.find(kPlaModelTable);
-        if (!pla_model_add(g, model, "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("model row");
-        std::printf("%s", log.c_str());
+        for (size_t mi = 0; mi < mnames.size(); mi++) {  // (a row each; the room's collision is the first's, the others get a stand-in)
+            log.clear();
+            fi = g.find(kPlaModelTable);
+            if (!pla_model_add(g, mnames[mi], "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("model row");
+            if (mi == 0 || mnames.size() < 4) std::printf("%s", log.c_str());
+            if (mi && !pla_stand_in_col(mnames[mi])) return fail("tile collision");
+        }
+        if (mnames.size() > 1) std::printf("  %zu models (rows, placements; collision on the first)\n", mnames.size());
         std::string pdir = "bin/field/param/placement/" + area + "/", sdir = "bin/field/param/placement/" + copy + "/";
         // 5. the water: a model of its own over a game water model (water_model: its Water material, the textures copied into the
         // studio's pack), its row (a copy of that model's), its collision (attribute_water) and a second bg_parts entry
@@ -2289,16 +2376,85 @@ int main(int argc, char **argv) {
         Bytes bp;
         std::vector<PlaBgPart> parts(1);
         parts[0].keep = 0, parts[0].model = model, std::memcpy(parts[0].pos, T, 12);
+        for (size_t mi = 1; mi < mnames.size(); mi++) { PlaBgPart tp = parts[0]; tp.model = mnames[mi]; parts.push_back(tp); }
         if (!wname.empty()) {
             parts.push_back(parts[0]);  // (a copy of the room's entry: the studio's others are its photo screens and chair, made
             // only with their events)
             parts[1].model = wname, parts[1].water = true;
+        }
+        // 6. moving parts: a model each imported over Jubilife's water wheel (objects_area00_riverside04: skinned, every vertex on its
+        // "jointroot"), its skeleton beside it, a motion set of its own (the wheel's .tracn / .tracp / .tracr / .tracs / .tracl copied,
+        // pointed at a generated .tranm turning jointroot), its model row (a copy of the wheel's: the row's .tracn names the set - the
+        // game plays it, as the wheel's) and a bg_parts entry at its pivot
+        for (size_t i = 0; i < movers.size(); i++) {
+            const std::string wheel = "bin/field/model/pack/objects_area00_riverside04.trmdl";
+            ImportScene mvs;
+            if (!load_fbx_or_import(movers[i].file, mvs, err)) return fail("mover");
+            for (ImportPrim &pr : mvs.prims) {
+                size_t nv = pr.verts();
+                pr.joints.assign(nv * 4, 0), pr.weights.assign(nv * 4, 0.f);
+                for (size_t v = 0; v < nv; v++) pr.weights[v * 4] = 1;
+                pr.skin_joints = {"jointroot"};
+            }
+            InteriorModel mvm;
+            std::string mtag = tag + "_mv" + std::to_string(i + 1);
+            if (!za_interior_model(g, wheel, &mvs, mtag, mvm, err)) return fail("mover");
+            for (auto &[path, data] : mvm.files)  // (into the area's own model pack, the studio's)
+                if (!g.put_mod_file(base, path, data, err)) return fail(path);
+            std::string mname = mvm.trmdl.substr(mvm.trmdl.rfind('/') + 1);
+            mname = mname.substr(0, mname.size() - 6);
+            {
+                Bytes sk;
+                int sfi = g.find(fnv1a64("bin/field/model/pack/objects_area00_riverside04.trskl"));
+                if (sfi < 0 || !g.read_original(g.files()[(size_t)sfi], sk, err) ||
+                    !g.put_mod_file(base, "bin/field/model/pack/objects_area00_riverside04.trskl", sk, err)) return fail("mover skeleton");
+            }
+            std::vector<std::pair<std::string, Bytes>> af;
+            if (!za_mover_files(g, "bin/field/model/pack/", mname, movers[i].mm, af, err, &kPlaMoverBase)) return fail("mover");
+            for (auto &[path, data] : af) {
+                g.names().add(path), g.refresh_names();
+                if (!g.put_mod_file("bin/field/model/pack/objects_area00_riverside04.tracn", path, data, err)) return fail(path);
+            }
+            if (!pla_stand_in_col(mname)) return fail("mover collision");  // (it doesn't stop anyone; the room's collision stays as it is)
+            log.clear();
+            fi = g.find(kPlaModelTable);
+            if (!pla_model_add(g, mname, "objects_area00_riverside04", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err))
+                return fail("mover model row");
+            std::printf("%s", log.c_str());
+            PlaBgPart mp = parts[0];
+            mp.model = mname, mp.water = false;
+            for (int q = 0; q < 3; q++) mp.pos[q] = T[q] + movers[i].pos[q];
+            parts.push_back(mp);
+            std::printf("  mover %s: turning %.1f degrees a second round its pivot at %.2f %.2f %.2f\n", mname.c_str(), movers[i].mm.speed,
+                        mp.pos[0], mp.pos[1], mp.pos[2]);
         }
         if (!pla_bg_parts(g, sdir + "bg_parts/bg_parts.bin", parts, bp, err)) return fail("bg_parts");
         g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
         if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
         std::printf("  %s: %s%s at %.2f %.2f %.2f\n", (pdir + "bg_parts/bg_parts.bin").c_str(), model.c_str(), wname.empty() ? "" : (" + " + wname).c_str(), T[0], T[1], T[2]);
         std::map<int, std::string> fields = {{11, pdir + "bg_parts/bg_parts.bin"}, {19, "bin/field/terrain/" + area + "/navmesh/navmesh.trnm"}};
+        // 7. its own light (an env set: bin/field/env/<set>/ area.trlgt, light_weather_table.bin, probes - in light.gfpak, named by the
+        // area row's field 21; the game lays area.trlgt over env/common/common.trlgt, the time of day's): the studio's set copied,
+        // values put into its area.trlgt (fog=, light=), its weather table's multipliers set for every weather (weather=)
+        if (own_env) {
+            std::string from = "bin/field/env/" + copy + "/", to = "bin/field/env/" + area + "/";
+            for (const char *f : {"area.trlgt", "light_weather_table.bin", "probemain_diffuse.bntx", "probemain_specular.bntx"}) {
+                Bytes eb;
+                int efi = g.find(fnv1a64(from + f));
+                if (efi < 0 || !g.read_original(g.files()[(size_t)efi], eb, err)) { if (err.empty()) err = "no " + from + f; return fail("env set"); }
+                if (!std::strcmp(f, "area.trlgt") && !lputs.empty() && !za_light_put(eb, lputs, err)) return fail("env set light");
+                if (!std::strcmp(f, "light_weather_table.bin"))
+                    for (const LightPut &w : wmuls) {
+                        int n = pla_weather_mul(eb, w.group, w.param, w.v);
+                        if (n <= 0) { err = w.group + "/" + w.param + ": not in the weather table"; return fail("env set weather"); }
+                        std::printf("  weather table %s/%s: %d values\n", w.group.c_str(), w.param.c_str(), n);
+                    }
+                g.names().add(to + f), g.refresh_names();
+                if (!g.put_mod_file(from + f, to + f, eb, err)) return fail(to + f);
+            }
+            fields[21] = area;
+            std::printf("  env set %s (a copy of %s's)%s\n", to.c_str(), copy.c_str(), lputs.empty() ? "" : (", " + std::to_string(lputs.size()) + " values put").c_str());
+        }
         // (the studio's own people, photo spots, events, cameras and limit walls left out: empty files of the area's own)
         for (auto &[f, rel] : kPlaEmptied) {
             Bytes eb;
@@ -2384,6 +2540,72 @@ int main(int argc, char **argv) {
         if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
         std::printf("%s  %s: its navmesh (%s), %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), navrect_only ? "one rectangle" : "generated",
                     flo[0], fhi[0], flo[2], fhi[2], area.c_str());
+    } else if ((cmd == "plaplace" && argc - a > 7) || (cmd == "plaitem" && argc - a > 3)) {
+        // --mod <dir> plaplace <area> <kind> <copy of | -> <new name> x y z [yaw] [from=<area>] [item=<n>]: an Arceus placement of any
+        // kind the editor knows (formats/pla_areas.h pla_place_kind: item, search_item, landmark_item, mkrg, unnn, balloon,
+        // ai_target, emitter, bg_parts, wormhole) - a copy of one of the area's own entries ("-": its first), renamed and moved.
+        // --mod <dir> plaitem <area> <item>@x,y,z[,yaw]... [copy=<entry>] [from=<area>] [tag=<name>]: item spots giving those items
+        // (an item object row for the item: the game's, or one of its own)
+        if (g.kind() != GameKind::Arceus) { std::fprintf(stderr, "%s: Arceus only (Z-A: itemadd)\n", cmd.c_str()); return 1; }
+        g.names().load_list(names_default_pla());
+        g.refresh_names();
+        const std::string area = argv[a + 2];
+        std::vector<PlaPlaceSpec> specs;
+        std::string from, copy, tag = "lz";
+        bool new_items = false;
+        auto opt = [&](const std::string &o) {
+            if (o.rfind("from=", 0) == 0) return from = o.substr(5), true;
+            if (o.rfind("copy=", 0) == 0) return copy = o.substr(5), true;
+            if (o.rfind("tag=", 0) == 0) return tag = o.substr(4), true;
+            if (o == "new_items=1") return new_items = true, true;
+            return false;
+        };
+        Bytes itab;
+        std::string log;
+        int item = 0;
+        if (cmd == "plaplace") {
+            PlaPlaceSpec p;
+            p.kind = argv[a + 3], p.copy_of = std::string(argv[a + 4]) == "-" ? "" : argv[a + 4], p.name = argv[a + 5];
+            for (int k = 0; k < 3; k++) p.pos[k] = (float)std::atof(argv[a + 6 + k]);
+            for (int k = a + 9; k < argc; k++) {
+                std::string o = argv[k];
+                if (opt(o)) continue;
+                if (o.rfind("item=", 0) == 0) { item = std::atoi(o.c_str() + 5); continue; }
+                p.yaw = (float)std::atof(o.c_str()), p.has_yaw = true;
+            }
+            p.from = from;
+            specs.push_back(p);
+        } else {
+            for (int k = a + 3; k < argc; k++) {
+                std::string o = argv[k];
+                if (opt(o)) continue;
+                PlaPlaceSpec p;
+                p.kind = "item";
+                int it;
+                int n = std::sscanf(o.c_str(), "%d@%f,%f,%f,%f", &it, &p.pos[0], &p.pos[1], &p.pos[2], &p.yaw);
+                if (n < 4) { std::fprintf(stderr, "what is %s? (<item>@x,y,z[,yaw])\n", o.c_str()); return 1; }
+                p.has_yaw = n == 5, p.item_object = (uint64_t)it;  // (the item for now: its object below)
+                specs.push_back(p);
+            }
+            for (size_t i = 0; i < specs.size(); i++) specs[i].copy_of = copy, specs[i].from = from, specs[i].name = tag + "_" + std::to_string(i + 1);
+        }
+        if (cmd == "plaplace" && item) specs[0].item_object = (uint64_t)item;
+        for (PlaPlaceSpec &p : specs)
+            if (p.item_object) {  // (an item: the item object row that gives it)
+                uint64_t key;
+                Bytes t2;
+                if (!pla_item_object(g, (int)p.item_object, key, t2, log, err, new_items)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+                if (!t2.empty()) {
+                    int fi = g.find(kPlaItemObjects);
+                    if (fi < 0 || !g.write_mod(g.files()[(size_t)fi], t2, err)) { std::fprintf(stderr, "item objects: %s\n", err.c_str()); return 1; }
+                }
+                p.item_object = key;
+            }
+        Bytes out;
+        std::string path = "bin/field/param/placement/" + area + "/" + specs[0].kind + "/" + specs[0].kind + ".bin";
+        g.names().add(path), g.refresh_names();
+        if (!pla_place_add(g, area, specs, out, log, err) || !g.put_mod_file(path, path, out, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        std::printf("%s  %s (%zu bytes)\n", log.c_str(), path.c_str(), out.size());
     } else if (cmd == "plaempty" && argc - a > 3) {  // --mod <dir> plaempty <new path> <copy of>: an empty placement file (copy_of's
         // list left empty), into the mod beside copy_of
         Bytes out;
