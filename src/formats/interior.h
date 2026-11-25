@@ -203,6 +203,11 @@ std::string za_item_object(const std::string &map, size_t i);
 std::string za_pokemon_object(const std::string &map, size_t i);  // ("spn_lz_<map>_<i>")  // ("itb_lz_<map>_<i>")
 bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<std::string, Bytes>> &files, std::string &log, std::string &err);
 // a door added to a map's door scene (a copy of one of its doors, `copy_of`): the scene's new bytes
+// Item balls in any map (the open world too): copies of the game's item ball spawner point put into scene_path (e.g. Lumiose's
+// t1_map_change_gimmick scene, always loaded with the city) - named itb_lz_<tag>_<n>, made again with the same tag -, and their
+// rows: a spawner, its spot in the item balls' transform table, the item's one-item table. out: the scene written again.
+bool za_add_items(Game &g, const std::string &scene_path, const std::string &tag, const std::vector<InteriorItem> &items, Bytes &out,
+                  std::string &log, std::string &err);
 bool za_add_door(Game &g, const std::string &scene_path, const std::string &copy_of, const InteriorDoor &d, Bytes &out, std::string &log,
                  std::string &err);
 

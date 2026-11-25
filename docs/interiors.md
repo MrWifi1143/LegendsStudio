@@ -388,6 +388,15 @@ of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" 
 - Outdoor maps (`lightFile` empty, weather_table_main): the weather's cloud shadows still pass over a baked map, and the
   outdoor exposure is brighter than a room's - bake outdoor maps at about half the light.
 
+## Items in the open world (Z-A)
+
+`--mod <dir> itemadd <tag> <item>@x,y,z[,yaw]... [scene=<.trscn>]` puts the game's item balls anywhere, not only in new rooms
+(formats/interior.h `za_add_items`): copies of the item ball spawner point (`itb_lz_<tag>_<n>`) in a scene loaded with the map -
+Lumiose's `t1_map_change_gimmick` by default - with the same rows a room's balls get (spawner, transform, the item's one-item
+table; a new table for an item none gives alone). Running it again with the same tag makes that set again. The runtime merges
+the scene's top-level entries and the rows by id, so several such mods work together. Checked in game: three balls in a
+Lumiose square, the Master Ball picked up ("Master Ball x1", `testout/maps2/za-items/`).
+
 ## Arceus interiors
 
 Arceus has no scene files: an area is a row of the area table, a door a row of the door table (both in

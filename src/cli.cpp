@@ -3292,6 +3292,30 @@ int main(int argc, char **argv) {
             if (!g.put_mod_file(path, path, data, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
             std::printf("  %s (%zu bytes)\n", path.c_str(), data.size());
         }
+    } else if (cmd == "itemadd" && argc - a > 3) {  // --mod <dir> itemadd <tag> <item>@x,y,z[,yaw]... [scene=<.trscn>]: item balls lying
+        // anywhere (Z-A: the open world too; formats/interior.h za_add_items) - by default in Lumiose's map change gimmick scene,
+        // always loaded with the city. The same tag again makes that set again.
+        if (g.kind() != GameKind::ZA) { std::fprintf(stderr, "itemadd: Z-A (Arceus: plaitem)\n"); return 1; }
+        std::string scene = "world/ik_scene/field/area/t1/sub_scene/t1_gimmick/t1_map_change_gimmick_/t1_map_change_gimmick_0.trscn";
+        std::vector<InteriorItem> items;
+        for (int k = a + 3; k < argc; k++) {
+            std::string o = argv[k];
+            if (o.rfind("scene=", 0) == 0) { scene = o.substr(6); continue; }
+            InteriorItem it;
+            if (std::sscanf(o.c_str(), "%d@%f,%f,%f,%f", &it.item, &it.pos[0], &it.pos[1], &it.pos[2], &it.yaw) < 4) {
+                std::fprintf(stderr, "what is %s? (<item>@x,y,z[,yaw])\n", o.c_str());
+                return 1;
+            }
+            items.push_back(it);
+        }
+        Bytes out;
+        std::string log;
+        g.names().add(scene), g.refresh_names();
+        if (!za_add_items(g, scene, argv[a + 2], items, out, log, err) || !g.put_mod_file(scene, scene, out, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        std::printf("%s  %s (%zu bytes)\n", log.c_str(), scene.c_str(), out.size());
     } else if (cmd == "interiordoor" && argc - a > 10) {  // --mod <dir> interiordoor <door scene> <copy of> <name> x y z yaw <to map> <to door> [open close]:
         // a map change door added to a map's door scene (Lumiose: t1's t1_map_change_gimmick)
         InteriorDoor d;

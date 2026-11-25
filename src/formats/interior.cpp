@@ -998,6 +998,8 @@ static const char *kNpcPlaces = "world/ik_data/field/spawner_transform_data/plac
 static const char *kItemPlaces = "world/ik_data/field/spawner_transform_data/itemball_spawner_transform/itemball_spawner_transform/itemball_spawner_transform_array.bin";
 static const char *kItemTables = "world/ik_data/field/item_ball/item_ball_item_data/item_ball_item_data/item_ball_item_data_array.bin";
 std::string za_item_object(const std::string &map, size_t i) { return "itb_lz_" + map + "_" + std::to_string(i + 1); }
+static bool item_ball_objects(Game &g, const std::vector<InteriorItem> &items, const std::function<std::string(size_t)> &name,
+                              std::vector<SceneNode> &out, std::string &err);
 static const char *kPokeScene = "world/ik_scene/field/area/t2/sub_scene/t2_gimmick/t2_pokemon_spawner_/t2_pokemon_spawner_0.trscn";
 static const char *kPokeObject = "spn_d01_01_001";
 static const char *kPokeSpawners = "world/ik_data/field/pokemon_spawner/pokemon_spawner_data/pokemon_spawner_data_array.bin";
@@ -1133,25 +1135,7 @@ bool za_interior_scenes(Game &g, const InteriorSpec &s, std::vector<std::pair<st
         if (!make_door(more, d, err)) return false;
         gim.entries.push_back(std::move(more));
     }
-    if (!s.items.empty()) {  // (item balls: copies of one of Lumiose Jaune's interiors' spawner points)
-        SceneTree is;
-        if (!read_scene(g, kItemScene, is, err)) return false;
-        SceneNode *isrc = find_named(is.entries, "trinity_ObjectTemplate", kItemObject);
-        if (!isrc) { err = std::string("no ") + kItemObject; return false; }
-        for (size_t i = 0; i < s.items.size(); i++) {
-            SceneNode n = *isrc;
-            std::string nm = za_item_object(s.map, i);
-            Bytes so = get_vec(n.data, {5});
-            float rot[3] = {0, s.items[i].yaw * 3.14159265f / 180.f, 0};
-            if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
-                !set_floats(so, {1, 2}, s.items[i].pos, 3) || !set_vec(n.data, {5}, so)) {
-                err = "the item ball can't be placed";
-                return false;
-            }
-            n.id = fnv1a64("lz_item_" + nm);
-            gim.entries.push_back(std::move(n));
-        }
-    }
+    if (!s.items.empty() && !item_ball_objects(g, s.items, [&](size_t i) { return za_item_object(s.map, i); }, gim.entries, err)) return false;
     if (!s.pokemon.empty()) {  // (wild Pokemon: copies of a sewers spawner box)
         SceneTree ps;
         if (!read_scene(g, kPokeScene, ps, err)) return false;
@@ -1974,6 +1958,87 @@ bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, co
                       {std::string(kMoverMotion) + ".tranm", stem + ".tranm"}});
         files.emplace_back(dir + stem + ext, std::move(b));
     }
+    return true;
+}
+
+// Item balls' table rows (za_room_build, za_add_items): per ball a spawner row (a copy of the template's, always there) naming
+// its scene object, a row in the item balls' transform table (where it lies), and the item's own one-item table (found, or a
+// copy of the Poke Ball's)
+static bool item_ball_rows(Game &g, const std::vector<InteriorItem> &items, const std::function<std::string(size_t)> &name, std::string &log,
+                           std::string &err) {
+    DbTable sps, tabs, tfs;
+    tfs.key = "Name";
+    if (!sps.load(g, kItemSpawners, err) || !tabs.load(g, kItemTables, err) || !tfs.load(g, kItemPlaces, err)) return false;
+    for (size_t i = 0; i < items.size(); i++) {
+        std::string obj = name(i), tid;
+        char want[16];
+        std::snprintf(want, sizeof want, "%d", items[i].item);
+        for (size_t v = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v)); v++)  // (a table that gives just that item)
+            for (size_t r = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v) + "/root/" + std::to_string(r)); r++) {
+                std::string p = "values/" + std::to_string(v) + "/root/" + std::to_string(r);
+                const fb::DVal *l = tabs.doc.at(p + "/itemLotteryDataList");
+                if (l && l->items.size() == 1 && tabs.doc.get_string(p + "/itemLotteryDataList/0/itemId") == want) tid = tabs.doc.get_string(p + "/id");
+            }
+        if (tid.empty()) {  // (none: one of its own, a copy of the Poke Ball's)
+            std::string p = tabs.copy_row("field_item_ball_0004", "field_item_ball_lz" + std::string(want));
+            if (p.empty() || !tabs.doc.set_string(p + "/itemLotteryDataList/0/itemId", want)) { err = "the item's table can't be made"; return false; }
+            tid = "field_item_ball_lz" + std::string(want);
+            if (!tabs.save(g, err)) return false;
+        }
+        std::string p = sps.copy_row("id_" + std::string(kItemObject), "id_" + obj);
+        if (p.empty()) { err = "the item ball's spawner row can't be copied"; return false; }
+        sps.doc.set_string(p + "/tableInfoList/0/tableId", tid);
+        sps.doc.set_string(p + "/appearanceSpawnerObjectInfoList/0/objectName", obj);
+        // (its place in the item balls' transform table too, as the game's own interiors have it)
+        std::string tp = tfs.copy_row(kItemObject, obj);
+        if (tp.empty()) { err = "the item ball's transform row"; return false; }
+        const char *ax[3] = {"X", "Y", "Z"};
+        for (int k = 0; k < 3; k++) {
+            tfs.doc.set_scalar(tp + "/Position/" + ax[k], std::to_string(items[i].pos[k]));
+            tfs.doc.set_scalar(tp + "/Rotation/" + ax[k], k == 1 ? std::to_string(items[i].yaw) : "0");
+        }
+        log += "  item ball " + obj + ": item " + want + " (" + tid + ")\n";
+    }
+    return sps.save(g, err) && tfs.save(g, err);
+}
+
+// Item balls' scene objects: copies of one of Lumiose Jaune's interiors' spawner points, named name(i), lying at their spots
+static bool item_ball_objects(Game &g, const std::vector<InteriorItem> &items, const std::function<std::string(size_t)> &name,
+                              std::vector<SceneNode> &out, std::string &err) {
+    SceneTree is;
+    if (!read_scene(g, kItemScene, is, err)) return false;
+    SceneNode *isrc = find_named(is.entries, "trinity_ObjectTemplate", kItemObject);
+    if (!isrc) { err = std::string("no ") + kItemObject; return false; }
+    for (size_t i = 0; i < items.size(); i++) {
+        SceneNode n = *isrc;
+        std::string nm = name(i);
+        Bytes so = get_vec(n.data, {5});
+        float rot[3] = {0, items[i].yaw * 3.14159265f / 180.f, 0};
+        if (!nested_set_string(n.data, 0, nm) || so.empty() || !nested_set_string(so, 0, nm) || !set_floats(so, {1, 1}, rot, 3) ||
+            !set_floats(so, {1, 2}, items[i].pos, 3) || !set_vec(n.data, {5}, so)) {
+            err = "the item ball can't be placed";
+            return false;
+        }
+        n.id = fnv1a64("lz_item_" + nm);
+        out.push_back(std::move(n));
+    }
+    return true;
+}
+
+bool za_add_items(Game &g, const std::string &scene_path, const std::string &tag, const std::vector<InteriorItem> &items, Bytes &out,
+                  std::string &log, std::string &err) {
+    SceneTree t;
+    if (!read_scene(g, scene_path, t, err)) return false;
+    auto name = [&](size_t i) { return "itb_lz_" + tag + "_" + std::to_string(i + 1); };
+    std::set<uint64_t> ours;  // (made again: this tag's older balls out)
+    for (size_t i = 0; i < 4096; i++) ours.insert(fnv1a64("lz_item_" + name(i)));
+    for (size_t i = 0; i < t.entries.size(); i++)
+        if (ours.count(t.entries[i].id)) t.entries.erase(t.entries.begin() + (long)i--);
+    std::vector<SceneNode> objs;
+    if (!item_ball_objects(g, items, name, objs, err)) return false;
+    for (SceneNode &n : objs) t.entries.push_back(std::move(n));
+    if (!item_ball_rows(g, items, name, log, err)) return false;
+    out = t.write();
     return true;
 }
 
@@ -3091,44 +3156,7 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         if (!nd.save(g, err) || !messages().save(g, err) || !ntf.save(g, err)) return false;
     }
     // ---- its item balls: a spawner row each (a copy of the template's, always there), its table: the item's own one-item table
-    if (!sp.items.empty()) {
-        DbTable sps, tabs, tfs;
-        tfs.key = "Name";
-        if (!sps.load(g, kItemSpawners, err) || !tabs.load(g, kItemTables, err) || !tfs.load(g, kItemPlaces, err)) return false;
-        for (size_t i = 0; i < sp.items.size(); i++) {
-            std::string obj = za_item_object(sp.map, i), tid;
-            char want[16];
-            std::snprintf(want, sizeof want, "%d", sp.items[i].item);
-            for (size_t v = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v)); v++)  // (a table that gives just that item)
-                for (size_t r = 0; tid.empty() && tabs.doc.at("values/" + std::to_string(v) + "/root/" + std::to_string(r)); r++) {
-                    std::string p = "values/" + std::to_string(v) + "/root/" + std::to_string(r);
-                    const fb::DVal *l = tabs.doc.at(p + "/itemLotteryDataList");
-                    if (l && l->items.size() == 1 && tabs.doc.get_string(p + "/itemLotteryDataList/0/itemId") == want) tid = tabs.doc.get_string(p + "/id");
-                }
-            if (tid.empty()) {  // (none: one of its own, a copy of the Poke Ball's)
-                std::string p = tabs.copy_row("field_item_ball_0004", "field_item_ball_lz" + std::string(want));
-                if (p.empty() || !tabs.doc.set_string(p + "/itemLotteryDataList/0/itemId", want)) { err = "the item's table can't be made"; return false; }
-                tid = "field_item_ball_lz" + std::string(want);
-                if (!tabs.save(g, err)) return false;
-            }
-            std::string p = sps.copy_row("id_" + std::string(kItemObject), "id_" + obj);
-            if (p.empty()) { err = "the item ball's spawner row can't be copied"; return false; }
-            sps.doc.set_string(p + "/tableInfoList/0/tableId", tid);
-            sps.doc.set_string(p + "/appearanceSpawnerObjectInfoList/0/objectName", obj);
-            // (its place in the item balls' transform table too, as the game's own interiors have it)
-            std::string tp = tfs.copy_row(kItemObject, obj);
-            if (tp.empty()) { err = "the item ball's transform row"; return false; }
-            fb::DVal *pv = tfs.doc.at(tp + "/Position"), *rv = tfs.doc.at(tp + "/Rotation");
-            const char *ax[3] = {"X", "Y", "Z"};
-            for (int k = 0; k < 3; k++) {
-                tfs.doc.set_scalar(tp + "/Position/" + ax[k], std::to_string(sp.items[i].pos[k]));
-                tfs.doc.set_scalar(tp + "/Rotation/" + ax[k], k == 1 ? std::to_string(sp.items[i].yaw) : "0");
-            }
-            (void)pv, (void)rv;
-            log += "  item ball " + obj + ": item " + want + " (" + tid + ")\n";
-        }
-        if (!sps.save(g, err) || !tfs.save(g, err)) return false;
-    }
+    if (!sp.items.empty() && !item_ball_rows(g, sp.items, [&](size_t i) { return za_item_object(sp.map, i); }, log, err)) return false;
     // ---- wild Pokemon: a spawner row each (a copy of the sewers', its Pokemon made here: createScenePath "./"), an encounter row each
     if (!sp.pokemon.empty()) {
         DbTable sps, ect;
