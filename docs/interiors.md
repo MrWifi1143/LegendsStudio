@@ -228,6 +228,54 @@ cloudy -> `light/offset/offset_cloudy`, rain, storm, mist, clear_sunny, rainbow)
   light-mapped ground (on top of the bake), drawn within 35 m of the camera. `lightset <in.trlgt> <out.trlgt> Group/Param=v...
   point/<name>=x,y,z,r,g,b,intensity,range` (CLI) puts values / point lights into a light file for quick tests.
 
+## A sky of its own (pictures: GMod skies, panoramas, cubemaps)
+
+    "skybox": {"faces": {"rt": "sky/rt.png", "lf": "sky/lf.png", "ft": "sky/ft.png", "bk": "sky/bk.png", "up": "sky/up.png", "dn": ""},
+               "brightness": 1, "saturation": 1, "yaw": 0}
+    "skybox": {"image": "panorama.hdr", "exposure": 0.8}
+    "skybox": {"faces": ["px.png", "nx.png", "py.png", "ny.png", "pz.png", "nz.png"]}
+
+How the games draw their sky: Z-A - `field/model/env/sky/sky1/sky1.trmdl` (`"sky": true`), a 4.5 km sphere with the SkySimple
+shader: zenith / horizon colours, two cloud layers, sun, moon and stars from the light files' `Sky` values by the time of day - no
+picture slot. Arceus - no model at all: a full-screen pass (`system_resource/gfx2/shader/env/system/ha_sky.bnsh`) with each env
+set's cloud0 / cloud1 / moon / star pictures. So a picture sky is a model of its own: the six faces (or a panorama, resampled) put
+into ONE atlas picture (3 x 2 cells, each with an 8-pixel border taken from its neighbours by direction - no seams through
+filtering and mips) on a sphere round the map (the cube's faces, 16 x 16 quads each, pushed out to radius `distance`: default
+past the model's farthest point, at least 1500 m, at most 4400; centred on the model's middle), turned inward. Not a box: the
+game's far plane is between 5.1 and 6.1 km (a 5.5 km box lost its far faces in game) and a box's corners are 1.7x out. A 3D
+skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 km) is cut by the sky there:
+
+- Z-A: a copy of the game's **Unlit** material (ik_chara ob0005 `tower_crystal_in_mat`: colour x BaseColor x EmissionIntensity -
+  no light, no shadow). The game's sky model is left out (`"game_sky": true` keeps it behind). Calibrated on a grey-ramp panorama by day: the game's
+  tone curve made mid greys 1.33x brighter and paled bright blues, so `brightness` 1 = EmissionIntensity 0.72 and `saturation` 1 =
+  1.35x before it - the picture's colours on screen (gm_construct's zenith 136 193 255 -> 128 205 244). The darkest greys stay a
+  little darker (the curve's toe). Tried and dropped: the Effect shader (light shaft glow) came out white; `"render": "Blend"` changed
+  nothing.
+- Arceus: its Unlit shader is only on Pokemon, and a field model with that material crashed the area's loading (SIGSEGV in
+  f_7002a31604 setting the models up). The sky is a black **Standard** material (Jubilife's `objects_area00_house03_04`) whose
+  picture is its emission (`"material": "emission"`), no shadows; a model row of its own (a copy of the room's) and a bg_parts entry.
+  Its brightness at 1: mid greys ~0.85x, bright colours a little brighter (grey-ramp panorama, fog off) - left at 1.
+- Fog: the box stands in the game's fog like the map does. The master light's (Lumiose's haze, FogIntensity 0.8 past ~700-900 m)
+  left Harvest Hollow's sky box mostly fog colour; Arceus's photo studio set the same. `"fog"`: `"auto"` (default) turns the
+  game's fog off when the room has no fog of its own (Z-A: Fog/FogIntensity and HeightFogIntensity 0 in its light file; Arceus:
+  the time table's Gradation/DepthGradColor alpha 0 - it's the gradation's strength: the studio set's left the sky a flat teal at
+  420 m and 1500 m alike, near / far pushed to 20 / 40 km changed nothing) - as a GMod map without env_fog_controller has none; `"keep"` keeps it (a hazy sky);
+  `"off"` always. A room fog of its own (atmosphere fog / Arceus fog=) fogs the sky too, as far as the box is.
+- The picture doesn't follow the time of day: with `"time": "clock"` the map's light, fog and shadows still turn to night under
+  a daylight picture - give such maps a fixed time, or a night picture.
+- Faces: a face is the view from the middle looking that way, not mirrored. GMod / Source names rt (+x, east), lf (-x), bk (-z,
+  north), ft (+z), up (top edge west), dn (top edge east) - gmod2studio's frame; Quake's st_to_vec drawn with its skytexorder, lf
+  and bk swapped from its table (checked on HL2's skies: every edge meets its neighbour's). OpenGL cubemap faces (what exporters
+  write; also right left top bottom front back): px +x, nx -x, pz -z (front, north), nz +z, py up (top edge south), ny down. A
+  face left out or "" is black. Panorama (2:1 equirectangular): its middle looks north (-z), east at three quarters.
+- Pictures: PNG (sRGB) or Radiance .hdr (linear; `exposure` scales it before it's clamped to 1). Colours pushed past 1 by
+  saturation are kept by storing the atlas darker and the material's intensity higher (the log's "stored / x").
+- `size`: a face's pixels in the atlas (1024: a 3120 x 2080 BC7 picture, ~6 MB). `yaw`: turns the sky (east toward south).
+- `material`: Z-A `unlit` (default; `standard` = a lit copy, research), Arceus `emission` (default).
+- CLI: `room` builds it; `skypano <room.json> <out.png> [width] [atlas.png]` - the sky as the box will show it, as a panorama
+  (north in the middle), and the atlas the game gets. Room Builder (both games): "Own sky (a picture)" - panorama or six faces
+  (GMod or cubemap names), brightness, turn, distance, saturation, HDR exposure, a live panorama preview.
+
 ## Moving parts and the game's effects
 
 - `"movers": [{"model": "<glb>", "pos": [pivot], "spin": {"axis": [0, 1, 0], "speed": degrees a second}}]` (or `"swing":

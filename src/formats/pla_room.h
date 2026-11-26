@@ -31,6 +31,8 @@ struct PlaInteriorSpec {
     NavAgent agent;
     std::string navobj;
     PlaBeam beam;
+    Json skybox;                                 // (a sky of the area's own: the room file's "skybox", formats/skybox.h)
+    std::string sky_dir;                         // (where its pictures' relative paths start)
 };
 // the room is moved so that its exit lands on the studio's way out: offset = (that spot) - exit (T, for placements inside it)
 void pla_interior_offset(const PlaInteriorSpec &sp, float T[3]);

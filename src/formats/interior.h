@@ -57,6 +57,7 @@ struct InteriorTextures {
     int distance_dither = -1;  // (EnableDistanceDither set on every material: 1 fades a model out by dithering near its culling distance)
     std::set<int> exact_images;  // (pictures kept at their size and left out of budget_mb: atlases, mapatlas.h - sized by their own share)
     std::map<std::string, int> ao_pic;  // (material -> picture for its AOMap - Arceus's baked light: pla_bake_room; else plain white)
+    std::set<std::string> emissive_pic;  // (materials whose picture is their light, not their colour: EmissionColorMap; base colour black)
 };
 // Arceus light baking: the game's rooms have no light maps - their light and shadow is painted into each material's AO map, on the
 // same UVs as its colour (room_area00_s09_01_ao.bntx). The room is baked (light_bake: the light map atlas as uv1), then becomes
@@ -261,6 +262,9 @@ std::vector<std::string> za_area_values(Game &g, const std::string &what, std::s
 // into the mod. `dir`: where the file's relative paths start. log: what was made.
 struct Json;
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err);
+// A room's own sky (its "skybox": formats/skybox.h): the box model round the map's bounds lo..hi, its files in im (out_dir)
+bool za_sky_model(Game &g, const Json &skybox, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
+                  const float lo[3], const float hi[3], InteriorModel &im, std::string &log, std::string &err);
 
 // A walkable floor's navigation mesh (Z-A .trnm: Havok hkaiNavMesh in a tagfile container): the game's one-face arena navmesh
 // (t1_battle1's: a convex 29-gon) with its vertices moved onto a rounded rectangle lo..hi (x, z) at height y - and every
