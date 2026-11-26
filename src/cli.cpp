@@ -2149,6 +2149,7 @@ int main(int argc, char **argv) {
         std::vector<PlaMover> movers;
         std::vector<LightPut> lputs, wmuls, tsets;
         bool own_env = false;
+        PlaBeam beam;  // (glTF materials lz_beam...: light beams - pla_beam_prepare)
         float tile_size = 0;
         std::string bake_file;
         bool navrect_only = false, stair_ramps = true;
@@ -2218,6 +2219,12 @@ int main(int argc, char **argv) {
                 own_env = true;
             }
             else if (o == "env") own_env = true;  // (an env set of its own, unchanged)
+            else if (o.rfind("beam=", 0) == 0) {  // beam=r,g,b[,glow[,opacity]]: the lz_beam... materials' colour, glow, see-through
+                if (std::sscanf(o.c_str() + 5, "%f,%f,%f,%f,%f", &beam.color[0], &beam.color[1], &beam.color[2], &beam.glow, &beam.opacity) < 3) {
+                    std::fprintf(stderr, "beam=r,g,b[,glow[,opacity]]\n");
+                    return 1;
+                }
+            }
             else if (o.rfind("tiles=", 0) == 0) tile_size = (float)std::atof(o.c_str() + 6);  // (a big map: tiles of that many metres)
             else if (o.rfind("bake=", 0) == 0) bake_file = o.substr(5);  // (bake=<bake.json>: light baked into the AO map - pla_bake_room)
             else if (o.rfind("mover=", 0) == 0) {  // mover=<model.glb>@x,y,z[,axis x|y|z,degrees a second]: a part turning round its pivot
@@ -2264,12 +2271,14 @@ int main(int argc, char **argv) {
                 return fail("bake");
             std::printf("%s", blog.c_str());
         }
+        if (size_t nb = pla_beam_prepare(msc, itx, beam)) std::printf("  %zu light beam material%s (copies of room_area00_s09_03, blended, glowing)\n", nb, nb == 1 ? "" : "s");
         if (tile_size > 0) {  // (a big map: its triangles cut into tiles, each a model of its own - the game leaves out what's off screen)
             size_t nt = split_tiles(msc, tile_size, false);
             itx.group_by_mesh = true;
             std::printf("  tiles: %.0f m, %zu tiles\n", tile_size, nt);
         }
         if (!za_interior_model(g, base, &msc, tag, im, err, nullptr, nullptr, 64, itx)) return fail("model");
+        pla_beam_finish(im.files, beam);
         std::printf("%s", im.log.c_str());
         for (auto &[path, data] : im.files)
             if (!g.put_mod_file(base, path, data, err)) return fail(path);
@@ -2431,8 +2440,11 @@ int main(int argc, char **argv) {
                 pr.skin_joints = {"jointroot"};
             }
             InteriorModel mvm;
+            InteriorTextures mvt;
+            pla_beam_prepare(mvs, mvt, beam);  // (a beam on a mover: a turning light)
             std::string mtag = tag + "_mv" + std::to_string(i + 1);
-            if (!za_interior_model(g, wheel, &mvs, mtag, mvm, err)) return fail("mover");
+            if (!za_interior_model(g, wheel, &mvs, mtag, mvm, err, nullptr, nullptr, 64, mvt)) return fail("mover");
+            pla_beam_finish(mvm.files, beam);
             for (auto &[path, data] : mvm.files)  // (into the area's own model pack, the studio's)
                 if (!g.put_mod_file(base, path, data, err)) return fail(path);
             std::string mname = mvm.trmdl.substr(mvm.trmdl.rfind('/') + 1);

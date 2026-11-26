@@ -157,6 +157,15 @@ struct MoverMotion {
 // set's files; null = Z-A's Lumiose boat t1_ar038b. Arceus: kPlaMoverBase, Jubilife's water wheel)
 struct MoverBase { std::string set_stem, motion, bone; std::vector<std::string> exts; };
 extern const MoverBase kPlaMoverBase;
+// Arceus light beams: Arceus has no Effect shader in its field models (Z-A's beams are t3_road_line_g's lightshaft_glow01), so
+// glTF materials named lz_beam... in an Arceus room or mover become copies of the photo studio's glass (room_area00_s09_03:
+// Standard, render state "Blend", alpha from its colour picture, AlphaTest with DiscardValue 0) glowing in their colour
+// (EmissionIntensity / EmissionColor). Their picture: the glTF's own (alpha = how see-through, e.g. a fade along the beam), else a
+// plain one of the colour at `opacity`. pla_beam_prepare before the import (the materials and pictures), pla_beam_finish on the
+// made files (the glow).
+struct PlaBeam { float color[3] = {1.f, 0.93f, 0.75f}, glow = 3.f, opacity = 0.3f; };
+size_t pla_beam_prepare(ImportScene &sc, InteriorTextures &tx, const PlaBeam &b);
+int pla_beam_finish(std::vector<std::pair<std::string, Bytes>> &files, const PlaBeam &b);
 bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
                     std::vector<std::pair<std::string, Bytes>> &files, std::string &err, const MoverBase *base = nullptr);
 struct InteriorNpc {                 // a person standing in the map (a copy of a Quasartico visitor's spawner, always there)

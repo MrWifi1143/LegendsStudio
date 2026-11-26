@@ -139,17 +139,21 @@ bool set_param(Bytes &tr, uint32_t mi, const std::string &name, const float *v, 
     return false;
 }
 
-bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t value) {
+// (list 9 ints, list 4 floats: the same {0 name, 1 value} entries - a value equal to the default isn't stored)
+static bool put_scalar_param(Bytes &tr, uint32_t mi, int list, const std::string &name, const void *value4);
+bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t value) { return put_scalar_param(tr, mi, 9, name, &value); }
+bool set_float_param(Bytes &tr, uint32_t mi, const std::string &name, float value) { return put_scalar_param(tr, mi, 4, name, &value); }
+static bool put_scalar_param(Bytes &tr, uint32_t mi, int list, const std::string &name, const void *value) {
     fb::Table r = fb::Table::root({tr.data(), tr.size()});
     fb::Vec mats = r.vec(1);
     if (mi >= mats.count || !mats.fits(4)) return false;
-    fb::Vec in = mats.table(mi).vec(9);
+    fb::Vec in = mats.table(mi).vec(list);
     for (uint32_t k = 0; k < in.count && in.fits(4); k++) {
         fb::Table t = in.table(k);
         if (std::string(t.string(0)) != name) continue;
         uint16_t fo = t.field_off(1);
         if (fo && t.pos + fo + 4 <= tr.size()) {
-            std::memcpy(tr.data() + t.pos + fo, &value, 4);
+            std::memcpy(tr.data() + t.pos + fo, value, 4);
             return true;
         }
         size_t slot = in.pos + 4 * (size_t)k;
@@ -162,7 +166,7 @@ bool set_int_param(Bytes &tr, uint32_t mi, const std::string &name, int32_t valu
         uint32_t str_rel = 12 - 4;  // (the name: right after the table, from field 0's spot)
         tr.insert(tr.end(), (const uint8_t *)&so, (const uint8_t *)&so + 4);
         tr.insert(tr.end(), (const uint8_t *)&str_rel, (const uint8_t *)&str_rel + 4);
-        tr.insert(tr.end(), (const uint8_t *)&value, (const uint8_t *)&value + 4);
+        tr.insert(tr.end(), (const uint8_t *)value, (const uint8_t *)value + 4);
         uint32_t n = (uint32_t)name.size();
         tr.insert(tr.end(), (const uint8_t *)&n, (const uint8_t *)&n + 4);
         tr.insert(tr.end(), name.begin(), name.end());
@@ -1920,6 +1924,49 @@ static std::string mt_dir_of(const std::string &map) { return "field/lzmdl/t1/t1
 // .tracr / .tracs / .tracl in animation.gfpak loop objects_area00_riverside04.tranm)
 const MoverBase kPlaMoverBase = {"bin/field/model/pack/objects_area00_riverside04", "objects_area00_riverside04", "jointroot",
                                  {".tracn", ".tracp", ".tracr", ".tracs", ".tracl"}};  // (the .tracl has no name in the lists)
+size_t pla_beam_prepare(ImportScene &sc, InteriorTextures &tx, const PlaBeam &b) {
+    std::set<std::string> beams;
+    for (const ImportPrim &pr : sc.prims)
+        if (pr.material.rfind("lz_beam", 0) == 0) beams.insert(pr.material);
+    for (const std::string &m : beams) {
+        tx.foreign[m] = {"bin/field/model/pack/room_area00_s09.trmtr", "room_area00_s09_03"};
+        bool has = false;
+        for (auto &[n, im] : sc.rig.material_image) if (n == m && im >= 0) has = true;
+        if (has) continue;
+        std::vector<uint8_t> px(16 * 16 * 4);  // (a plain picture: the colour, alpha = opacity)
+        for (size_t k = 0; k < px.size(); k += 4) {
+            for (int c = 0; c < 3; c++) px[k + c] = (uint8_t)std::lround(std::clamp(std::pow(b.color[c], 1 / 2.2f), 0.f, 1.f) * 255);
+            px[k + 3] = (uint8_t)std::lround(std::clamp(b.opacity, 0.f, 1.f) * 255);
+        }
+        GltfImage gi;
+        gi.name = m + "_beam", gi.mime = "image/png", gi.data = png_encode(px.data(), 16, 16);
+        sc.rig.images.push_back(std::move(gi));
+        bool set = false;
+        for (auto &[n, im] : sc.rig.material_image) if (n == m) im = (int)sc.rig.images.size() - 1, set = true;
+        if (!set) sc.rig.material_image.emplace_back(m, (int)sc.rig.images.size() - 1);
+    }
+    return beams.size();
+}
+
+int pla_beam_finish(std::vector<std::pair<std::string, Bytes>> &files, const PlaBeam &b) {
+    int n = 0;
+    for (auto &[path, data] : files) {
+        if (path.size() < 7 || path.compare(path.size() - 6, 6, ".trmtr")) continue;
+        fb::Table r = fb::Table::root({data.data(), data.size()});
+        fb::Vec mats = r.vec(1);
+        for (uint32_t k = 0; k < mats.count && mats.fits(4); k++) {
+            if (std::string(mats.table(k).string(0)).rfind("lz_beam", 0) != 0) continue;
+            float col[4] = {b.color[0], b.color[1], b.color[2], 1};
+            set_float_param(data, k, "EmissionIntensity", b.glow);  // (the template's 0 isn't stored: appended)
+            set_param(data, k, "EmissionColor", col, 4);
+            set_int_param(data, k, "CastShadow", 0);
+            n++;
+            r = fb::Table::root({data.data(), data.size()}), mats = r.vec(1);
+        }
+    }
+    return n;
+}
+
 bool za_mover_files(Game &g, const std::string &dir, const std::string &stem, const MoverMotion &mm,
                     std::vector<std::pair<std::string, Bytes>> &files, std::string &err, const MoverBase *base) {
     static const MoverBase za = {kMoverSet, kMoverMotion, "joint", {".tracn", ".tracr", ".tracs", ".tracl"}};

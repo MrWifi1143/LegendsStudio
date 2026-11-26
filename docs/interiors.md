@@ -467,6 +467,7 @@ as a copy of the photo studio (`ha_area00_s09`):
 
     plainterior ... [tiles=<m>] [mover=<model.glb>@x,y,z[,x|y|z,degrees a second]]... [fog=near,far[,r,g,b]] [sky=r,g,b]
                     [time=Group/Param=v...] [light=Group/Param=v...] [weather=Group/Param=m...] [env] [bake=<bake.json>]
+                    [beam=r,g,b[,glow[,opacity]]]
 
 - **Big maps** (`tiles=64`): the model's triangles cut into square tiles (`split_tiles`, as Z-A's), each tile a model of its own
   with its own model-table row and bg_parts entry (the room's collision on the first; the others get a stand-in far below).
@@ -488,6 +489,15 @@ as a copy of the photo studio (`ha_area00_s09`):
   .tracl has no name in the lists) copied and pointed at a generated .tranm turning `jointroot` (`za_mover_files` with
   `kPlaMoverBase`), its model row a copy of the wheel's (the row's field 9 names the .tracn: the game plays it, as the
   wheel's) and a bg_parts entry at its pivot. Checked in game: a fan 3 m up in the test hall turning at 45 degrees a second.
+- **Light beams**: glTF materials named `lz_beam...` (in the room's model or a mover's) become copies of the photo studio's glass
+  (`room_area00_s09_03`: Standard, render state `Blend`, alpha from its colour picture) glowing in the beam's colour -
+  `beam=r,g,b,glow,opacity` (EmissionIntensity 3 and 0.3 by default; the template's EmissionIntensity 0 isn't stored in the file,
+  so the value is appended). Their picture is the glTF's own (its alpha: how see-through - a fade along the cone), else a plain
+  one at `opacity`. Arceus's field models have no Effect shader (Z-A's beams use t3_road_line_g's `lightshaft_glow01`); a
+  survey of every material (`mtrfind -`: 2,562 Standard, 105 DepthFade, 50 Water, Unlit / Transparent only on Pokemon and
+  people) found the blended Standard ones (windows, cave mouths) as the only see-through ones a field model can use.
+  Checked in game: a cone from a lamp 5.5 m up down to the hall's floor, glowing and see-through, and a mover's horizontal beam
+  sweeping across the walls (`testout/maps2/evidence/pla_light_beams.png`; kit `testout/maps2/kit/beam.py`).
 - **Baked light** (`bake=<bake.json>`, the room file's bake settings): Arceus's rooms have no light maps - their light and
   shadow is in each material's AO map, on the colour's UVs. The room is baked (the light map atlas) and becomes one
   material on that atlas: its colour picture the room's own pictures resampled into it, its AO picture the baked light
