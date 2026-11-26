@@ -241,7 +241,8 @@ picture slot. Arceus - no model at all: a full-screen pass (`system_resource/gfx
 set's cloud0 / cloud1 / moon / star pictures. So a picture sky is a model of its own: the six faces (or a panorama, resampled) put
 into ONE atlas picture (3 x 2 cells, each with an 8-pixel border taken from its neighbours by direction - no seams through
 filtering and mips) on a sphere round the map (the cube's faces, 16 x 16 quads each, pushed out to radius `distance`: default
-past the model's farthest point, at least 1500 m, at most 4400; centred on the model's middle), turned inward. Not a box: the
+past the model's farthest point, at least 1500 m, at most 4400; centred on the model's middle at eye height over the way out -
+centred at y 0 above gm_flatgrass's floor (-312) the picture's horizon stood 11 degrees up, curved), turned inward. Not a box: the
 game's far plane is between 5.1 and 6.1 km (a 5.5 km box lost its far faces in game) and a box's corners are 1.7x out. A 3D
 skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 km) is cut by the sky there:
 
@@ -254,7 +255,7 @@ skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 
 - Arceus: its Unlit shader is only on Pokemon, and a field model with that material crashed the area's loading (SIGSEGV in
   f_7002a31604 setting the models up). The sky is a black **Standard** material (Jubilife's `objects_area00_house03_04`) whose
   picture is its emission (`"material": "emission"`), no shadows; a model row of its own (a copy of the room's) and a bg_parts entry.
-  Its brightness at 1: mid greys ~0.85x, bright colours a little brighter (grey-ramp panorama, fog off) - left at 1.
+  Brightness 1 = emission 0.8 (gm_flatgrass's sky by day: x1 clipped the zenith 65 209 255 to 84 255 255, x0.65 gave 53 175 215).
 - Fog: the box stands in the game's fog like the map does. The master light's (Lumiose's haze, FogIntensity 0.8 past ~700-900 m)
   left Harvest Hollow's sky box mostly fog colour; Arceus's photo studio set the same. `"fog"`: `"auto"` (default) turns the
   game's fog off when the room has no fog of its own (Z-A: Fog/FogIntensity and HeightFogIntensity 0 in its light file; Arceus:
@@ -268,6 +269,8 @@ skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 
   and bk swapped from its table (checked on HL2's skies: every edge meets its neighbour's). OpenGL cubemap faces (what exporters
   write; also right left top bottom front back): px +x, nx -x, pz -z (front, north), nz +z, py up (top edge south), ny down. A
   face left out or "" is black. Panorama (2:1 equirectangular): its middle looks north (-z), east at three quarters.
+- A panorama's poles are its own: content that varies along the top row pinches to a point straight up (the test sunset's
+  noise clouds did) - use a panorama made for skies (or six faces).
 - Pictures: PNG (sRGB) or Radiance .hdr (linear; `exposure` scales it before it's clamped to 1). Colours pushed past 1 by
   saturation are kept by storing the atlas darker and the material's intensity higher (the log's "stored / x").
 - `size`: a face's pixels in the atlas (1024: a 3120 x 2080 BC7 picture, ~6 MB). `yaw`: turns the sky (east toward south).

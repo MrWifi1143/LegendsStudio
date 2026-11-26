@@ -69,6 +69,10 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
         }
         msc.prims = std::move(rest);
     }
+    float mlo[3] = {1e30f, 1e30f, 1e30f}, mhi[3] = {-1e30f, -1e30f, -1e30f};  // (the model's bounds, before the import takes its prims: the sky's)
+    for (const ImportPrim &pr : msc.prims)
+        for (size_t v = 0; v + 2 < pr.pos.size(); v += 3)
+            for (int q = 0; q < 3; q++) mlo[q] = std::min(mlo[q], pr.pos[v + q]), mhi[q] = std::max(mhi[q], pr.pos[v + q]);
     InteriorModel im;
     InteriorTextures itx;
     if (!bake_file.empty() || sp.bake.type == Json::Obj) {  // (the room's light baked: one material on the light map atlas, the light in its AO map)
@@ -289,13 +293,9 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
     // 6b. a sky of its own (formats/skybox.h): a box round the room (the model's bounds, its frame) with an unlit copy of a Pokemon
     // material, its model row a copy of the room's, a stand-in collision, a bg_parts entry where the room stands
     if (sp.skybox.type == Json::Obj) {
-        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-        for (const ImportPrim &pr : msc.prims)
-            for (size_t v = 0; v + 2 < pr.pos.size(); v += 3)
-                for (int q = 0; q < 3; q++) lo[q] = std::min(lo[q], pr.pos[v + q]), hi[q] = std::max(hi[q], pr.pos[v + q]);
         InteriorModel skm;
         std::string slog;
-        if (!za_sky_model(g, sp.skybox, sp.sky_dir, base, tag, "", lo, hi, skm, slog, err)) return fail("skybox");
+        if (!za_sky_model(g, sp.skybox, sp.sky_dir, base, tag, "", mlo, mhi, ex[1], skm, slog, err)) return fail("skybox");
         P("%s", slog.c_str());
         for (auto &[path, data] : skm.files)
             if (!g.put_mod_file(base, path, data, err)) return fail(path);

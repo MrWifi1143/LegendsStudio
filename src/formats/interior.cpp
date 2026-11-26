@@ -2255,7 +2255,7 @@ bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx,
 }
 
 // A map's own sky (room "skybox", formats/skybox.h; docs/interiors.md "A sky of its own"): the faces / panorama made into one atlas
-// picture on a sphere round the map (its model's middle, x z; y 0). Its material: Z-A "unlit" - a copy of the game's Unlit shader
+// picture on a sphere round the map (its model's middle, x z; y the way out's, eye height). Its material: Z-A "unlit" - a copy of the game's Unlit shader
 // (ik_chara ob0005's tower_crystal_in_mat: colour x BaseColor x EmissionIntensity, no light, no shadow; the game's fog does reach it);
 // Arceus "emission" - a black Standard material (Jubilife's house03_04) with the picture as its emission (its Unlit is only on
 // Pokemon, and a field model with it crashed the area's loading - SIGSEGV in f_7002a31604, testout/maps2/sky/game/p1). (Z-A's Effect
@@ -2263,7 +2263,7 @@ bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx,
 // it is on screen, calibrated), "saturation" (1 = its colours: the tone curve's paling made up for), "exposure" (HDR pictures, before
 // they're clamped), "size" (a face's pixels, 1024), "distance" (the radius), "yaw", "center".
 bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
-                  const float lo[3], const float hi[3], InteriorModel &im, std::string &log, std::string &err) {
+                  const float lo[3], const float hi[3], float eye_y, InteriorModel &im, std::string &log, std::string &err) {
     SkyCube cube;
     if (!sky_cube_load(skj, dir, cube, log, err)) return false;
     const uint32_t face = std::clamp((uint32_t)skj["size"].number(1024) / 4 * 4, 16u, 4096u), border = 8;
@@ -2277,6 +2277,9 @@ bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::s
     float centre[3] = {0, 0, 0}, far = 0;
     if (lo[0] <= hi[0]) {
         centre[0] = (lo[0] + hi[0]) / 2, centre[2] = (lo[2] + hi[2]) / 2;
+        // (y: where the player stands - the way out's height: a sphere centred 300 m above gm_flatgrass's floor (y 0, the floor at
+        // -312) put the picture's horizon 11 degrees up and curved, checked in game)
+        centre[1] = eye_y + 1.5f;
         for (int k = 0; k < 3; k++) far = std::max(far, std::max(std::fabs(lo[k] - centre[k]), std::fabs(hi[k] - centre[k])));
     }
     if (skj["center"].size() >= 3) vec3(skj["center"], centre);
@@ -2305,7 +2308,9 @@ bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::s
     // ramp panorama: at x1 mid greys came out 1.33x brighter (sRGB 144 -> 170, 208 -> 241) and blues paled past 1.0, at x0.5 darker
     // (144 -> 119); the game's tone curve keeps a toe, so the darkest greys stay a little darker)
     const float b = (float)skj["brightness"].number(1);
-    const float ei = b * headroom * (kind == "unlit" && !pla ? 0.72f : 1.f);
+    // (Arceus, emission by day in the photo studio's set, gm_flatgrass's sky (zenith 65 209 255 alone): x1 clipped it to 84 255 255,
+    // x0.65 gave 53 175 215 - so 0.8)
+    const float ei = b * headroom * (kind == "unlit" && !pla ? 0.72f : pla && kind == "emission" ? 0.8f : 1.f);
     if (!za_interior_model(g, base, &sc, tag + "_sky", im, err, nullptr, nullptr, 64, st)) return false;
     log += im.log;
     for (auto &[path, data] : im.files) {  // (its light: EmissionIntensity - put, as a template's 0 isn't stored)
@@ -3049,7 +3054,8 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     if (skj.type == Json::Obj) {
         InteriorModel im;
         std::string slog;
-        if (!za_sky_model(g, skj, dir, base, tag, mt_dir_of(sp.map), model_lo, model_hi, im, slog, err)) { err = "skybox: " + err; return false; }
+        const float eye_y = room["exit"]["pos"].size() >= 3 ? (float)room["exit"]["pos"][1].number() : 0.f;
+        if (!za_sky_model(g, skj, dir, base, tag, mt_dir_of(sp.map), model_lo, model_hi, eye_y, im, slog, err)) { err = "skybox: " + err; return false; }
         log += slog;
         for (auto &[path, data] : im.files)
             if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
