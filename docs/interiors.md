@@ -507,6 +507,35 @@ as a copy of the photo studio (`ha_area00_s09`):
   long shadows across the floor, walls away from the sun dark. The colour pictures come out at the bake's density (12 texels
   a metre in the test: patterns soften).
 
+### Arceus room files and the Room Builder
+
+`Tools > Room Builder` with Legends: Arceus open edits an Arceus room file (`mods/<mod>/rooms/<area>.json`, formats/pla_room.h
+`pla_room_build`; CLI `--mod <dir> room <room.json>` builds the same) - everything above in one file:
+
+```json
+{"game": "arceus", "area": "ha_lzgui", "name": "Studio Hall", "model": "hall_beam.glb", "collision": "hall_col.glb",
+ "door": {"outside": "ha_area00", "pos": [536.8, 60.7, 452.5], "yaw": 177.82}, "exit": [-38, 0, 0],
+ "tiles": 0, "fog": {"near": 6, "far": 70, "color": [0.55, 0.56, 0.58]}, "sky": [0.45, 0.46, 0.48], "env": false,
+ "time": {"Group/Param": [v]}, "light": {"Group/Param": [v]}, "weather": {"Group/Param": [m]},
+ "beam": {"color": [1, 0.93, 0.75], "glow": 3, "opacity": 0.35}, "bake": {...bake settings, "ao_floor": 0.08, "into": "colour"},
+ "navmesh": "auto" | "rect", "ramps": true, "new_items": true,
+ "movers": [{"model": "lamp.glb", "pos": [-10, 4.5, 0], "axis": "y", "speed": 30}],
+ "items": [{"item": 1613, "pos": [-33.5, 0.1, 1.2], "yaw": 0}],
+ "placements": [{"area": "ha_area00", "kind": "item", "copy_of": "001", "from": "ha_area01", "pos": [538.5, 60.8, 456], "item": 1613}]}
+```
+
+- The window's sections: **Map** (area and place name, model, collision model, the way in - an area of the game and the spot,
+  the way out in the model's frame, navmesh, stair ramps, tiles), **Atmosphere and light** (fog, overcast sky, an env set of its
+  own, the light beams' colour / glow / opacity, baked light with its lamps), **Moving parts**, **Item spots in the room** (item
+  number with its name; items no game object gives need *New item objects*), **In the open world** (placements of any kind in
+  the game's areas: area, kind, the entry copied - a name or `#<n>` -, another area to copy from, place, yaw, item). The picture
+  from above places the way out, the item spots and the moving parts (pick one, click).
+- `items` are in the room's frame (moved with it); their file is the area's own empty one, so the first is a copy of the
+  Fieldlands' item spot `001`. `placements` are in their area's frame, one file per area and kind.
+- Checked in game (`testout/maps2/evidence/pla_gui_room_in_game.png`, `pla_room_builder_gui*.png`): a room built by the window
+  (LS_TEST_ROOM, the window's own load and build): its door in Jubilife with an item spot added beside it, inside grey fog and an
+  overcast sky, the light beam, the turning lamp's beam and two item spots (one a new object).
+
 Checked in game: in through the new door, the room and its collision (slopes, stairs, dome, curved wall), the way out, save
 and restart inside, and two such mods at once (PLARecomp branch interiors-pla: the runtime adds the files later mods add
 to a pack). Doors need a save past the opening story (early on every door says "head to the Wallflower").

@@ -470,6 +470,18 @@ bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string
     return true;
 }
 
+std::vector<int> pla_item_object_items(Game &g) {
+    Bytes b;
+    std::string err;
+    std::vector<int> out;
+    if (!read_table(g, kPlaItemObjects, b, err)) return out;
+    fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
+    for (uint32_t i = 0; i < v.count && v.fits(4); i++) out.push_back(v.table(i).scalar<int32_t>(4, 0));
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 int pla_weather_mul(Bytes &b, const std::string &group, const std::string &param, const std::vector<float> &m) {
     if (m.empty()) return 0;
     fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);

@@ -101,6 +101,8 @@ constexpr uint64_t kPlaItemObjects = 0x50314b165714ec47ull;
 constexpr uint64_t kPlaItemRegistry = 0xa09597854bcf8f1full;
 bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new = false,
                      Bytes *registry = nullptr);
+// the items the game's item objects give (sorted, each once): what item spots can give without objects of their own
+std::vector<int> pla_item_object_items(Game &g);
 
 // An env set's weather table (bin/field/env/<set>/light_weather_table.bin: [{0 group, 1 param, 2 kind, 3..38 the 9 weathers' values,
 // 4 a weather (a colour's channels / a float's first)}] - what each weather multiplies the light file's value by): every weather's

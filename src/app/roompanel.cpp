@@ -12,6 +12,9 @@
 #include "../formats/interior.h"
 #include "../formats/model.h"
 #include "../formats/npc.h"
+#include "../formats/message.h"
+#include "../formats/pla_areas.h"
+#include "../formats/pla_room.h"
 #include "gl.h"
 #include "imgui.h"
 
@@ -429,6 +432,45 @@ void values(Game &g) {
     if (nd.load(g, err)) g_r.looks = nd.assets();
 }
 
+// the baked light's settings and lamps (both games' rooms)
+void bake_editor(RBake &b) {
+    ImGui::Indent();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("Texels per metre", &b.density, 2, 40, "%.0f")) g_r.dirty = true;
+    ImGui::SameLine(), ImGui::SetNextItemWidth(100);
+    if (ImGui::SliderInt("Bounces", &b.bounces, 0, 6)) g_r.dirty = true;
+    ImGui::SameLine(), ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderInt("Rays", &b.samples, 16, 1024)) g_r.dirty = true;
+    ImGui::SameLine(), ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("Exposure", &b.exposure, 0.1f, 4)) g_r.dirty = true;
+    ImGui::SameLine(), ImGui::SetNextItemWidth(160);
+    if (ImGui::ColorEdit3("Sky", b.sky, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float)) g_r.dirty = true;
+    for (size_t i = 0; i < b.lights.size(); i++) {
+        RLight &l = b.lights[i];
+        ImGui::PushID((int)(5000 + i));
+        ImGui::SetNextItemWidth(70);
+        if (ImGui::Combo("##t", &l.type, "point\0spot\0sun\0")) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(190);
+        if (l.type != 2 && ImGui::DragFloat3("pos", l.pos, 0.05f)) g_r.dirty = true;
+        if (l.type != 0) {
+            ImGui::SameLine(), ImGui::SetNextItemWidth(150);
+            if (ImGui::DragFloat3("dir", l.dir, 0.01f, -1, 1)) g_r.dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::ColorEdit3("##c", l.color, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(90);
+        if (ImGui::DragFloat("intensity", &l.intensity, 0.1f, 0, 1000)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(70);
+        if (ImGui::DragFloat("size", &l.radius, 0.01f, 0, 5)) g_r.dirty = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x")) b.lights.erase(b.lights.begin() + (long)i), g_r.dirty = true;
+        ImGui::PopID();
+    }
+    if (ImGui::SmallButton("Add lamp")) b.lights.push_back(RLight()), g_r.dirty = true;
+    ImGui::SameLine(), ImGui::TextDisabled("lamp intensity 9 = a ceiling lamp 2.5 m up lights the floor as the game's rooms are lit; sun: intensity = the light on a face turned to it");
+    ImGui::Unindent();
+}
+
 void editor(Game &g) {
     Room &r = g_r.room;
     values(g);
@@ -477,44 +519,7 @@ void editor(Game &g) {
             }
         }
         ImGui::SameLine(), ImGui::TextDisabled("(our own baker: shadows and bounce light, baked into the room's light map when it's built)");
-        if (r.bake) {
-            RBake &b = r.bk;
-            ImGui::Indent();
-            ImGui::SetNextItemWidth(120);
-            if (ImGui::SliderFloat("Texels per metre", &b.density, 2, 40, "%.0f")) g_r.dirty = true;
-            ImGui::SameLine(), ImGui::SetNextItemWidth(100);
-            if (ImGui::SliderInt("Bounces", &b.bounces, 0, 6)) g_r.dirty = true;
-            ImGui::SameLine(), ImGui::SetNextItemWidth(120);
-            if (ImGui::SliderInt("Rays", &b.samples, 16, 1024)) g_r.dirty = true;
-            ImGui::SameLine(), ImGui::SetNextItemWidth(120);
-            if (ImGui::SliderFloat("Exposure", &b.exposure, 0.1f, 4)) g_r.dirty = true;
-            ImGui::SameLine(), ImGui::SetNextItemWidth(160);
-            if (ImGui::ColorEdit3("Sky", b.sky, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float)) g_r.dirty = true;
-            for (size_t i = 0; i < b.lights.size(); i++) {
-                RLight &l = b.lights[i];
-                ImGui::PushID((int)(5000 + i));
-                ImGui::SetNextItemWidth(70);
-                if (ImGui::Combo("##t", &l.type, "point\0spot\0sun\0")) g_r.dirty = true;
-                ImGui::SameLine(), ImGui::SetNextItemWidth(190);
-                if (l.type != 2 && ImGui::DragFloat3("pos", l.pos, 0.05f)) g_r.dirty = true;
-                if (l.type != 0) {
-                    ImGui::SameLine(), ImGui::SetNextItemWidth(150);
-                    if (ImGui::DragFloat3("dir", l.dir, 0.01f, -1, 1)) g_r.dirty = true;
-                }
-                ImGui::SameLine();
-                if (ImGui::ColorEdit3("##c", l.color, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
-                ImGui::SameLine(), ImGui::SetNextItemWidth(90);
-                if (ImGui::DragFloat("intensity", &l.intensity, 0.1f, 0, 1000)) g_r.dirty = true;
-                ImGui::SameLine(), ImGui::SetNextItemWidth(70);
-                if (ImGui::DragFloat("size", &l.radius, 0.01f, 0, 5)) g_r.dirty = true;
-                ImGui::SameLine();
-                if (ImGui::SmallButton("x")) b.lights.erase(b.lights.begin() + (long)i), g_r.dirty = true;
-                ImGui::PopID();
-            }
-            if (ImGui::SmallButton("Add lamp")) b.lights.push_back(RLight()), g_r.dirty = true;
-            ImGui::SameLine(), ImGui::TextDisabled("lamp intensity 9 = a ceiling lamp 2.5 m up lights the floor as the game's rooms are lit; sun: intensity = the light on a face turned to it");
-            ImGui::Unindent();
-        }
+        if (r.bake) bake_editor(r.bk);
     }
     if (ImGui::CollapsingHeader("Doors", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushID("exit");
@@ -663,15 +668,424 @@ void preview(Game &g) {
     ImGui::TextDisabled("North (-z) up. Blue: doors, green: people, red: item balls, yellow: wild Pokemon, brown: props.");
 }
 
+// ---- Arceus (formats/pla_room.h): a new area entered through a door in one of the game's areas (a copy of Jubilife's photo
+// studio), its atmosphere (the env set's fog and sky), tiles, moving parts, light beams, baked light, item spots in it, and
+// placements of any kind in the game's own areas (the open world: item spots, ore / Apricorn trees, wisps, Unown, balloons,
+// emitters, bg_parts, wormholes)
+struct PMover { std::string model; float pos[3] = {0, 3, 0}; int axis = 1; float speed = 30; };
+struct PItem { int item = 1613; float pos[3] = {0, 0, 0}, yaw = 0; };
+struct PPlace { std::string area = "ha_area01", kind = "landmark_item", copy_of, from; float pos[3] = {0, 0, 0}, yaw = 0; int item = 0; };
+struct PRoom {
+    std::string area = "ha_lzroom", name = "My Room", model, collision, outside = "ha_area00";
+    float in[3] = {536.8f, 60.7f, 452.5f}, in_yaw = 177.82f, exit[3] = {0, 0, 0};
+    float tiles = 0;
+    bool fog = false, sky = false, env = false;
+    float fog_near = 4, fog_far = 45, fog_col[3] = {0.55f, 0.56f, 0.58f}, sky_col[3] = {0.45f, 0.46f, 0.48f};
+    float beam_col[3] = {1.f, 0.93f, 0.75f}, beam_glow = 3, beam_opacity = 0.3f;
+    bool bake = false, into_colour = true;
+    float ao_floor = 0.08f;
+    RBake bk;
+    bool navrect = false, ramps = true, new_items = false;
+    std::vector<PMover> movers;
+    std::vector<PItem> items;
+    std::vector<PPlace> places;
+};
+struct PState {
+    PRoom room;
+    std::vector<std::string> areas;
+    std::vector<int> obj_items;
+    bool loaded = false, open_all = false;  // (open_all: tests - every section shown open)
+} g_p;
+const char *kPlaKinds[] = {"item", "search_item", "landmark_item", "mkrg", "unnn", "balloon", "ai_target", "emitter", "bg_parts", "wormhole"};
+const char *kPlaKindWhat[] = {"item spots (picked up)", "search spots", "ore rocks / Apricorn trees (landmark items)", "Spiritomb's wisps",
+                              "Unown", "balloons", "Pokemon targets", "particle effects (torches, smoke...)", "the area's props", "space-time distortions"};
+
+std::string pla_to_json(const PRoom &r) {
+    static const char *ax[] = {"x", "y", "z"};
+    std::string s = "{\n  \"game\": \"arceus\",\n  \"area\": " + q(r.area) + ",\n  \"name\": " + q(r.name) + ",\n  \"model\": " + q(r.model) + ",\n";
+    if (!r.collision.empty()) s += "  \"collision\": " + q(r.collision) + ",\n";
+    s += "  \"door\": {\"outside\": " + q(r.outside) + ", \"pos\": " + f3(r.in) + ", \"yaw\": " + fl(r.in_yaw) + "},\n  \"exit\": " + f3(r.exit) + ",\n";
+    if (r.tiles > 0) s += "  \"tiles\": " + fl(r.tiles) + ",\n";
+    if (r.env) s += "  \"env\": true,\n";
+    if (r.fog) s += "  \"fog\": {\"near\": " + fl(r.fog_near) + ", \"far\": " + fl(r.fog_far) + ", \"color\": " + f3(r.fog_col) + "},\n";
+    if (r.sky) s += "  \"sky\": " + f3(r.sky_col) + ",\n";
+    s += "  \"beam\": {\"color\": " + f3(r.beam_col) + ", \"glow\": " + fl(r.beam_glow) + ", \"opacity\": " + fl(r.beam_opacity) + "},\n";
+    if (r.bake) {
+        std::string b = bake_json(r.bk);
+        b.pop_back();  // (its "}": the Arceus keys go in)
+        s += "  \"bake\": " + b + ", \"ao_floor\": " + fl(r.ao_floor) + (r.into_colour ? ", \"into\": \"colour\"" : "") + "},\n";
+    }
+    s += "  \"navmesh\": " + std::string(r.navrect ? "\"rect\"" : "\"auto\"") + ",\n  \"ramps\": " + (r.ramps ? "true" : "false") + ",\n";
+    s += "  \"new_items\": " + std::string(r.new_items ? "true" : "false") + ",\n  \"movers\": [";
+    for (size_t i = 0; i < r.movers.size(); i++)
+        s += std::string(i ? ",\n    " : "\n    ") + "{\"model\": " + q(r.movers[i].model) + ", \"pos\": " + f3(r.movers[i].pos) + ", \"axis\": \"" +
+             ax[std::clamp(r.movers[i].axis, 0, 2)] + "\", \"speed\": " + fl(r.movers[i].speed) + "}";
+    s += "],\n  \"items\": [";
+    for (size_t i = 0; i < r.items.size(); i++)
+        s += std::string(i ? ",\n    " : "\n    ") + "{\"item\": " + std::to_string(r.items[i].item) + ", \"pos\": " + f3(r.items[i].pos) + ", \"yaw\": " + fl(r.items[i].yaw) + "}";
+    s += "],\n  \"placements\": [";
+    for (size_t i = 0; i < r.places.size(); i++) {
+        const PPlace &p = r.places[i];
+        s += std::string(i ? ",\n    " : "\n    ") + "{\"area\": " + q(p.area) + ", \"kind\": " + q(p.kind) + ", \"copy_of\": " + q(p.copy_of) +
+             ", \"from\": " + q(p.from) + ", \"pos\": " + f3(p.pos) + ", \"yaw\": " + fl(p.yaw) + (p.item ? ", \"item\": " + std::to_string(p.item) : std::string()) + "}";
+    }
+    return s + "]\n}\n";
+}
+
+bool pla_from_json(const Json &j, PRoom &r, std::string &err) {
+    r = PRoom();
+    if (!j.has("area")) { err = "not an Arceus room file (no \"area\")"; return false; }
+    r.area = j["area"].string(), r.name = j["name"].string(), r.model = j["model"].string(), r.collision = j["collision"].string();
+    if (r.collision == "-") r.collision.clear();
+    const Json &d = j["door"];
+    if (d.has("outside")) r.outside = d["outside"].string();
+    if (d.has("pos")) rd3(d["pos"], r.in);
+    if (d.has("yaw")) r.in_yaw = (float)d["yaw"].number();
+    rd3(j["exit"], r.exit);
+    r.tiles = (float)j["tiles"].number(0), r.env = j["env"].b;
+    if (j["fog"].type == Json::Obj) r.fog = true, r.fog_near = (float)j["fog"]["near"].number(4), r.fog_far = (float)j["fog"]["far"].number(45), rd3(j["fog"]["color"], r.fog_col);
+    if (j["sky"].size() >= 3) r.sky = true, rd3(j["sky"], r.sky_col);
+    if (j["beam"].type == Json::Obj) {
+        if (j["beam"]["color"].size() >= 3) rd3(j["beam"]["color"], r.beam_col);
+        r.beam_glow = (float)j["beam"]["glow"].number(3), r.beam_opacity = (float)j["beam"]["opacity"].number(0.3);
+    }
+    if (j["bake"].type == Json::Obj) {
+        r.bake = true, r.bk = bake_of(j["bake"]);
+        r.ao_floor = (float)j["bake"]["ao_floor"].number(0.08), r.into_colour = j["bake"]["into"].string() == "colour";
+        Json rest;
+        rest.type = Json::Obj;
+        for (const auto &[k, v] : r.bk.rest.obj) if (k != "ao_floor" && k != "into") rest.obj.emplace_back(k, v);
+        r.bk.rest = rest;
+    }
+    r.navrect = j["navmesh"].string() == "rect", r.ramps = !j.has("ramps") || j["ramps"].b, r.new_items = j["new_items"].b;
+    for (size_t i = 0; i < j["movers"].size(); i++) {
+        const Json &m = j["movers"][i];
+        PMover x;
+        x.model = m["model"].string(), rd3(m["pos"], x.pos), x.speed = (float)m["speed"].number(30);
+        std::string a = m["axis"].string();
+        x.axis = a == "x" ? 0 : a == "z" ? 2 : 1;
+        r.movers.push_back(x);
+    }
+    for (size_t i = 0; i < j["items"].size(); i++) {
+        PItem x;
+        x.item = j["items"][i]["item"].integer(1613), rd3(j["items"][i]["pos"], x.pos), x.yaw = (float)j["items"][i]["yaw"].number();
+        r.items.push_back(x);
+    }
+    for (size_t i = 0; i < j["placements"].size(); i++) {
+        const Json &p = j["placements"][i];
+        PPlace x;
+        x.area = p["area"].string(), x.kind = p["kind"].string(), x.copy_of = p["copy_of"].string(), x.from = p["from"].string();
+        rd3(p["pos"], x.pos), x.yaw = (float)p["yaw"].number(), x.item = p["item"].integer(0);
+        r.places.push_back(x);
+    }
+    return true;
+}
+
+void pla_values(Game &g) {
+    if (g_p.loaded) return;
+    g_p.loaded = true;
+    std::vector<PlaRow> rows;
+    std::string err;
+    if (pla_list(g, false, rows, err))
+        for (const PlaRow &r : rows) g_p.areas.push_back(r.name);
+    g_p.obj_items = pla_item_object_items(g);
+}
+
+std::string item_name(Game &g, int item) {
+    const std::string dat = "bin/message/English/common/itemname.dat";
+    if (!messages().get(g, dat)) return "";
+    return messages().text(dat, (size_t)item);
+}
+
+bool area_combo(const char *label, std::string &v, float w = 200) {
+    bool ch = false;
+    ImGui::SetNextItemWidth(w);
+    if (ImGui::BeginCombo(label, v.c_str())) {
+        for (const std::string &a : g_p.areas)
+            if (ImGui::Selectable(a.c_str(), a == v)) v = a, ch = true;
+        ImGui::EndCombo();
+    }
+    if (ch) g_r.dirty = true;
+    return ch;
+}
+
+bool item_input(Game &g, const char *label, int &item) {
+    ImGui::SetNextItemWidth(90);
+    bool ch = ImGui::InputInt(label, &item, 0);
+    if (ch) g_r.dirty = true;
+    ImGui::SameLine();
+    std::string nm = item_name(g, item);
+    bool known = std::find(g_p.obj_items.begin(), g_p.obj_items.end(), item) != g_p.obj_items.end();
+    ImGui::TextDisabled("%s%s", nm.empty() ? "?" : nm.c_str(), known ? "" : " (an item object of its own - tick New item objects)");
+    if (ImGui::IsItemHovered()) {
+        std::string t = "Items the game's item spots give (no new object needed):\n";
+        int k = 0;
+        for (int it : g_p.obj_items) t += std::to_string(it) + " " + item_name(g, it) + (++k % 4 ? "   " : "\n");
+        ImGui::SetTooltip("%s", t.c_str());
+    }
+    return ch;
+}
+
+void pla_editor(Game &g) {
+    PRoom &r = g_p.room;
+    pla_values(g);
+    if (g_r.room.model != r.model || !g_r.room.boxes.empty()) g_r.room.model = r.model, g_r.room.boxes.clear();  // (the preview's model)
+    if (g_p.open_all) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader("Map", ImGuiTreeNodeFlags_DefaultOpen)) {
+        text("Area name", r.area, 200, "ha_<yourprefix>");
+        ImGui::SameLine(), ImGui::TextDisabled("(unique: a prefix of your own)");
+        text("Place name", r.name);
+        text("Model", r.model, 420, ".glb / .gltf / .obj / .fbx beside the room file");
+        if (ImGui::IsItemDeactivatedAfterEdit()) g_r.preview_of.clear();
+        text("Collision model", r.collision, 420, "(empty: the model's own triangles) - materials attribute_* give surfaces");
+        ImGui::TextDisabled("Materials: any number; lz_beam... = light beams, water / water_<kind> = water (wade in it).");
+        ImGui::SeparatorText("The way in (a door in one of the game's areas)");
+        area_combo("Outside area", r.outside);
+        ImGui::SameLine(), ImGui::SetNextItemWidth(200);
+        if (ImGui::DragFloat3("##in", r.in, 0.05f, -5000, 5000, "%.2f")) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(70);
+        if (ImGui::DragFloat("yaw##iny", &r.in_yaw, 1, -360, 360, "%.1f")) g_r.dirty = true;
+        ImGui::TextDisabled("(stand there in the game: Lua player.pos(); the default is beside Jubilife's photo studio)");
+        if (ImGui::RadioButton("The way out (where you arrive; in the model's frame, you come out facing +x)", g_r.pick.kind == 0)) g_r.pick = {0, 0};
+        pos_row("exit", r.exit);
+        bool gen = !r.navrect;
+        if (ImGui::Checkbox("Generated navmesh", &gen)) r.navrect = !gen, g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Made from the collision (walls cut out, slopes followed); off: one rectangle over the room");
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Stair ramps", &r.ramps)) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Arceus's player doesn't step up 0.25 m risers: ramps laid on the step edges in the collision");
+        ImGui::SameLine(), ImGui::SetNextItemWidth(100);
+        if (ImGui::DragFloat("Tiles (m, 0 = off)", &r.tiles, 1, 0, 512, "%.0f")) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A big map cut into square tiles, each a model of its own (the game leaves out what's off screen)");
+    }
+    if (g_p.open_all) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader("Atmosphere and light")) {
+        if (ImGui::Checkbox("Fog", &r.fog)) g_r.dirty = true;
+        if (r.fog) {
+            ImGui::SameLine(), ImGui::SetNextItemWidth(80);
+            if (ImGui::DragFloat("from (m)", &r.fog_near, 0.5f, 0, 2000, "%.0f")) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(80);
+            if (ImGui::DragFloat("full at (m)", &r.fog_far, 0.5f, 1, 5000, "%.0f")) g_r.dirty = true;
+            ImGui::SameLine();
+            if (ImGui::ColorEdit3("##fogc", r.fog_col, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+        }
+        if (ImGui::Checkbox("Overcast sky", &r.sky)) g_r.dirty = true;
+        if (r.sky) {
+            ImGui::SameLine();
+            if (ImGui::ColorEdit3("##skyc", r.sky_col, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Own light set", &r.env)) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("An env set of the area's own (fog and sky give it one anyway): the photo studio's light, copied");
+        ImGui::SeparatorText("Light beams (materials named lz_beam...)");
+        if (ImGui::ColorEdit3("Beam colour", r.beam_col, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(90);
+        if (ImGui::DragFloat("Glow", &r.beam_glow, 0.05f, 0, 50)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::SetNextItemWidth(90);
+        if (ImGui::SliderFloat("Opacity", &r.beam_opacity, 0, 1)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::TextDisabled("(a picture of their own: its alpha fades them)");
+        if (ImGui::Checkbox("Baked light", &r.bake)) g_r.dirty = true;
+        ImGui::SameLine(), ImGui::TextDisabled("(Arceus rooms have no light maps: baked into the AO map, and the colour)");
+        if (r.bake) {
+            ImGui::Indent();
+            if (ImGui::Checkbox("Into the colour too", &r.into_colour)) g_r.dirty = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The game's AO shades only the ambient light (~7%%): into the colour the bake shows whole");
+            ImGui::SameLine(), ImGui::SetNextItemWidth(100);
+            if (ImGui::SliderFloat("Darkest", &r.ao_floor, 0, 0.5f)) g_r.dirty = true;
+            ImGui::Unindent();
+            bake_editor(r.bk);
+        }
+    }
+    if (g_p.open_all) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader(("Moving parts (" + std::to_string(r.movers.size()) + ")###movers").c_str())) {
+        for (size_t i = 0; i < r.movers.size(); i++) {
+            PMover &m = r.movers[i];
+            ImGui::PushID((int)(800 + i));
+            if (ImGui::RadioButton("##sel", g_r.pick.kind == 2 && g_r.pick.index == (int)i)) g_r.pick = {2, (int)i};
+            ImGui::SameLine(), text("##m", m.model, 260, "model .glb, modelled round its pivot");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) { r.movers.erase(r.movers.begin() + (long)i); g_r.dirty = true; ImGui::PopID(); break; }
+            pos_row("p", m.pos);
+            ImGui::SameLine(), ImGui::SetNextItemWidth(60);
+            if (ImGui::Combo("axis", &m.axis, "x\0y\0z\0")) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(80);
+            if (ImGui::DragFloat("deg/s", &m.speed, 0.5f, -720, 720, "%.0f")) g_r.dirty = true;
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("Add a moving part")) r.movers.push_back(PMover()), g_r.pick = {2, (int)r.movers.size() - 1}, g_r.dirty = true;
+        ImGui::SameLine(), ImGui::TextDisabled("(turning round its pivot - on Jubilife's water wheel's skeleton)");
+    }
+    if (g_p.open_all) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader(("Item spots in the room (" + std::to_string(r.items.size()) + ")###items").c_str())) {
+        for (size_t i = 0; i < r.items.size(); i++) {
+            ImGui::PushID((int)(900 + i));
+            if (ImGui::RadioButton("##sel", g_r.pick.kind == 4 && g_r.pick.index == (int)i)) g_r.pick = {4, (int)i};
+            ImGui::SameLine(), item_input(g, "item", r.items[i].item);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) { r.items.erase(r.items.begin() + (long)i); g_r.dirty = true; ImGui::PopID(); break; }
+            pos_row("p", r.items[i].pos, &r.items[i].yaw);
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("Add an item spot")) r.items.push_back(PItem()), g_r.pick = {4, (int)r.items.size() - 1}, g_r.dirty = true;
+        ImGui::SameLine();
+        if (ImGui::Checkbox("New item objects", &r.new_items)) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Items no game item spot gives get an item object of their own (and its row in the game's registry)");
+    }
+    if (g_p.open_all) ImGui::SetNextItemOpen(true);
+    if (ImGui::CollapsingHeader(("In the open world (" + std::to_string(r.places.size()) + ")###places").c_str())) {
+        ImGui::TextDisabled("Copies of an area's own entries, moved: positions in that area (stand there: Lua player.pos()).");
+        for (size_t i = 0; i < r.places.size(); i++) {
+            PPlace &p = r.places[i];
+            ImGui::PushID((int)(1000 + i));
+            ImGui::Separator();
+            area_combo("##area", p.area, 160);
+            ImGui::SameLine(), ImGui::SetNextItemWidth(170);
+            if (ImGui::BeginCombo("##kind", p.kind.c_str())) {
+                for (size_t k = 0; k < sizeof kPlaKinds / sizeof *kPlaKinds; k++)
+                    if (ImGui::Selectable((std::string(kPlaKinds[k]) + "  - " + kPlaKindWhat[k]).c_str(), p.kind == kPlaKinds[k])) p.kind = kPlaKinds[k], g_r.dirty = true;
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine(), text("copy of", p.copy_of, 90, "first");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The entry copied: its name, or #<n> by place (many are named \"none\"); empty: the first");
+            ImGui::SameLine(), text("from", p.from, 90, "this area");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Another area whose entry is copied - when this area has none of that kind");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) { r.places.erase(r.places.begin() + (long)i); g_r.dirty = true; ImGui::PopID(); break; }
+            ImGui::SetNextItemWidth(260);
+            if (ImGui::DragFloat3("##pos", p.pos, 0.05f, -5000, 5000, "%.2f")) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(70);
+            if (ImGui::DragFloat("yaw", &p.yaw, 1, -360, 360, "%.0f")) g_r.dirty = true;
+            if (p.kind == "item") ImGui::SameLine(), item_input(g, "item##it", p.item);
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("Add a placement")) {
+            PPlace p;
+            if (!r.places.empty()) p = r.places.back(), p.pos[0] += 2;
+            r.places.push_back(p), g_r.dirty = true;
+        }
+    }
+}
+
+void pla_preview(Game &g) {
+    refresh_preview(g);
+    float side = std::min(ImGui::GetContentRegionAvail().x, 520.f);
+    if (!g_r.preview_ok) { ImGui::TextDisabled("(no picture yet: set the model)"); return; }
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::Image((ImTextureID)(intptr_t)g_r.tex, ImVec2(side, side));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    auto sc = [&](const float *p) { return ImVec2(at.x + (p[0] - g_r.lo[0]) / (g_r.hi[0] - g_r.lo[0]) * side, at.y + (p[2] - g_r.lo[1]) / (g_r.hi[1] - g_r.lo[1]) * side); };
+    auto mark = [&](const float *p, ImU32 col, const char *tag, bool picked) {
+        ImVec2 c = sc(p);
+        dl->AddCircleFilled(c, picked ? 8.f : 6.f, col);
+        if (picked) dl->AddCircle(c, 11, IM_COL32(255, 255, 255, 255), 0, 2);
+        dl->AddText(ImVec2(c.x + 8, c.y - 8), IM_COL32(20, 20, 20, 255), tag);
+    };
+    PRoom &r = g_p.room;
+    mark(r.exit, IM_COL32(40, 150, 255, 255), "exit", g_r.pick.kind == 0);
+    { ImVec2 c = sc(r.exit); dl->AddLine(c, ImVec2(c.x + 16, c.y), IM_COL32(40, 150, 255, 255), 2); }  // (you come out facing +x)
+    for (size_t i = 0; i < r.movers.size(); i++) mark(r.movers[i].pos, IM_COL32(150, 110, 60, 255), "mover", g_r.pick.kind == 2 && g_r.pick.index == (int)i);
+    for (size_t i = 0; i < r.items.size(); i++) mark(r.items[i].pos, IM_COL32(220, 40, 40, 255), "item", g_r.pick.kind == 4 && g_r.pick.index == (int)i);
+    float *pp = g_r.pick.kind == 0 ? r.exit : g_r.pick.kind == 2 && g_r.pick.index < (int)r.movers.size() ? r.movers[g_r.pick.index].pos
+              : g_r.pick.kind == 4 && g_r.pick.index < (int)r.items.size() ? r.items[g_r.pick.index].pos : nullptr;
+    if (ImGui::IsItemHovered()) {
+        ImVec2 m = ImGui::GetMousePos();
+        float x = g_r.lo[0] + (m.x - at.x) / side * (g_r.hi[0] - g_r.lo[0]), z = g_r.lo[1] + (m.y - at.y) / side * (g_r.hi[1] - g_r.lo[1]);
+        ImGui::SetTooltip("x %.2f  z %.2f%s", x, z, pp ? "\nclick: put the picked one here" : "\n(pick one in the list to place it)");
+        if (ImGui::IsMouseClicked(0) && pp) pp[0] = std::round(x * 20) / 20, pp[2] = std::round(z * 20) / 20, g_r.dirty = true;
+    }
+    ImGui::TextDisabled("North (-z) up, the model's frame. Blue: the way out, red: item spots, brown: moving parts.");
+}
+
+bool pla_load_file(Game &g, const std::string &name) {
+    Bytes b;
+    Json j;
+    std::string err, p = rooms_dir(g) + "/" + name;
+    if (!read_file(p, b) || !Json::parse(std::string(b.begin(), b.end()), j, err) || !pla_from_json(j, g_p.room, err)) {
+        g_r.status = p + ": " + (err.empty() ? "can't read" : err);
+        return false;
+    }
+    g_r.file = name, g_r.dirty = false, g_r.preview_of.clear(), g_r.pick = Pick();
+    g_r.room.model = g_p.room.model;  // (the preview's model)
+    g_r.status = "Loaded " + p;
+    return true;
+}
+
+bool pla_save_file(Game &g) {
+    std::error_code ec;
+    fs::create_directories(rooms_dir(g), ec);
+    if (g_r.file.empty()) g_r.file = g_p.room.area + ".json";
+    std::ofstream o(rooms_dir(g) + "/" + g_r.file, std::ios::trunc);
+    o << pla_to_json(g_p.room);
+    if (!o) { g_r.status = "Can't write " + rooms_dir(g) + "/" + g_r.file; return false; }
+    g_r.dirty = false;
+    list_files(g);
+    return true;
+}
+
+bool pla_build(Game &g) {
+    if (!pla_save_file(g)) return false;
+    Json j;
+    std::string err, log;
+    if (!Json::parse(pla_to_json(g_p.room), j, err)) { g_r.status = "Not built: " + err; return false; }
+    bool ok = pla_room_build(g, j, rooms_dir(g), log, err);
+    g_r.status = log + (ok ? "Built into the mod. Turn it on in the recomp's start screen (Mods) and walk through the door (a save past the opening story)."
+                           : "Not built: " + err);
+    return ok;
+}
+
+void pla_new_room(const std::string &area) {
+    g_p.room = PRoom();
+    g_p.room.area = area;
+    g_r.file = area + ".json", g_r.room.model.clear();
+    g_r.dirty = true, g_r.preview_of.clear(), g_r.pick = Pick();
+}
+
 }  // namespace
 
 void rooms_window(Game &g, bool *open) {
     if (!*open) return;
     ImGui::SetNextWindowSize(ImVec2(1180, 820), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Room Builder", open)) { ImGui::End(); return; }
-    if (g.kind() != GameKind::ZA) { ImGui::TextWrapped("The Room Builder makes new maps for Legends: Z-A (open its game folder)."); ImGui::End(); return; }
+    const bool pla = g.kind() == GameKind::Arceus;
+    if (g.kind() != GameKind::ZA && !pla) { ImGui::TextWrapped("The Room Builder makes new maps for Legends: Z-A and Legends: Arceus (open a game folder)."); ImGui::End(); return; }
     if (g.mod().empty()) { ImGui::TextWrapped("Open or make a mod first (File > New mod): the rooms are built into it."); ImGui::End(); return; }
-    if (g_r.mod != g.mod()) g_r.mod = g.mod(), list_files(g), g_r.file.clear(), g_r.room = Room(), g_r.preview_of.clear();
+    if (g_r.mod != g.mod()) g_r.mod = g.mod(), list_files(g), g_r.file.clear(), g_r.room = Room(), g_p.room = PRoom(), g_r.preview_of.clear();
+    if (pla) {  // (Arceus: formats/pla_room.h - a new area through a door, and placements in the game's own areas)
+        ImGui::TextDisabled("%s  (Legends: Arceus)", rooms_dir(g).c_str());
+        ImGui::SetNextItemWidth(220);
+        if (ImGui::BeginCombo("Room", g_r.file.empty() ? "(new)" : g_r.file.c_str())) {
+            for (const std::string &f : g_r.files)
+                if (ImGui::Selectable(f.c_str(), f == g_r.file)) pla_load_file(g, f);
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        static char pnm[64] = "ha_lzroom";
+        ImGui::SetNextItemWidth(140);
+        ImGui::InputText("##pnew", pnm, sizeof pnm);
+        ImGui::SameLine();
+        if (ImGui::Button("New room")) pla_new_room(pnm);
+        ImGui::SameLine();
+        if (ImGui::Button(g_r.dirty ? "Save*" : "Save")) pla_save_file(g) && (g_r.status = "Saved " + rooms_dir(g) + "/" + g_r.file, true);
+        ImGui::SameLine();
+        if (ImGui::Button("Build into the mod")) pla_build(g);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The area (a copy of Jubilife's photo studio): its model, collision, navmesh, doors, place name, light and fog,\n"
+                              "moving parts, light beams, item spots - and the placements in the game's own areas - into the open mod.");
+        if (ImGui::BeginTable("rb", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableNextColumn();
+            ImGui::BeginChild("ed", ImVec2(0, -110));
+            pla_editor(g);
+            ImGui::EndChild();
+            ImGui::TableNextColumn();
+            pla_preview(g);
+            ImGui::EndTable();
+        }
+        ImGui::BeginChild("status", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        ImGui::TextWrapped("%s", g_r.status.c_str());
+        ImGui::EndChild();
+        ImGui::End();
+        return;
+    }
     ImGui::TextDisabled("%s", rooms_dir(g).c_str());
     ImGui::SetNextItemWidth(220);
     if (ImGui::BeginCombo("Room", g_r.file.empty() ? "(new)" : g_r.file.c_str())) {
@@ -721,12 +1135,25 @@ void rooms_test(Game &g) {
         Json j;
         std::string err;
         if (read_file(src, b) && Json::parse(std::string(b.begin(), b.end()), j, err))
-            for (const char *k : {"model", "collision"})
+            for (const char *k : {"model", "collision"})  // (and an Arceus room's movers' models, below)
                 if (j[k].type == Json::Str && !j[k].string().empty() && j[k].string().find(".trmdl") == std::string::npos && j[k].string()[0] != '/')
                     fs::copy_file(fs::path(src).parent_path() / j[k].string(), rooms_dir(g) + "/" + j[k].string(), fs::copy_options::overwrite_existing, ec);
+        for (size_t i = 0; i < j["movers"].size(); i++) {
+            std::string m = j["movers"][i]["model"].string();
+            if (!m.empty() && m[0] != '/') fs::copy_file(fs::path(src).parent_path() / m, rooms_dir(g) + "/" + m, fs::copy_options::overwrite_existing, ec);
+        }
     }
     list_files(g);
     g_r.mod = g.mod();
+    if (g.kind() == GameKind::Arceus) {  // (an Arceus room file: the window's own load, save and build - formats/pla_room.h)
+        bool ok = pla_load_file(g, name);
+        if (ok) g_r.dirty = true;
+        g_p.open_all = s.find("|open") != std::string::npos;
+        if (ok && s.find("|build") != std::string::npos) ok = pla_build(g);
+        std::fprintf(stderr, "LS_TEST_ROOM (Arceus): %s - %zu movers, %zu item spots, %zu placements; %s\n", g_p.room.area.c_str(), g_p.room.movers.size(),
+                     g_p.room.items.size(), g_p.room.places.size(), g_r.status.c_str());
+        return;
+    }
     load_file(g, name);
     if (s.find("|build") != std::string::npos) build(g);
     std::fprintf(stderr, "LS_TEST_ROOM: %s - %zu boxes, %zu props, %zu people, %zu items, %zu wild; %s\n", g_r.room.map.c_str(), g_r.room.boxes.size(),
