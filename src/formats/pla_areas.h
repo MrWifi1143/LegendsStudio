@@ -90,12 +90,17 @@ bool pla_place_kind(const std::string &kind, int &list_field, std::vector<int> &
 bool pla_place_add(Game &g, const std::string &area, const std::vector<PlaPlaceSpec> &specs, Bytes &out, std::string &log, std::string &err);
 // The item objects of item spots (resident_release.gfpak #50314b165714ec47): [{0 key (Arceus hash of its name: "item_001"...),
 // 1 / 2 model .trmdl / _col.trcol, 3 (10), 4 the item it gives}]. An item spot's field 2 names one. The key of a row giving `item`
-// (found; allow_new: else a copy of the first row made, "item_lz_<item>" - in game such a row aborted the game when the area
-// loaded, cause not found, so it's off by default); table: the table written when a row was made (empty: unchanged).
+// (found; allow_new: else a copy of the first row made, "item_lz_<item>"); table: the table written when a row was made (empty:
+// unchanged). The game also keeps every item object's key in a registry made from a second table (kPlaItemRegistry,
+// resident_release #a09597854bcf8f1f: [{0 key, 1 model, 2 its col, 3-5 0.2, 6 the item, 7 name}], 185 rows - item_001's key is in
+// both) and looks each spot's object up there with unordered_map::at: a key missing there aborted the game when the area loaded
+// (f_7001be6d0c, the at() at 0x7001be7270 - checked in game 2026-11-26 with a Lua hook on the abort). So a new object gets a row
+// there too (registry: that table written; a copy of the row with the copied object's key).
 // Checked in game: a copy of the Fieldlands' item spot 001 giving the game's item 1613 lay where put, picked up: "Iron Chunk x1".
-// An area without item spots of its own (Jubilife) aborted with one added.
 constexpr uint64_t kPlaItemObjects = 0x50314b165714ec47ull;
-bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new = false);
+constexpr uint64_t kPlaItemRegistry = 0xa09597854bcf8f1full;
+bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new = false,
+                     Bytes *registry = nullptr);
 
 // An env set's weather table (bin/field/env/<set>/light_weather_table.bin: [{0 group, 1 param, 2 kind, 3..38 the 9 weathers' values,
 // 4 a weather (a colour's channels / a float's first)}] - what each weather multiplies the light file's value by): every weather's

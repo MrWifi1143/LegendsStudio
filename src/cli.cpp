@@ -2634,11 +2634,15 @@ int main(int argc, char **argv) {
         for (PlaPlaceSpec &p : specs)
             if (p.item_object) {  // (an item: the item object row that gives it)
                 uint64_t key;
-                Bytes t2;
-                if (!pla_item_object(g, (int)p.item_object, key, t2, log, err, new_items)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+                Bytes t2, t3;
+                if (!pla_item_object(g, (int)p.item_object, key, t2, log, err, new_items, &t3)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
                 if (!t2.empty()) {
                     int fi = g.find(kPlaItemObjects);
                     if (fi < 0 || !g.write_mod(g.files()[(size_t)fi], t2, err)) { std::fprintf(stderr, "item objects: %s\n", err.c_str()); return 1; }
+                }
+                if (!t3.empty()) {
+                    int fi = g.find(kPlaItemRegistry);
+                    if (fi < 0 || !g.write_mod(g.files()[(size_t)fi], t3, err)) { std::fprintf(stderr, "item object registry: %s\n", err.c_str()); return 1; }
                 }
                 p.item_object = key;
             }
@@ -4299,6 +4303,32 @@ int main(int argc, char **argv) {
             if (!g.write_mod(g.files()[fi], b, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
             std::printf("%s (%zu bytes) into the mod\n", p.c_str(), b.size());
         }
+    } else if (cmd == "mtrfind" && argc - a > 2) {  // mtrfind <text>: every material whose name, shader or a texture has <text>
+        // (any case; "-" = all): file, material, shader, render state, textures - finding a game material to copy (research)
+        g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
+        g.refresh_names();
+        auto low = [](std::string s) { for (char &c : s) c = (char)std::tolower((unsigned char)c); return s; };
+        const std::string want = low(argv[a + 2]);
+        size_t files = 0, hits = 0;
+        for (int fi : g.read_order()) {
+            const FileRef &f = g.files()[fi];
+            if (f.path.size() < 7 || f.path.compare(f.path.size() - 6, 6, ".trmtr")) continue;
+            Bytes b;
+            std::vector<Material> ms;
+            std::string e2;
+            if (!g.read(f, b, e2) || !parse_materials(b, f.path, ms, e2)) continue;
+            files++;
+            for (const Material &m : ms) {
+                std::string all = low(m.name + " " + m.shader);
+                for (auto &[k, v] : m.textures) all += " " + low(v);
+                if (want != "-" && all.find(want) == std::string::npos) continue;
+                hits++;
+                std::printf("%s | %s | %s | %s |", f.path.c_str(), m.name.c_str(), m.shader.c_str(), m.render.c_str());
+                for (auto &[k, v] : m.textures) std::printf(" %s=%s", k.c_str(), v.c_str());
+                std::printf("\n");
+            }
+        }
+        std::fprintf(stderr, "%zu material files, %zu materials matched\n", files, hits);
     } else if (cmd == "mats" && argc - a > 2) {  // mats <model.trmdl>: its materials (shader, options, textures, values)
         g.names().load_list(g.kind() == GameKind::Arceus ? names_default_pla() : names_default());
         std::map<std::string, Material> ms;

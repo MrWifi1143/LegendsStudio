@@ -415,9 +415,10 @@ bool pla_place_add(Game &g, const std::string &area, const std::vector<PlaPlaceS
     return true;
 }
 
-bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new) {
+bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string &log, std::string &err, bool allow_new, Bytes *registry) {
     Bytes b;
     table.clear();
+    if (registry) registry->clear();
     if (!read_table(g, kPlaItemObjects, b, err)) return false;
     fb::Vec v = fb::Table::root(fb::Buf{b.data(), b.size()}).vec(0);
     for (uint32_t i = 0; i < v.count && v.fits(4); i++)
@@ -430,9 +431,11 @@ bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string
             if (have.find(" " + std::to_string(it) + ",") == std::string::npos) have += " " + std::to_string(it) + ",";
         }
         err = "no item spot gives item " + std::to_string(item) + " (the game's item objects give:" + have.substr(0, have.size() - 1) +
-              "; new_items=1 makes a row of its own - that aborted the game in testing)";
+              "; new_items=1 makes an item object of its own)";
         return false;
     }
+    if (!registry) { err = "a new item object needs its registry row (pla_item_object registry)"; return false; }
+    const uint64_t src_key = v.table(0).scalar<uint64_t>(0, 0);
     fb::GrowShape sh;
     sh.share = {1, 2};  // (the first row's model)
     std::vector<size_t> made;
@@ -445,6 +448,25 @@ bool pla_item_object(Game &g, int item, uint64_t &key, Bytes &table, std::string
     int32_t it = item;
     std::memcpy(table.data() + t.pos + o4, &it, 4);
     log += "  item object item_lz_" + std::to_string(item) + " (#" + hex64(key) + "): item " + std::to_string(item) + "\n";
+    // its registry row (the game looks every spot's object up there - missing: an abort as the area loads): a copy of the copied
+    // object's own row there (else the first), its key and item
+    Bytes rb;
+    if (!read_table(g, kPlaItemRegistry, rb, err)) return false;
+    fb::Vec rv = fb::Table::root(fb::Buf{rb.data(), rb.size()}).vec(0);
+    if (!rv.count) { err = "the item object registry is empty"; return false; }
+    uint32_t src = 0;
+    for (uint32_t i = 0; i < rv.count && rv.fits(4); i++)
+        if (rv.table(i).scalar<uint64_t>(0, 0) == src_key) { src = i; break; }
+    fb::GrowShape rs;
+    rs.share = {1, 2, 7};
+    made.clear();
+    if (!fb::grow(rb, 0, {src}, rs, *registry, made, err)) return false;
+    fb::Table rt = fb::Table::at(fb::Buf{registry->data(), registry->size()}, made[0]);
+    uint16_t r0 = rt.field_off(0), r6 = rt.field_off(6);
+    if (!r0 || !r6) { err = "the item object registry row has no key / item field"; return false; }
+    std::memcpy(registry->data() + rt.pos + r0, &key, 8);
+    std::memcpy(registry->data() + rt.pos + r6, &it, 4);
+    log += "  its registry row (#" + hex64(kPlaItemRegistry) + "): a copy of row " + std::to_string(src) + "\n";
     return true;
 }
 

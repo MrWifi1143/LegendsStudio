@@ -411,12 +411,17 @@ id the Arceus hash of `<area>/<kind>/<name>`, moved), the file written again who
   8 its drop table), `mkrg` (Spiritomb's wisps), `unnn` (Unown), `balloon`, `ai_target`, `emitter` (field 2 an effect),
   `bg_parts`, `wormhole`. `from=` takes the entry from another area's file when this one is empty.
 - Item spots: field 2 names an item object (resident_release #50314b165714ec47: `{0 key, 1 / 2 model / collision, 3, 4 the
-  item}`); `plaitem` picks the game's object for the item (58 objects: ores, Apricorns, mushrooms, berries, Poke Balls...;
-  an item none gives is refused with the list). A row of its own (`new_items=1`) aborted the game when the area loaded.
+  item}`); `plaitem` picks the game's object for the item (58 objects: ores, Apricorns, mushrooms, berries, Poke Balls...).
+  An item none gives: `new_items=1` makes an object of its own (a copy of the first, "item_lz_<item>") AND its row in the
+  game's item object registry (resident_release #a09597854bcf8f1f, 185 rows `{0 key, 1 / 2 model / collision, 3-5, 6 the
+  item, 7 name}`): the game looks each spot's object up there with `unordered_map::at`, and a key missing there aborted the
+  game as the area loaded (found 2026-11-26 with a Lua hook on the abort: f_7001be6d0c, the miss at 0x7001be7270; the
+  object's row alone was the old "new item rows abort" and the "Jubilife aborts" dead ends - both the same missing key).
 - Checked in game (the Obsidian Fieldlands, `testout/maps2/evidence/`): an item spot added in front of the player lay
   there and was picked up ("Iron Chunk x1"); a copied Apricorn tree (`landmark_item`) stood where put; a copy of a path torch's
-  `emitter` (`#2`: by place - many entries are named "none") burns where put - the game's particle effects for maps. An area without item
-  spots of its own (Jubilife Village) aborted the game with one added - its kinds need an area that has them. A wisp copy
+  `emitter` (`#2`: by place - many entries are named "none") burns where put - the game's particle effects for maps. Jubilife
+  Village (no item spots of its own): two spots from the Fieldlands' file (`from=ha_area01`), one a new object for item 1710,
+  lay by the gate and the new one was picked up ("Poke Ball x1", `testout/maps2/evidence/pla_jubilife_*`). A wisp copy
   (`mkrg`) didn't show (its entry waits for FSYS_MKRG_ENABLE_PLACEMENT).
 
 ## Arceus interiors
