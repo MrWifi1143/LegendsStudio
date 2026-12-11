@@ -69,6 +69,10 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
         }
         msc.prims = std::move(rest);
     }
+    float mlo[3] = {1e30f, 1e30f, 1e30f}, mhi[3] = {-1e30f, -1e30f, -1e30f};  // (the model's bounds, before the import takes its prims: the sky's)
+    for (const ImportPrim &pr : msc.prims)
+        for (size_t v = 0; v + 2 < pr.pos.size(); v += 3)
+            for (int q = 0; q < 3; q++) mlo[q] = std::min(mlo[q], pr.pos[v + q]), mhi[q] = std::max(mhi[q], pr.pos[v + q]);
     InteriorModel im;
     InteriorTextures itx;
     if (!bake_file.empty() || sp.bake.type == Json::Obj) {  // (the room's light baked: one material on the light map atlas, the light in its AO map)
@@ -286,6 +290,26 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
         P("  mover %s: turning %.1f degrees a second round its pivot at %.2f %.2f %.2f\n", mname.c_str(), movers[i].mm.speed,
                     mp.pos[0], mp.pos[1], mp.pos[2]);
     }
+    // 6b. a sky of its own (formats/skybox.h): a box round the room (the model's bounds, its frame) with an unlit copy of a Pokemon
+    // material, its model row a copy of the room's, a stand-in collision, a bg_parts entry where the room stands
+    if (sp.skybox.type == Json::Obj) {
+        InteriorModel skm;
+        std::string slog;
+        if (!za_sky_model(g, sp.skybox, sp.sky_dir, base, tag, "", mlo, mhi, ex[1], skm, slog, err)) return fail("skybox");
+        P("%s", slog.c_str());
+        for (auto &[path, data] : skm.files)
+            if (!g.put_mod_file(base, path, data, err)) return fail(path);
+        std::string sname = skm.trmdl.substr(skm.trmdl.rfind('/') + 1);
+        sname = sname.substr(0, sname.size() - 6);
+        if (!pla_stand_in_col(sname)) return fail("sky collision");
+        log.clear();
+        fi = g.find(kPlaModelTable);
+        if (!pla_model_add(g, sname, "room_area00_s09", tab, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], tab, err)) return fail("sky model row");
+        P("%s", log.c_str());
+        PlaBgPart kp = parts[0];
+        kp.model = sname, kp.water = false;
+        parts.push_back(kp);
+    }
     if (!pla_bg_parts(g, sdir + "bg_parts/bg_parts.bin", parts, bp, err)) return fail("bg_parts");
     g.names().add(pdir + "bg_parts/bg_parts.bin"), g.refresh_names();
     if (!g.put_mod_file(sdir + "bg_parts/bg_parts.bin", pdir + "bg_parts/bg_parts.bin", bp, err)) return fail("bg_parts");
@@ -495,6 +519,15 @@ bool pla_room_build(Game &g, const Json &room, const std::string &dir, std::stri
         else mv.mm.axis[0] = ax == "x", mv.mm.axis[1] = ax.empty() || ax == "y", mv.mm.axis[2] = ax == "z";
         mv.mm.speed = (float)m["speed"].number(30);
         sp.movers.push_back(mv);
+    }
+    if (room["skybox"].type == Json::Obj) {
+        sp.skybox = room["skybox"], sp.sky_dir = dir;
+        // (the sky stands in the area's depth gradation like everything else - the photo studio's set left it a flat teal at any distance
+        // (420 m = 1500 m; near / far pushed to 20 / 40 km changed nothing), checked in game: DepthGradColor's alpha is its strength -
+        // 0 and the picture shows clean. Without a "fog" of the room's own it's 0 - "fog": "keep" keeps the set's, "off" always)
+        const std::string sf = room["skybox"]["fog"].type == Json::Str ? room["skybox"]["fog"].string() : "auto";
+        if (sf == "off" || (sf == "auto" && room["fog"].type != Json::Obj))
+            sp.tsets.push_back({"Gradation", "", "DepthGradColor", {0.5f, 0.6f, 0.65f, 0}});
     }
     if (room["beam"].type == Json::Obj) {
         const Json &b = room["beam"];

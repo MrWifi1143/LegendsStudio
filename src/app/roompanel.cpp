@@ -15,6 +15,7 @@
 #include "../formats/message.h"
 #include "../formats/pla_areas.h"
 #include "../formats/pla_room.h"
+#include "../formats/skybox.h"
 #include "gl.h"
 #include "imgui.h"
 
@@ -39,9 +40,24 @@ struct RBake {
     Json rest;  // (the room file's other bake keys, kept as they are: emissive_materials, focus, previews...)
 };
 
+// a sky of the map's own (the room file's "skybox", formats/skybox.h): a panorama or six faces, unlit on a box round the map
+struct RSky {
+    bool on = false;
+    int kind = 0;                 // 0 a panorama (one picture), 1 six faces
+    std::string image, faces[6];  // (files beside the room file, or absolute)
+    int layout = 0;               // six faces: 0 Source / GMod (rt lf bk ft up dn), 1 cubemap (px nx py ny pz nz)
+    float brightness = 1, yaw = 0, distance = 0, exposure = 1, saturation = 1;
+    bool game_sky = false;
+    int fog = 0;                  // 0 auto (the game's fog off unless the room has its own), 1 keep, 2 off
+    Json rest;                    // (other keys of the file's "skybox", kept)
+};
+const char *kSkySides[2][6] = {{"rt", "lf", "ft", "bk", "up", "dn"}, {"px", "nx", "nz", "pz", "py", "ny"}};
+const char *kSkySideNames[6] = {"east (+x)", "west (-x)", "south (+z)", "north (-z)", "up", "down"};
+
 struct Room {
     std::string map = "t1_lzroom", model, name = "My Room", copy = "t1_i003", music, ambience, weather, time;
     bool outdoor = false, navmesh = true, minimap = true, sky = false, light = false, bake = false;
+    RSky skybox;
     RBake bk;
     float brightness = 1, tint[3] = {1, 1, 1};
     std::vector<RBox> boxes;
@@ -60,6 +76,51 @@ std::string q(const std::string &s) { return json_escape(s); }  // (quoted)
 std::string f3(const float *v) { char b[96]; std::snprintf(b, sizeof b, "[%.3f, %.3f, %.3f]", v[0], v[1], v[2]); return b; }
 std::string fl(float v) { char b[32]; std::snprintf(b, sizeof b, "%.3f", v); return b; }
 void rd3(const Json &j, float *v) { for (size_t k = 0; k < 3 && k < j.size(); k++) v[k] = (float)j[k].number(); }
+std::string json_text(const Json &j);
+std::string sky_json(const RSky &k) {
+    std::string s = "{";
+    if (k.kind == 0) s += "\"image\": " + json_escape(k.image);
+    else {
+        s += "\"faces\": {";
+        for (int i = 0; i < 6; i++) s += std::string(i ? ", " : "") + json_escape(kSkySides[k.layout][i]) + ": " + json_escape(k.faces[i]);
+        s += "}";
+    }
+    s += ", \"brightness\": " + fl(k.brightness);
+    if (k.yaw != 0) s += ", \"yaw\": " + fl(k.yaw);
+    if (k.distance > 0) s += ", \"distance\": " + fl(k.distance);
+    if (k.exposure != 1) s += ", \"exposure\": " + fl(k.exposure);
+    if (k.saturation != 1) s += ", \"saturation\": " + fl(k.saturation);
+    if (k.game_sky) s += ", \"game_sky\": true";
+    if (k.fog) s += std::string(", \"fog\": ") + (k.fog == 1 ? "\"keep\"" : "\"off\"");
+    for (auto &[key, v] : k.rest.obj) s += ", " + json_escape(key) + ": " + json_text(v);
+    return s + "}";
+}
+RSky sky_of(const Json &j) {
+    RSky k;
+    if (j.type != Json::Obj) return k;
+    k.on = true;
+    if (j["image"].type == Json::Str) k.kind = 0, k.image = j["image"].string();
+    else if (j["faces"].type == Json::Obj || j["faces"].type == Json::Arr) {
+        k.kind = 1;
+        const Json &f = j["faces"];
+        static const int from_list[6] = {0, 1, 4, 5, 3, 2};  // (a list: px nx py ny pz nz)
+        if (f.type == Json::Arr) { k.layout = 1; for (size_t i = 0; i < 6 && i < f.size(); i++) k.faces[from_list[i]] = f[i].string(); }
+        else {
+            k.layout = f.has("px") || f.has("nx") || f.has("pz") || f.has("right") ? 1 : 0;
+            static const char *alias[6] = {"right", "left", "back", "front", "top", "bottom"};
+            for (int i = 0; i < 6; i++) k.faces[i] = f.has(kSkySides[k.layout][i]) ? f[kSkySides[k.layout][i]].string() : k.layout ? f[alias[i]].string() : "";
+        }
+    }
+    k.brightness = (float)j["brightness"].number(1), k.yaw = (float)j["yaw"].number(0), k.distance = (float)j["distance"].number(0);
+    k.exposure = (float)j["exposure"].number(1), k.saturation = (float)j["saturation"].number(1), k.game_sky = j["game_sky"].b;
+    k.fog = j["fog"].string() == "keep" ? 1 : j["fog"].string() == "off" ? 2 : 0;
+    k.rest.type = Json::Obj;
+    for (auto &[key, v] : j.obj)
+        if (key != "image" && key != "faces" && key != "brightness" && key != "yaw" && key != "distance" && key != "exposure" && key != "game_sky" &&
+            key != "saturation" && key != "fog")
+            k.rest.obj.emplace_back(key, v);
+    return k;
+}
 std::string json_text(const Json &j) {  // (a value written back as JSON)
     switch (j.type) {
     case Json::Bool: return j.b ? "true" : "false";
@@ -132,6 +193,7 @@ std::string to_json(const Room &r) {
     if (r.light) s += "  \"light\": {\"brightness\": " + fl(r.brightness) + ", \"tint\": " + f3(r.tint) + "},\n";
     s += "  \"navmesh\": " + std::string(r.navmesh ? "\"auto\"" : "false") + ",\n  \"minimap\": " + (r.minimap ? "true" : "false") + ",\n";
     if (r.sky) s += "  \"sky\": true,\n";
+    if (r.skybox.on) s += "  \"skybox\": " + sky_json(r.skybox) + ",\n";
     if (r.bake) s += "  \"bake\": " + bake_json(r.bk) + ",\n";
     s += "  \"collision\": [";
     for (size_t i = 0; i < r.boxes.size(); i++) s += std::string(i ? ",\n    " : "\n    ") + "{\"min\": " + f3(r.boxes[i].lo) + ", \"max\": " + f3(r.boxes[i].hi) + "}";
@@ -175,6 +237,7 @@ bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err)
     r.navmesh = j["navmesh"].type == Json::Null || j["navmesh"].b || j["navmesh"].type == Json::Obj || j["navmesh"].string() == "auto";
     r.minimap = j["minimap"].type == Json::Null || j["minimap"].b;
     r.sky = j["sky"].b;
+    r.skybox = sky_of(j["skybox"]);
     if (j["bake"].type == Json::Obj) r.bake = true, r.bk = bake_of(j["bake"]);
     Json cj;
     const Json *col = &j["collision"];
@@ -471,6 +534,99 @@ void bake_editor(RBake &b) {
     ImGui::Unindent();
 }
 
+// the sky's editor (both games' Room Builders): its pictures, brightness, turn, distance, and a panorama preview (north in the middle)
+void sky_editor(RSky &k, const std::string &dir) {
+    static GLuint tex = 0;
+    static std::string shown, msg;
+    ImGui::PushID("sky");
+    if (ImGui::Checkbox("Own sky (a picture)", &k.on)) g_r.dirty = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The map's sky from pictures - a panorama or six cube faces (PNG or Radiance .hdr) on a box round the map, drawn unlit.\n"
+                          "The game's fog and sun light stay; the sky picture doesn't change with the time of day.");
+    if (!k.on) { ImGui::PopID(); return; }
+    ImGui::Indent();
+    if (ImGui::RadioButton("Panorama", k.kind == 0)) k.kind = 0, g_r.dirty = true;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Six faces", k.kind == 1)) k.kind = 1, g_r.dirty = true;
+    if (k.kind == 0) {
+        text("Picture", k.image, 380, "panorama.png / .hdr (2:1, the middle looks north)");
+    } else {
+        ImGui::SameLine(), ImGui::SetNextItemWidth(240);
+        const char *lay[] = {"GMod / Source (rt lf ft bk up dn)", "Cubemap (px nx pz nz py ny)"};
+        if (ImGui::Combo("##layout", &k.layout, lay, 2)) g_r.dirty = true;
+        for (int i = 0; i < 6; i++) {
+            char lb[64];
+            std::snprintf(lb, sizeof lb, "%s - %s", kSkySides[k.layout][i], kSkySideNames[i]);
+            text(lb, k.faces[i], 300, "face.png");
+        }
+        ImGui::TextDisabled("A face is the view from the middle looking that way (not mirrored); a face left empty is black.");
+    }
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::SliderFloat("Brightness", &k.brightness, 0.1f, 2)) g_r.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("1 = the picture as it is, on screen (calibrated against the game's tone curve)");
+    ImGui::SameLine(), ImGui::SetNextItemWidth(140);
+    if (ImGui::SliderFloat("Saturation", &k.saturation, 0, 2)) g_r.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("1 = the picture's colours on screen (the game's tone curve pales bright skies: made up for)");
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::SliderFloat("Turn", &k.yaw, 0, 360, "%.0f deg")) g_r.dirty = true;
+    ImGui::SameLine(), ImGui::SetNextItemWidth(140);
+    if (ImGui::SliderFloat("HDR exposure", &k.exposure, 0.05f, 4, "%.2f", ImGuiSliderFlags_Logarithmic)) g_r.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales a .hdr picture's light before it's stored (what reaches 1.0 is white)");
+    ImGui::SetNextItemWidth(140);
+    if (ImGui::InputFloat("Distance (m)", &k.distance, 0, 0, "%.0f")) g_r.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The box's half size; 0 = past the map's farthest point, at least 1500 m");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Game's sky behind it", &k.game_sky)) g_r.dirty = true;
+    ImGui::SetNextItemWidth(300);
+    const char *fogs[] = {"Game's fog: off unless the room has fog", "Game's fog: keep (the sky in it)", "Game's fog: off"};
+    if (ImGui::Combo("##skyfog", &k.fog, fogs, 3)) g_r.dirty = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sky box stands in the fog like the map: the game's default haze leaves it mostly fog colour");
+    // the preview: a 512 x 256 panorama of what the box will show (redone when the pictures, turn or exposure change)
+    RSky pk = k;
+    pk.brightness = 1, pk.distance = 0, pk.game_sky = false;
+    std::string key = dir + "|" + sky_json(pk);
+    if (key != shown) {
+        shown = key, msg.clear();
+        Json j;
+        std::string err, log;
+        SkyCube c;
+        if (Json::parse(sky_json(pk), j, err) && sky_cube_load(j, dir, c, log, err)) {
+            const int W = 512, H = 256;
+            std::vector<uint8_t> px((size_t)W * H * 4, 255);
+            const float ya = -k.yaw * 3.14159265f / 180.f, cy = std::cos(ya), sy = std::sin(ya);
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    float ph = ((x + 0.5f) / W - 0.5f) * 6.2831853f, th = (0.5f - (y + 0.5f) / H) * 3.14159265f;
+                    float d[3] = {std::sin(ph) * std::cos(th), std::sin(th), -std::cos(ph) * std::cos(th)}, col[3];
+                    float r[3] = {d[0] * cy - d[2] * sy, d[1], d[0] * sy + d[2] * cy};
+                    c.sample(r, col);
+                    const float L = 0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2];
+                    for (int q = 0; q < 3; q++) {
+                        float v = std::clamp((L + k.saturation * (col[q] - L)) * k.exposure, 0.f, 1.f);
+                        px[((size_t)y * W + x) * 4 + q] = (uint8_t)std::lround((v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f) * 255);
+                    }
+                }
+            if (!tex) glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        } else msg = err;
+    }
+    if (!msg.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", msg.c_str());
+    else if (tex) {
+        float w = std::min(ImGui::GetContentRegionAvail().x, 512.f);
+        ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(w, w / 2));
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(at.x, at.y + w / 4), ImVec2(at.x + w, at.y + w / 4), IM_COL32(255, 255, 255, 90));
+        const char *lab[] = {"S", "W", "N", "E"};
+        for (int i = 0; i < 4; i++) dl->AddText(ImVec2(at.x + w * i / 4 + 3, at.y + w / 4 + 2), IM_COL32(255, 255, 255, 220), lab[i]);
+    }
+    ImGui::Unindent();
+    ImGui::PopID();
+}
+
 void editor(Game &g) {
     Room &r = g_r.room;
     values(g);
@@ -486,11 +642,13 @@ void editor(Game &g) {
         if (ImGui::Checkbox("Outdoor (sun and sky)", &r.outdoor)) g_r.dirty = true;
         ImGui::SameLine();
         if (ImGui::Checkbox("Sky model", &r.sky)) g_r.dirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The game's own sky (clouds, sun and moon by the time of day)");
         ImGui::SameLine();
         if (ImGui::Checkbox("Navigation mesh", &r.navmesh)) g_r.dirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where people and Pokemon walk: made from the room's collision (walls, solid props cut out)");
         ImGui::SameLine();
         if (ImGui::Checkbox("Minimap", &r.minimap)) g_r.dirty = true;
+        sky_editor(r.skybox, rooms_dir(g));
         combo("Music", r.music, g_r.music), combo("Ambience", r.ambience, g_r.ambience);
         combo("Weather", r.weather, {"main", "room", "snowy", "desert"}), combo("Light / time of day", r.time, g_r.times);
         if (ImGui::Checkbox("Own light", &r.light)) g_r.dirty = true;
@@ -686,6 +844,7 @@ struct PRoom {
     float ao_floor = 0.08f;
     RBake bk;
     bool navrect = false, ramps = true, new_items = false;
+    RSky skybox;
     std::vector<PMover> movers;
     std::vector<PItem> items;
     std::vector<PPlace> places;
@@ -709,6 +868,7 @@ std::string pla_to_json(const PRoom &r) {
     if (r.env) s += "  \"env\": true,\n";
     if (r.fog) s += "  \"fog\": {\"near\": " + fl(r.fog_near) + ", \"far\": " + fl(r.fog_far) + ", \"color\": " + f3(r.fog_col) + "},\n";
     if (r.sky) s += "  \"sky\": " + f3(r.sky_col) + ",\n";
+    if (r.skybox.on) s += "  \"skybox\": " + sky_json(r.skybox) + ",\n";
     s += "  \"beam\": {\"color\": " + f3(r.beam_col) + ", \"glow\": " + fl(r.beam_glow) + ", \"opacity\": " + fl(r.beam_opacity) + "},\n";
     if (r.bake) {
         std::string b = bake_json(r.bk);
@@ -745,6 +905,7 @@ bool pla_from_json(const Json &j, PRoom &r, std::string &err) {
     r.tiles = (float)j["tiles"].number(0), r.env = j["env"].b;
     if (j["fog"].type == Json::Obj) r.fog = true, r.fog_near = (float)j["fog"]["near"].number(4), r.fog_far = (float)j["fog"]["far"].number(45), rd3(j["fog"]["color"], r.fog_col);
     if (j["sky"].size() >= 3) r.sky = true, rd3(j["sky"], r.sky_col);
+    r.skybox = sky_of(j["skybox"]);
     if (j["beam"].type == Json::Obj) {
         if (j["beam"]["color"].size() >= 3) rd3(j["beam"]["color"], r.beam_col);
         r.beam_glow = (float)j["beam"]["glow"].number(3), r.beam_opacity = (float)j["beam"]["opacity"].number(0.3);
@@ -877,6 +1038,7 @@ void pla_editor(Game &g) {
         ImGui::SameLine();
         if (ImGui::Checkbox("Own light set", &r.env)) g_r.dirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("An env set of the area's own (fog and sky give it one anyway): the photo studio's light, copied");
+        sky_editor(r.skybox, rooms_dir(g));
         ImGui::SeparatorText("Light beams (materials named lz_beam...)");
         if (ImGui::ColorEdit3("Beam colour", r.beam_col, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
         ImGui::SameLine(), ImGui::SetNextItemWidth(90);

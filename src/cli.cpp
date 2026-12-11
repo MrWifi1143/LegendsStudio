@@ -78,6 +78,7 @@ namespace ls { bool za_trmmt_roundtrip(const Bytes &in, Bytes &out); }
 #include "fb/raw.h"
 #include "core/json.h"
 #include "formats/interior.h"
+#include "formats/skybox.h"
 #include "vfs/game.h"
 #include "vfs/gfpak.h"
 
@@ -3180,6 +3181,42 @@ int main(int argc, char **argv) {
                                                : za_room_build(g, js, sl == std::string::npos ? "." : jp.substr(0, sl), log, err);
         std::printf("%s", log.c_str());
         if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    } else if (cmd == "skypano" && argc - a > 3) {  // skypano <room.json> <out.png> [width] [atlas.png]: the room's "skybox" as a panorama
+        // (north in the middle, its turn / exposure / saturation applied: what the sky box shows, formats/skybox.h) - and the atlas the
+        // game gets (stored darker by its headroom)
+        Bytes jb;
+        Json js;
+        std::string jp = argv[a + 2], log;
+        if (!read_file(jp, jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "%s: %s\n", jp.c_str(), err.c_str()); return 1; }
+        const Json &sj = js.has("skybox") ? js["skybox"] : js;
+        size_t sl = jp.rfind('/');
+        SkyCube c;
+        if (!sky_cube_load(sj, sl == std::string::npos ? "." : jp.substr(0, sl), c, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+        const int W = argc - a > 4 ? std::max(64, std::atoi(argv[a + 4])) : 2048, H = W / 2;
+        const float ex = (float)sj["exposure"].number(1), sat = (float)sj["saturation"].number(1);
+        const float ya = -(float)sj["yaw"].number(0) * 3.14159265f / 180.f, cy = std::cos(ya), sy = std::sin(ya);
+        std::vector<uint8_t> px((size_t)W * H * 4, 255);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                float ph = ((x + 0.5f) / W - 0.5f) * 6.2831853f, th = (0.5f - (y + 0.5f) / H) * 3.14159265f;
+                float d[3] = {std::sin(ph) * std::cos(th), std::sin(th), -std::cos(ph) * std::cos(th)}, col[3];
+                float r[3] = {d[0] * cy - d[2] * sy, d[1], d[0] * sy + d[2] * cy};
+                c.sample(r, col);
+                const float L = 0.2126f * col[0] + 0.7152f * col[1] + 0.0722f * col[2];
+                for (int q = 0; q < 3; q++) {
+                    float v = std::clamp((L + sat * (col[q] - L)) * ex, 0.f, 1.f);
+                    px[((size_t)y * W + x) * 4 + q] = (uint8_t)std::lround((v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f) * 255);
+                }
+            }
+        if (!png_write(argv[a + 3], px.data(), W, H)) { std::fprintf(stderr, "can't write %s\n", argv[a + 3]); return 1; }
+        std::printf("%s%s: %dx%d panorama\n", log.c_str(), argv[a + 3], W, H);
+        if (argc - a > 5) {
+            std::vector<uint8_t> at;
+            uint32_t w = 0, h = 0;
+            float hr = sky_atlas(c, std::clamp((uint32_t)sj["size"].number(1024) / 4 * 4, 16u, 4096u), 8, ex, at, w, h, (float)sj["yaw"].number(0), sat, 4);
+            if (!png_write(argv[a + 5], at.data(), w, h)) { std::fprintf(stderr, "can't write %s\n", argv[a + 5]); return 1; }
+            std::printf("%s: %ux%u atlas (stored / %.2f)\n", argv[a + 5], w, h, hr);
+        }
     } else if (cmd == "interior" && argc - a > 11) {  // --mod <dir> interior <map> <model.trmdl> <boxes.json> x y z yaw <to map> <to door> <door name> [full]:
         // a new interior's scenes (formats/interior.h): the model, collision boxes ([{"min":[x,y,z],"max":[x,y,z]}] in the map's frame),
         // its way out standing at x y z facing yaw (where the player arrives); register the map with sceneareaadd

@@ -31,6 +31,7 @@
 #include "../core/json.h"
 #include "rig.h"
 #include "skeleton.h"
+#include "skybox.h"
 
 namespace ls {
 
@@ -268,8 +269,40 @@ struct MtrCopy {
                                  // relative to its folder, ../../../../share_tex/..., the same from every field/model/<a>/<b>/<c>/)
 };
 // (keep: only the materials named in it stay - the base's own that no part uses would each load their textures with every model)
+static const fb::RawShape &trmtr_shape();
+static bool trmtr_clone_into(Bytes &tr, fb::NodeP &r, fb::Field *mats, const std::vector<MtrCopy> &clones, std::string &err,
+                             const std::set<std::string> *keep);
+// a material's render type (field 15: "Opaque", "Blend", "Add"...) set
+static bool trmtr_set_render(Bytes &tr, const std::string &mat, const std::string &render, std::string &err) {
+    fb::Table root = fb::Table::root({tr.data(), tr.size()});
+    if (!root.ok) { err = "not a material file"; return false; }
+    fb::NodeP r = fb::raw_read(root, trmtr_shape());
+    fb::Field *mats = fb::raw_field(*r, 1);
+    if (!mats) { err = "no materials"; return false; }
+    bool done = false;
+    for (fb::NodeP &m : mats->tables) {
+        const fb::Field *nf = fb::raw_field(*m, 0);
+        if (!nf || nf->str != mat) continue;
+        fb::Field rf;
+        rf.kind = fb::Field::String, rf.id = 15, rf.str = render;
+        fb::raw_set(*m, rf);
+        done = true;
+    }
+    if (!done) { err = "no material " + mat; return false; }
+    tr = fb::build(*r);
+    return true;
+}
 static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::string &err, const std::set<std::string> *keep = nullptr) {
     if (clones.empty() && !keep) return true;
+    const fb::RawShape &shape = trmtr_shape();
+    fb::Table root = fb::Table::root({tr.data(), tr.size()});
+    if (!root.ok) { err = "not a material file"; return false; }
+    fb::NodeP r = fb::raw_read(root, shape);
+    fb::Field *mats = fb::raw_field(*r, 1);
+    if (!mats) { err = "no materials"; return false; }
+    return trmtr_clone_into(tr, r, mats, clones, err, keep);
+}
+static const fb::RawShape &trmtr_shape() {
     static const fb::RawShape shape = [] {
         fb::RawShape opt, shader, tex, named, mat, r;
         opt.str(0).str(1);
@@ -281,11 +314,11 @@ static bool trmtr_clone(Bytes &tr, const std::vector<MtrCopy> &clones, std::stri
         r.tabs(1, mat);
         return r;
     }();
-    fb::Table root = fb::Table::root({tr.data(), tr.size()});
-    if (!root.ok) { err = "not a material file"; return false; }
-    fb::NodeP r = fb::raw_read(root, shape);
-    fb::Field *mats = fb::raw_field(*r, 1);
-    if (!mats) { err = "no materials"; return false; }
+    return shape;
+}
+static bool trmtr_clone_into(Bytes &tr, fb::NodeP &r, fb::Field *mats, const std::vector<MtrCopy> &clones, std::string &err,
+                             const std::set<std::string> *keep) {
+    const fb::RawShape &shape = trmtr_shape();
     size_t n0 = mats->tables.size();
     std::map<const Bytes *, fb::NodeP> others;  // (other files' material lists)
     for (const MtrCopy &mc : clones) {
@@ -732,8 +765,17 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                 for (uint32_t t = 0; t < tex.count && tex.fits(4); t++) {
                     std::string slot(tex.table(t).string(0)), old(tex.table(t).string(1));
                     std::string like = path_normalize(dir + old), nn;
+                    if (topt.foreign.count(mname)) {  // (a copy of another file's material: its textures are beside that file - an
+                        // ik_chara material names its own folder's; a field one's ../../ paths are the same from here)
+                        const std::string fl = path_normalize(path_dir(topt.foreign.at(mname).first) + old);
+                        if (g.find(fnv1a64(fl)) >= 0) like = fl;
+                    }
                     bool ok = true;
-                    if (slot == "BaseColorMap") nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7 && has_pic);
+                    const bool emis = topt.emissive_pic.count(mname) && has_pic;
+                    if (slot == "BaseColorMap" && emis) nn = tag + "_black_alb.bntx", ok = plain(like, nn, 0, 0, 0, 255);
+                    else if (slot == "EmissionColorMap" && emis)
+                        nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_emv.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7);
+                    else if (slot == "BaseColorMap") nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7 && has_pic);
                     else if (slot == "LightMap") { if (!bake) opts.push_back({i, "EnableLightMap", "False"}); }  // (no bake: the base's map
                     // doesn't fit the room - turned off, the material's shader variant without it, lit by the scene)
                     else if (slot == "NormalMap") nn = tag + "_nrm.bntx", ok = plain(like, nn, 128, 128, 255, 255);
@@ -2212,6 +2254,95 @@ bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx,
     return true;
 }
 
+// A map's own sky (room "skybox", formats/skybox.h; docs/interiors.md "A sky of its own"): the faces / panorama made into one atlas
+// picture on a sphere round the map (its model's middle, x z; y the way out's, eye height). Its material: Z-A "unlit" - a copy of the game's Unlit shader
+// (ik_chara ob0005's tower_crystal_in_mat: colour x BaseColor x EmissionIntensity, no light, no shadow; the game's fog does reach it);
+// Arceus "emission" - a black Standard material (Jubilife's house03_04) with the picture as its emission (its Unlit is only on
+// Pokemon, and a field model with it crashed the area's loading - SIGSEGV in f_7002a31604, testout/maps2/sky/game/p1). (Z-A's Effect
+// shader - the light shaft glow - came out white; "render": "Blend" changed nothing: research only.) "brightness" (1 = the picture as
+// it is on screen, calibrated), "saturation" (1 = its colours: the tone curve's paling made up for), "exposure" (HDR pictures, before
+// they're clamped), "size" (a face's pixels, 1024), "distance" (the radius), "yaw", "center".
+bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
+                  const float lo[3], const float hi[3], float eye_y, InteriorModel &im, std::string &log, std::string &err) {
+    SkyCube cube;
+    if (!sky_cube_load(skj, dir, cube, log, err)) return false;
+    const uint32_t face = std::clamp((uint32_t)skj["size"].number(1024) / 4 * 4, 16u, 4096u), border = 8;
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    // (saturation 1 = the picture's colours on screen: Z-A's tone curve pales bright skies - gm_construct's zenith 136 193 255 came out
+    // 157 204 239; at 1.4 128 205 244 - so the Unlit sky gets 1.35x first)
+    const std::string kind0 = skj["material"].type == Json::Str ? skj["material"].string() : "unlit";
+    const float sat = (float)skj["saturation"].number(1) * (kind0 == "unlit" && g.kind() != GameKind::Arceus ? 1.35f : 1.f);
+    const float headroom = sky_atlas(cube, face, border, (float)skj["exposure"].number(1), px, w, h, (float)skj["yaw"].number(0), sat, 4);
+    float centre[3] = {0, 0, 0}, far = 0;
+    if (lo[0] <= hi[0]) {
+        centre[0] = (lo[0] + hi[0]) / 2, centre[2] = (lo[2] + hi[2]) / 2;
+        // (y: where the player stands - the way out's height: a sphere centred 300 m above gm_flatgrass's floor (y 0, the floor at
+        // -312) put the picture's horizon 11 degrees up and curved, checked in game)
+        centre[1] = eye_y + 1.5f;
+        for (int k = 0; k < 3; k++) far = std::max(far, std::max(std::fabs(lo[k] - centre[k]), std::fabs(hi[k] - centre[k])));
+    }
+    if (skj["center"].size() >= 3) vec3(skj["center"], centre);
+    // (the radius: past the model's farthest point, at least 1500 m, at most 4400 - the game's sky1 is a 4505 m sphere, its far plane
+    // between 5.1 and 6.1 km: a 3D skybox reaching farther - gm_construct's city, 6.8 km - is cut there)
+    const float half = (float)skj["distance"].number(std::min(4400.f, std::max(1500.f, far * 1.25f)));
+    ImportScene sc;
+    const std::string mat = "lz_sky";
+    sky_box_scene(half, centre, face, border, px, w, h, mat, sc);
+    if (!skj["preview"].string().empty()) png_write(rel_to(dir, skj["preview"].string()), px.data(), w, h);
+    InteriorTextures st;
+    st.max_side = 0, st.budget_mb = 0, st.exact_images = {0};
+    if (skj.has("bc7")) st.bc7 = skj["bc7"].b;
+    st.out_dir = out_dir;
+    const bool pla = g.kind() == GameKind::Arceus;
+    const std::string kind = skj["material"].type == Json::Str ? skj["material"].string() : pla ? "emission" : "unlit";
+    if (kind == "unlit" && pla) { err = "Arceus: material emission (its Unlit, a Pokemon material, crashed the area's loading)"; return false; }
+    if (kind == "unlit") st.foreign[mat] = {"ik_chara/model_ob/ob0005_00_mf/ob0005_00.trmtr", "tower_crystal_in_mat"};
+    else if (kind == "emission") {  // (a lit Standard material, black, its picture as its light: Jubilife's house03_04)
+        if (pla) st.foreign[mat] = {"bin/field/model/pack/objects_area00_house03.trmtr", "objects_area00_house03_04"};
+        else { err = "material emission: Arceus only (Z-A: unlit)"; return false; }
+        st.emissive_pic.insert(mat);
+    }
+    else if (kind != "standard" && kind != "emission") { err = "material: unlit (Z-A), emission (Arceus) or standard"; return false; }
+    // (brightness 1 = the picture as it is on screen: the Unlit colour x 0.72 - measured in game on gm_construct by day (clock), a grey
+    // ramp panorama: at x1 mid greys came out 1.33x brighter (sRGB 144 -> 170, 208 -> 241) and blues paled past 1.0, at x0.5 darker
+    // (144 -> 119); the game's tone curve keeps a toe, so the darkest greys stay a little darker)
+    const float b = (float)skj["brightness"].number(1);
+    // (Arceus, emission by day in the photo studio's set, gm_flatgrass's sky (zenith 65 209 255 alone): x1 clipped it to 84 255 255,
+    // x0.65 gave 53 175 215 - so 0.8)
+    const float ei = b * headroom * (kind == "unlit" && !pla ? 0.72f : pla && kind == "emission" ? 0.8f : 1.f);
+    if (!za_interior_model(g, base, &sc, tag + "_sky", im, err, nullptr, nullptr, 64, st)) return false;
+    log += im.log;
+    for (auto &[path, data] : im.files) {  // (its light: EmissionIntensity - put, as a template's 0 isn't stored)
+        if (path.size() < 6 || path.compare(path.size() - 6, 6, ".trmtr")) continue;
+        fb::Table r = fb::Table::root({data.data(), data.size()});
+        fb::Vec mats = r.vec(1);
+        for (uint32_t k = 0; k < mats.count && mats.fits(4); k++)
+            if (std::string(mats.table(k).string(0)) == mat) { set_float_param(data, k, "EmissionIntensity", ei); break; }
+    }
+    if (skj["render"].type == Json::Str)  // (research: the material's render type - "Blend" draws it with the transparent pass)
+        for (auto &[path, data] : im.files)
+            if (path.size() > 6 && !path.compare(path.size() - 6, 6, ".trmtr") && !trmtr_set_render(data, mat, skj["render"].string(), err)) return false;
+    if (pla && kind == "emission")
+        for (auto &[path, data] : im.files) {
+            if (path.size() < 6 || path.compare(path.size() - 6, 6, ".trmtr")) continue;
+            fb::Table r = fb::Table::root({data.data(), data.size()});
+            fb::Vec mats = r.vec(1);
+            for (uint32_t k = 0; k < mats.count && mats.fits(4); k++) {
+                if (std::string(mats.table(k).string(0)) != mat) continue;
+                set_int_param(data, k, "CastShadow", 0);
+                set_int_param(data, k, "ReceiveShadow", 0);
+                set_float_param(data, k, "Roughness", 1);
+                break;
+            }
+        }
+    char ln[200];
+    std::snprintf(ln, sizeof ln, "  sky box: %s, %ux%u atlas (faces %u px), radius %.0f m round %.0f %.0f %.0f, %s material, brightness %.2f"
+                  " (stored / %.2f)\n", im.trmdl.c_str(), w, h, face, half, centre[0], centre[1], centre[2], kind.c_str(), b, headroom);
+    log += ln;
+    return true;
+}
+
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
     InteriorSpec sp;
     sp.map = room["map"].string();
@@ -2255,6 +2386,11 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         }
         model_sc.prims = std::move(rest);
     }
+    float model_lo[3] = {1e30f, 1e30f, 1e30f}, model_hi[3] = {-1e30f, -1e30f, -1e30f};  // (the model's bounds: where a sky box goes)
+    for (const ImportScene *s2 : {&model_sc, &water_sc})
+        for (const ImportPrim &p : s2->prims)
+            for (size_t v = 0; v + 2 < p.pos.size(); v += 3)
+                for (int k = 0; k < 3; k++) model_lo[k] = std::min(model_lo[k], p.pos[v + k]), model_hi[k] = std::max(model_hi[k], p.pos[v + k]);
     // ---- a big map: its triangles in tiles ("tiles": 64 or {"size": 64, "meshes": true}), each tile a model of its own (the game leaves
     // out what's off screen by each model's bounds); "cull": {"<mesh name prefix>": metres} - models of those meshes aren't drawn past it
     const Json &tlj = room["tiles"];
@@ -2912,7 +3048,20 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         for (size_t i = 0; i < wsurf.size(); i++) log += (i ? ", " : "") + wsurf[i];
         log += ")\n";
     }
-    if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
+    // ---- a sky of its own ("skybox": formats/skybox.h - six faces or a panorama on a box round the map, an unlit material): the
+    // game's sky model left out then (it would only be behind the box)
+    const Json &skj = room["skybox"];
+    if (skj.type == Json::Obj) {
+        InteriorModel im;
+        std::string slog;
+        const float eye_y = room["exit"]["pos"].size() >= 3 ? (float)room["exit"]["pos"][1].number() : 0.f;
+        if (!za_sky_model(g, skj, dir, base, tag, mt_dir_of(sp.map), model_lo, model_hi, eye_y, im, slog, err)) { err = "skybox: " + err; return false; }
+        log += slog;
+        for (auto &[path, data] : im.files)
+            if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
+        sp.extra_models.push_back(im.trmdl);
+        if (skj["game_sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
+    } else if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
     const Json &nvj = room["navmesh"];
     bool nav_auto = (nvj.type == Json::Str && nvj.string() == "auto") || (nvj.type == Json::Obj && nvj["auto"].b);
     if (nav_auto) {  // ("auto": generated from the collision - boxes, solid props, a mesh - cut around walls and obstacles, formats/navgen.h)
@@ -3031,6 +3180,17 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     std::vector<LightPut> atmo;
     bool atmo_done = false;
     if (!za_atmosphere_puts(room, atmo, err)) return false;
+    {  // (a picture sky: the box stands in the game's fog like the map - the master light's, Lumiose's haze (FogIntensity 0.8 past
+        // ~700-900 m), left it mostly fog colour (Harvest Hollow, checked in game). "fog": "auto" (default) turns the game's fog off when
+        // the room has none of its own - as a GMod map without env_fog_controller has none -, "keep" keeps it, "off" always off)
+        const Json &skj0 = room["skybox"];
+        const std::string sf = skj0["fog"].type == Json::Str ? skj0["fog"].string() : "auto";
+        const bool own_fog = room["atmosphere"].has("fog") || room["fog"].type == Json::Obj;
+        if (skj0.type == Json::Obj && (sf == "off" || (sf == "auto" && !own_fog))) {
+            atmo.push_back({"Fog", "Fog", "FogIntensity", {0}}), atmo.push_back({"Fog", "Fog", "HeightFogIntensity", {0}});
+            log += "  sky: the game's fog off (the room has none of its own; skybox \"fog\": \"keep\" keeps it)\n";
+        }
+    }
     // (which file: 1, the time of day's set (lightFile_p1 - "" = the game's clock, master.trlgt), which the game lays over its
     // master light, or 2, the room's own on top of that)
     // A weather kept for good ("atmosphere": {"weather": "mist" | "cloudy" | "rain" | "storm" | "clear_sunny" | "rainbow"}): the game's
