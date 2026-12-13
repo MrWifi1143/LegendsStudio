@@ -434,6 +434,15 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
     log.clear();
     fi = g.find(kPlaDoorTable);
     if (!pla_door_add(g, {din, dout}, dt, log, err) || fi < 0 || !g.write_mod(g.files()[(size_t)fi], dt, err)) return fail("doors");
+    if (!g.mod().empty()) {  // (maps.ini: where to stand outside its door - the recomp's runtime/savefix.c moves a save made inside
+        // the area there when the mod is gone; 2.2 m in front of the door, as the game puts you coming out, facing away from it)
+        InteriorDoor md;
+        md.to_map = area, md.pos[0] = in[0], md.pos[1] = in[1], md.pos[2] = in[2], md.yaw = in[3] + 180.f;
+        md.exit_point[0] = 0, md.exit_point[1] = 0, md.exit_point[2] = 2.2f;
+        if (md.yaw > 180.f) md.yaw -= 360.f;
+        if (!maps_ini_set(g.mod() + "/../maps.ini", md, outside, err)) return fail("maps.ini");
+        log += "  maps.ini: " + area + " = " + outside + " (outside its door)\n";
+    }
     P("%s  %s: its navmesh (%s), %.1f..%.1f x %.1f..%.1f z\ninterior %s done\n", log.c_str(), tn.c_str(), navrect_only ? "one rectangle" : "generated",
                 flo[0], fhi[0], flo[2], fhi[2], area.c_str());
     return true;
