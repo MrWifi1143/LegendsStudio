@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <set>
 
@@ -112,11 +113,19 @@ RecompInstall inspect_recomp(const std::string &root_in, const std::string &exe)
     return r;
 }
 
+// The editor's own folder (with a trailing /): the Linux release's launcher runs the binary through its bundled
+// lib/ld-linux-x86-64.so.2 (SDL_GetBasePath would answer lib/) and says where it is in LEGENDS_STUDIO_DIR
+static const char *own_dir() {
+    static std::string d;
+    if (const char *e = std::getenv("LEGENDS_STUDIO_DIR"); e && *e) return (d = std::string(e) + (e[std::strlen(e) - 1] == '/' ? "" : "/")).c_str();
+    return SDL_GetBasePath();
+}
+
 std::vector<std::pair<std::string, int>> find_recomp_appimages() {
     std::vector<std::pair<std::string, int>> out;
     std::string h = home();
     std::vector<std::string> dirs{h, h + "/Applications", h + "/Downloads", h + "/Desktop", h + "/Games", h + "/AppImages", h + "/.local/bin", h + "/bin"};
-    if (const char *b = SDL_GetBasePath()) dirs.push_back(fs::path(b).parent_path().parent_path().string());
+    if (const char *b = own_dir()) dirs.push_back(fs::path(b).parent_path().parent_path().string());
     std::set<std::string> seen;
     for (const std::string &d : dirs) {
         std::error_code ec;
@@ -159,7 +168,7 @@ std::vector<RecompInstall> find_recomp_installs(const std::vector<std::string> &
 #ifdef _WIN32
     for (const char *d : {"C:/Games", "D:/Games", "C:/Program Files", "D:/"}) bases.push_back(d);
 #endif
-    if (const char *b = SDL_GetBasePath()) {  // (the editor's own folder: releases unzipped side by side)
+    if (const char *b = own_dir()) {  // (the editor's own folder: releases unzipped side by side)
         fs::path me = fs::path(b).parent_path();
         bases.push_back(me.string());
         bases.push_back(me.parent_path().string());
