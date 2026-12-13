@@ -1,7 +1,7 @@
 # Texture packs
 
-Replace or upscale any of the game's textures without rebuilding the game's archives. The recomps (Legends: Arceus
-first; Z-A to follow) swap a texture for a pack's PNG when the game uploads it, at any size.
+Replace or upscale any of the game's textures without rebuilding the game's archives. Both recomps (Legends:
+Arceus and Z-A) swap a texture for a pack's PNG / DDS when the game uploads it, at any size.
 
 ## 1. Export the game's textures
 
@@ -60,4 +60,6 @@ many replacements the pack has (`[texpack]`) and names the first ones used.
 - The recomp reads replacements on a loader thread: the game's own texture shows for the moment it takes. PNG-only
   replacements (not compressed) are kept as RGBA8 - compress the pack.
 - A shader that reads a texture's size would see the new one; the games' material shaders don't.
-- Legends: Arceus runtime first; Z-A gets the same runtime code next.
+- Both games: the same runtime loader (PL:A Recomp, PL:Z-A Recomp). Checked in game (2026-12-12, the Z-A 1.4.0 release
+  build): Studio's export of Lumiose's `t1_` colour textures, tinted, compressed with texpackbuild and installed as
+  `mods/<name>/texpack/` - the plaza's buildings drawn with the pack (`[texpack] ... replaced` in the log).
