@@ -54,6 +54,13 @@ struct RSky {
 const char *kSkySides[2][6] = {{"rt", "lf", "ft", "bk", "up", "dn"}, {"px", "nx", "nz", "pz", "py", "ny"}};
 const char *kSkySideNames[6] = {"east (+x)", "west (-x)", "south (+z)", "north (-z)", "up", "down"};
 
+// an item ball out in the game's own maps (Lumiose by default: za_add_items, the CLI's itemadd)
+struct ROpenItem {
+    int item = 17;
+    float pos[3] = {0, 0, 0}, yaw = 0;
+    std::string scene;  // (empty: Lumiose's map change gimmick scene)
+};
+
 struct Room {
     std::string map = "t1_lzroom", model, name = "My Room", copy = "t1_i003", music, ambience, weather, time;
     bool outdoor = false, navmesh = true, minimap = true, sky = false, light = false, bake = false;
@@ -67,6 +74,7 @@ struct Room {
     std::vector<RNpc> npcs;
     std::vector<RItem> items;
     std::vector<RPoke> pokemon;
+    std::vector<ROpenItem> open_items;  // (item balls in the game's own maps: the room file's "open_items")
 };
 
 const char *kDoor = "field/model/t1/t1_i/t1_i001/t1_i001_elevatordoor.trmdl";
@@ -223,7 +231,18 @@ std::string to_json(const Room &r) {
     for (size_t i = 0; i < r.pokemon.size(); i++)
         s += std::string(i ? ", " : "") + "{\"pos\": " + f3(r.pokemon[i].pos) + ", \"yaw\": " + fl(r.pokemon[i].yaw) + ", \"species\": " +
              std::to_string(r.pokemon[i].species) + ", \"level\": " + std::to_string(r.pokemon[i].level) + ", \"count\": " + std::to_string(r.pokemon[i].count) + "}";
-    return s + "]\n}\n";
+    s += "]";
+    if (!r.open_items.empty()) {
+        s += ",\n  \"open_items\": [";
+        for (size_t i = 0; i < r.open_items.size(); i++) {
+            const ROpenItem &o = r.open_items[i];
+            s += std::string(i ? ", " : "") + "{\"item\": " + std::to_string(o.item) + ", \"pos\": " + f3(o.pos) + ", \"yaw\": " + fl(o.yaw);
+            if (!o.scene.empty()) s += ", \"scene\": " + q(o.scene);
+            s += "}";
+        }
+        s += "]";
+    }
+    return s + "\n}\n";
 }
 
 bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err) {
@@ -274,6 +293,12 @@ bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err)
         RPoke x;
         rd3(p["pos"], x.pos), x.yaw = (float)p["yaw"].number(), x.species = p["species"].integer(25), x.level = p["level"].integer(5), x.count = p["count"].integer(1);
         r.pokemon.push_back(x);
+    }
+    for (size_t i = 0; i < j["open_items"].size(); i++) {
+        const Json &p = j["open_items"][i];
+        ROpenItem x;
+        x.item = p["item"].integer(17), rd3(p["pos"], x.pos), x.yaw = (float)p["yaw"].number(), x.scene = p["scene"].string();
+        r.open_items.push_back(x);
     }
     return true;
 }
@@ -790,6 +815,30 @@ void editor(Game &g) {
             pos_row("p", r.pokemon[i].pos, &r.pokemon[i].yaw);
             ImGui::PopID();
         }
+    // item balls out in the game's own maps (formats/interior.h za_add_items - the CLI's itemadd): world positions, not the room's
+    if (ImGui::CollapsingHeader(("In the open world (" + std::to_string(r.open_items.size()) + ")###openitems").c_str())) {
+        ImGui::TextDisabled("Item balls in the game's own maps: positions in that map (stand there: Lua player.pos(), or the level view).\n"
+                            "Lumiose (t1) by default - its map change gimmick scene, always loaded with the city; another map: its scene.");
+        for (size_t i = 0; i < r.open_items.size(); i++) {
+            ROpenItem &o = r.open_items[i];
+            ImGui::PushID((int)(900 + i));
+            ImGui::SetNextItemWidth(90);
+            if (ImGui::InputInt("item no.", &o.item)) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(260);
+            if (ImGui::DragFloat3("##pos", o.pos, 0.05f, -5000, 5000, "%.2f")) g_r.dirty = true;
+            ImGui::SameLine(), ImGui::SetNextItemWidth(70);
+            if (ImGui::DragFloat("yaw", &o.yaw, 1, -360, 360, "%.0f")) g_r.dirty = true;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) { r.open_items.erase(r.open_items.begin() + (long)i); g_r.dirty = true; ImGui::PopID(); break; }
+            text("scene", o.scene, 520, "(Lumiose) world/ik_scene/field/area/<map>/...trscn");
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("Add an item ball out there")) {
+            ROpenItem o;
+            if (!r.open_items.empty()) o = r.open_items.back(), o.pos[0] += 1.5f;
+            r.open_items.push_back(o), g_r.dirty = true;
+        }
+    }
 }
 
 // the room from above: its picture, marks for every placed thing; a click puts the picked thing there

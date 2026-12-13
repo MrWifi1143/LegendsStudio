@@ -82,9 +82,16 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
         std::string blog;
         if (!bake_file.empty() && (!read_file(bake_file, jb) || !Json::parse(std::string(jb.begin(), jb.end()), bj, err))) { if (err.empty()) err = "can't read " + bake_file; return fail("bake"); }
         const Json &bk = bj.has("bake") ? bj["bake"] : bj;
+        // (light beams - lz_beam* materials - out of the bake: see-through glowing cones neither get light baked into them nor
+        // cast its shadows; back afterwards with their own materials for pla_beam_prepare)
+        std::vector<ImportPrim> beams, rest;
+        for (ImportPrim &pr : msc.prims) (pr.material.rfind("lz_beam", 0) == 0 ? beams : rest).push_back(std::move(pr));
+        msc.prims = std::move(rest);
         if (!bake_settings_from_json(bk, bs, err) ||
             !pla_bake_room(msc, bs, itx, blog, err, (float)bk["ao_floor"].number(0.08), bk["into"].string() == "colour"))
             return fail("bake");
+        if (!beams.empty()) blog += "  " + std::to_string(beams.size()) + " light beam part" + (beams.size() == 1 ? "" : "s") + " left out of the bake\n";
+        for (ImportPrim &pr : beams) msc.prims.push_back(std::move(pr));
         P("%s", blog.c_str());
     }
     if (size_t nb = pla_beam_prepare(msc, itx, beam)) P("  %zu light beam material%s (copies of room_area00_s09_03, blended, glowing)\n", nb, nb == 1 ? "" : "s");

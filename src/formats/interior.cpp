@@ -2129,6 +2129,7 @@ static bool item_ball_objects(Game &g, const std::vector<InteriorItem> &items, c
     return true;
 }
 
+const char *kZaOpenItemScene = "world/ik_scene/field/area/t1/sub_scene/t1_gimmick/t1_map_change_gimmick_/t1_map_change_gimmick_0.trscn";
 bool za_add_items(Game &g, const std::string &scene_path, const std::string &tag, const std::vector<InteriorItem> &items, Bytes &out,
                   std::string &log, std::string &err) {
     SceneTree t;
@@ -3541,6 +3542,27 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
         if (!za_add_door(g, scene, like, d, out, log, err) || !g.put_mod_file(scene, scene, out, err)) return false;
         std::string at = za_door_map(scene);
         if (!mi.empty() && !at.empty() && !maps_ini_set(mi, d, at, err)) return false;
+    }
+    // ---- item balls out in the game's own maps ("open_items": [{"item": 17, "pos": [x, y, z], "yaw": 0, "scene": <.trscn>}] - za_add_items,
+    // as the CLI's itemadd: by default into Lumiose's map change gimmick scene, always loaded with the city; a scene of the item's
+    // own for another map). Tagged by this map, so a build again makes the set again.
+    if (room["open_items"].size()) {
+        std::map<std::string, std::vector<InteriorItem>> by_scene;
+        for (size_t i = 0; i < room["open_items"].size(); i++) {
+            const Json &ij = room["open_items"][i];
+            InteriorItem it;
+            if (!vec3(ij["pos"], it.pos)) { err = "an open-world item needs pos"; return false; }
+            it.yaw = (float)ij["yaw"].number(), it.item = ij["item"].integer(1);
+            by_scene[ij.has("scene") ? ij["scene"].string() : std::string(kZaOpenItemScene)].push_back(it);
+        }
+        int k = 0;
+        for (auto &[scene, items] : by_scene) {
+            Bytes out;
+            g.names().add(scene), g.refresh_names();
+            std::string tag = sp.map + "_ow" + (k++ ? std::to_string(k) : std::string());  // (itb_lz_<map>_ow_<n>: not the room's own itb_lz_<map>_<n>)
+            if (!za_add_items(g, scene, tag, items, out, log, err) || !g.put_mod_file(scene, scene, out, err)) { err = "open-world items: " + err; return false; }
+            log += "  " + std::to_string(items.size()) + " open-world item ball" + (items.size() == 1 ? "" : "s") + " in " + scene + "\n";
+        }
     }
     if (!mi.empty() && !sp.doors.empty()) {  // (a door here into another new map - room A <-> room B: that map's line, standing here)
         Bytes base_rows;

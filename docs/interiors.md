@@ -82,6 +82,7 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
   "npcs": [{"pos": [x, y, z], "yaw": -90, "look": "npc_main_t1_i003_001", "lines": ["Welcome!", "A second window."]}],
   "items": [{"pos": [x, y, z], "item": 17}],
   "pokemon": [{"pos": [x, y, z], "species": 25, "level": 5, "count": 1}],
+  "open_items": [{"item": 17, "pos": [-560.5, 0.15, -256.5], "yaw": 0}],
   "bake": {"lights": [{"type": "point", "pos": [-3, 3.8, -2.5], "color": [1, 0.85, 0.65], "intensity": 9, "radius": 0.2}],
            "emissive_materials": {"Window": [0.5, 0.58, 0.75]}, "sky": [0, 0, 0], "density": 16, "bounces": 3, "samples": 256}
 }
@@ -101,6 +102,9 @@ same file: `legends-studio-cli --mod <mods/<mod>/romfs> <romfs> room <room.json>
   npc_asset_data, `lines` said in the game's own window (every language).
 - **Item balls**: the game's own (picked up once, kept in the save); `item` is the item number.
 - **Wild Pokemon**: a spawner box with an encounter of its own (species, form, levels, how many).
+- **open_items** (the Room Builder's *In the open world*): item balls out in the game's own maps, at world positions there -
+  as `itemadd` below (Lumiose's map change gimmick scene unless an item says `"scene"`), named `itb_lz_<map>_ow_<n>` and made
+  again on every build.
 - **navmesh**: `"auto"` (or `{"auto": true, ...}`) generates it from the room's collision - its boxes, the solid props' boxes
   and an optional `"mesh": "<.glb/.obj/.trcol>"` - as Hammer makes a Source map's nav (see *Navigation meshes* below):
   walls, counters and tables cut out, slopes and steps followed. Options: `radius` (0.1, as the games' own: their runtime keeps each character off the edges by its size), `height` (1.8), `climb` (0.4),
@@ -446,7 +450,8 @@ of Source's VRAD) - give the room file a `"bake"` object (or tick "Baked light" 
 Lumiose's `t1_map_change_gimmick` by default - with the same rows a room's balls get (spawner, transform, the item's one-item
 table; a new table for an item none gives alone). Running it again with the same tag makes that set again. The runtime merges
 the scene's top-level entries and the rows by id, so several such mods work together. Checked in game: three balls in a
-Lumiose square, the Master Ball picked up ("Master Ball x1", `testout/maps2/za-items/`).
+Lumiose square, the Master Ball picked up ("Master Ball x1", `testout/maps2/za-items/`). The Room Builder does the same from a
+room file's `"open_items"` (its **In the open world** section, v0.50).
 
 ## Arceus placements: item spots and the other kinds
 
@@ -556,7 +561,8 @@ as a copy of the photo studio (`ha_area00_s09`):
   in game: the AO picture is used, but the game's AO shades only the ambient part of its light (a wall facing away from the
   baked sun ~7% darker; the game's real-time light stays on top); with `"into": "colour"` the bake shows whole - the pillars'
   long shadows across the floor, walls away from the sun dark. The colour pictures come out at the bake's density (12 texels
-  a metre in the test: patterns soften).
+  a metre in the test: patterns soften). Light beams (`lz_beam...`) are left out of the bake (v0.50): no light baked into
+  them, no baked shadow from them - in Z-A's bake too they let the light through.
 
 ### Arceus room files and the Room Builder
 

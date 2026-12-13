@@ -391,6 +391,7 @@ bool light_bake(ImportScene &sc, const std::function<bool(const std::string &)> 
                 mt.emit = V3(ml.emissive) * s.emissive;
                 mt.clear = ml.alpha == 2 && s.clear_blend;
             }
+        if (p.material.rfind("lz_beam", 0) == 0) mt.clear = true;  // (Studio's light beams: glowing see-through cones cast no baked shadow)
         auto em = s.emissive_materials.find(p.material);
         if (em != s.emissive_materials.end()) mt.emit = V3(em->second[0], em->second[1], em->second[2]);
         for (const auto &[n, im] : sc.rig.material_image)
