@@ -266,8 +266,8 @@ skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 
   the time table's Gradation/DepthGradColor alpha 0 - it's the gradation's strength: the studio set's left the sky a flat teal at
   420 m and 1500 m alike, near / far pushed to 20 / 40 km changed nothing) - as a GMod map without env_fog_controller has none; `"keep"` keeps it (a hazy sky);
   `"off"` always. A room fog of its own (atmosphere fog / Arceus fog=) fogs the sky too, as far as the box is.
-- The picture doesn't follow the time of day: with `"time": "clock"` the map's light, fog and shadows still turn to night under
-  a daylight picture - give such maps a fixed time, or a night picture.
+- The time of day: a picture sky drawn unlit is as bright at night as by day (checked: Z-A's sky by 21:00 = by 15:00). See
+  "The sky by the time of day" below for a night picture or a sky that dims.
 - Faces: a face is the view from the middle looking that way, not mirrored. GMod / Source names rt (+x, east), lf (-x), bk (-z,
   north), ft (+z), up (top edge west), dn (top edge east) - gmod2studio's frame; Quake's st_to_vec drawn with its skytexorder, lf
   and bk swapped from its table (checked on HL2's skies: every edge meets its neighbour's). OpenGL cubemap faces (what exporters
@@ -278,10 +278,56 @@ skybox reaching past 4.4 km (gm_construct's city with gmod2studio --skybox, 6.8 
 - Pictures: PNG (sRGB) or Radiance .hdr (linear; `exposure` scales it before it's clamped to 1). Colours pushed past 1 by
   saturation are kept by storing the atlas darker and the material's intensity higher (the log's "stored / x").
 - `size`: a face's pixels in the atlas (1024: a 3120 x 2080 BC7 picture, ~6 MB). `yaw`: turns the sky (east toward south).
-- `material`: Z-A `unlit` (default; `standard` = a lit copy, research), Arceus `emission` (default).
-- CLI: `room` builds it; `skypano <room.json> <out.png> [width] [atlas.png]` - the sky as the box will show it, as a panorama
-  (north in the middle), and the atlas the game gets. Room Builder (both games): "Own sky (a picture)" - panorama or six faces
-  (GMod or cubemap names), brightness, turn, distance, saturation, HDR exposure, a live panorama preview.
+- `material`: Z-A `unlit` (default; `standard` = a lit copy, research), Arceus `emission` (default); `lit` = the time of day's
+  lit sky (below).
+- CLI: `room` builds it; `skypano <room.json> <out.png> [width] [atlas.png] [day|night]` - the sky as the box will show it, as
+  a panorama (north in the middle), and the atlas the game gets (`night`: the night picture). Room Builder (both games): "Own sky
+  (a picture)" - panorama or six faces (GMod or cubemap names), brightness, turn, distance, saturation, HDR exposure, the time of
+  day (below) with a night panorama, a live panorama preview.
+
+### The sky by the time of day (a night picture)
+
+    "skybox": {"image": "day.png", "night": {"image": "night.png", "brightness": 1}}                 // Z-A: swapped by the clock
+    "skybox": {"day": {"faces": {...}}, "night": {"image": "night.hdr", "exposure": 0.5}, "change": "script"}
+    "skybox": {"image": "day.png", "change": "script", "night_dim": 0.3}                              // Z-A: one picture, dimmed at night
+    "skybox": {"image": "day.png", "night": {"image": "night.png"}, "change": "light"}                // the lit sky (research)
+
+The day picture is the skybox's own `image` / `faces` (or a `"day"` object of its own); `"night"` is a second picture with its
+own `image` / `faces`, `brightness`, `exposure`, `saturation`, `yaw` (the day's when left out). Neither game's sky shaders take a
+picture, and no material value follows the clock, so the two ways are:
+
+- **`"change": "script"` - Z-A (the default there with a night picture). Checked in game.** Both pictures are unlit skies as above:
+  the day's is the map's (always there), the night's an **object template of the mod's own**
+  (`world/ik_obj_template/lz/<map>_skyn_/<map>_skyn_0.trsot`, a copy of a Lumiose fountain's template with only its model, the
+  sphere 1% inside the day's) and the room build writes `lua/lz_sky_<map>.lua`: every 3 s it asks the game's clock
+  (`Commands.IsDayTime()` through `game.script`) and whether its prop is there; at night it makes the night sky as a prop
+  (`world.prop`: CreateObjectTemplate), by day it hides it. Z-A changes the time with its own black fade and loads the map again
+  (the prop goes with it): the script makes it again within a few seconds. Checked (testout `studio050/sky-tod/game/e3_sheet.png`):
+  15:00 day picture, set_time 21 night picture (stars, NIGHT N/E), set_time 7 day again, set_time 22 night again; with no night
+  picture (`e4_sheet.png`) the day picture at `night_dim` 0.3 by night. The game's IsDayTime is day / night only (18:00 was still
+  day, 21:00 night, 6:00 day again): no dusk picture. Needs Legends Lua on (without it the day picture stays). A map's own scene
+  object can't be hidden from a script - the framework's `FObj_Set_Visibility` / `FObj_Get_Pos` don't find it (they failed with
+  "field 'debug'") - hence the prop. A game event's end, or another mod's `world.props_clear()`, removes props: the script
+  makes it again.
+- **`"change": "light"` - one sphere lit by the game's light** (both games, research - it didn't do the job in either): the day
+  picture is the colour of a lit Standard material (Z-A: a copy of Hotel Z's window backdrop `t1_i001_scenery01_` in t1_i003's
+  .trmtr - colour and emission pictures, no normal map, no shadows; Arceus: Jubilife's `objects_area00_house03_04`), every
+  vertex's normal straight up - it takes the light an open floor takes - and the night picture is its emission (glowing at its
+  calibrated brightness all the time; seen once the day picture has dimmed). `brightness` scales the day picture into the
+  colour (a lit colour can't pass 1: stored at x0.5). Without a night picture it's just a day picture that dims. **Z-A: dims
+  little** - the night light there (moon, probe) lights the open ground and the sky alike: by 21:00 the day picture was still
+  plainly there under the night's glow (`e2_sheet.png`), so Z-A uses the script. **Arceus:** the area's light doesn't change
+  (below), so the night picture glows over the day one at every hour (`p5_sheet.png`).
+- **Arceus: no sky by the time of day (yet).** A new Arceus area is a copy of the photo studio's row (an interior) with its env
+  set: its light doesn't change with `game.set_time` at all (checked: `p2_sheet.png`, noon = 3:00 - the same `set_time` in
+  Jubilife itself turned noon / evening / night, `p4_sheet.png`). `"env_from": "ha_area00"` copies an outdoor area's env set
+  instead (Jubilife's light_time_table): the colours changed, the hours still didn't (`p3_sheet.png`); putting the row's interior
+  flag (field 5, u8 1 on the game's interiors, absent on field areas) to 0 as well changed nothing either (`p5_sheet.png`, not
+  kept). And Arceus scripts have no clock reader (the Lua API's `game.time` is a steady clock; the runtime sets the time - the
+  clock object's +0x70 minute of day, lua-api `game.set_time` - but doesn't hand it to scripts), so no script swap. A night
+  picture on an Arceus room without `"change"` is refused with that reason. What it would take: a `game.hour()` in the runtime
+  (reading that clock) plus a way to show / hide a model from a script (Arceus has no prop make: `world.prop` is Z-A only), or
+  finding what keeps a new area's light at one time.
 
 ## Moving parts and the game's effects
 

@@ -24,6 +24,9 @@ struct PlaInteriorSpec {
     std::vector<PlaMoverSpec> movers;
     std::vector<LightPut> lputs, wmuls, tsets;   // (area.trlgt values, weather table multipliers, time table values)
     bool own_env = false;
+    // the env set its own is copied from: "" = the photo studio's (ha_area00_s09); an outdoor area's (ha_area00 Jubilife, ha_area01...)
+    // gives its look (Jubilife's light, colours) - but the new area's light still doesn't follow the clock (checked in game)
+    std::string env_from;
     float tiles = 0;
     std::string bake_file;                       // (a bake.json) or:
     Json bake;                                   // (the bake settings themselves: an object)

@@ -773,6 +773,16 @@ bool za_interior_model(Game &g, const std::string &base, ImportScene *scp, const
                     bool ok = true;
                     const bool emis = topt.emissive_pic.count(mname) && has_pic;
                     if (slot == "BaseColorMap" && emis) nn = tag + "_black_alb.bntx", ok = plain(like, nn, 0, 0, 0, 255);
+                    else if (slot == "EmissionColorMap" && topt.emission_image.count(mname)) {
+                        const int ei = topt.emission_image.at(mname);
+                        std::vector<uint8_t> epx;
+                        uint32_t ew = 0, eh = 0;
+                        if (ei < 0 || ei >= (int)sc.rig.images.size() || !png_read(sc.rig.images[(size_t)ei].data, epx, ew, eh, err)) {
+                            err = mname + "'s emission picture: " + err;
+                            return false;
+                        }
+                        nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_emv.bntx", ok = bntx(like, nn, epx.data(), ew, eh, topt.bc7);
+                    }
                     else if (slot == "EmissionColorMap" && emis)
                         nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_emv.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7);
                     else if (slot == "BaseColorMap") nn = (clone_of.count(mname) ? mname : tag + "_" + mname) + "_alb.bntx", ok = bntx(like, nn, px.data(), w, h, topt.bc7 && has_pic);
@@ -1129,6 +1139,8 @@ bool za_anim_component(Game &g, const std::string &tracn, const std::string &nam
 }
 
 // a ManagedParticle {0 .ptcl, 1 distance (m), 2 1, 3 "<name>_ParticleComponentT", 4 "Field"} - a Lumiose fountain's (t1_ar007_0, t1_bk09)
+// (a night sky's object template: a copy of this one - a Lumiose fountain's: its object, its model; collision and effect left out)
+static const char *kSkyTemplate = "world/ik_obj_template/field/t1_ar/t1_ar019_objtemp_/t1_ar019_objtemp_0.trsot";
 static const char *kFxScene = "world/ik_scene/field/unity_output/t1_bk09_streaming_s_/t1_bk09_streaming_s_0.trscn";
 static const char *kFxObject = "t1_ar007_0";
 bool za_particle_component(Game &g, const std::string &ptcl, float distance, SceneNode &out, std::string &err) {
@@ -2263,18 +2275,30 @@ bool pla_bake_room(ImportScene &sc, const BakeSettings &s, InteriorTextures &tx,
 // shader - the light shaft glow - came out white; "render": "Blend" changed nothing: research only.) "brightness" (1 = the picture as
 // it is on screen, calibrated), "saturation" (1 = its colours: the tone curve's paling made up for), "exposure" (HDR pictures, before
 // they're clamped), "size" (a face's pixels, 1024), "distance" (the radius), "yaw", "center".
-bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
-                  const float lo[3], const float hi[3], float eye_y, InteriorModel &im, std::string &log, std::string &err) {
+// (a picture's own value - a "day" / "night" object may set its own - else the skybox's)
+static double sky_num(const Json &pj, const Json &skj, const char *k, double d) { return pj.has(k) ? pj[k].number(d) : skj[k].number(d); }
+
+// One sky sphere: pj its picture (faces / image, yaw, exposure, saturation, brightness), kind its material - "unlit" (Z-A), "emission"
+// (Arceus), "lit" (both: the picture the colour of a lit material, nj's picture - a night sky - its glow), "standard"; grow: its radius x
+static bool sky_sphere(Game &g, const Json &skj, const Json &pj, const Json &nj, const std::string &kind, const std::string &dir,
+                       const std::string &base, const std::string &name, const std::string &mat, const std::string &out_dir, const float lo[3],
+                       const float hi[3], float eye_y, float grow, InteriorModel &im, std::string &log, std::string &err) {
+    const bool pla = g.kind() == GameKind::Arceus, lit = kind == "lit";
     SkyCube cube;
-    if (!sky_cube_load(skj, dir, cube, log, err)) return false;
+    if (!sky_cube_load(pj, dir, cube, log, err)) return false;
     const uint32_t face = std::clamp((uint32_t)skj["size"].number(1024) / 4 * 4, 16u, 4096u), border = 8;
     std::vector<uint8_t> px;
     uint32_t w = 0, h = 0;
     // (saturation 1 = the picture's colours on screen: Z-A's tone curve pales bright skies - gm_construct's zenith 136 193 255 came out
     // 157 204 239; at 1.4 128 205 244 - so the Unlit sky gets 1.35x first)
-    const std::string kind0 = skj["material"].type == Json::Str ? skj["material"].string() : "unlit";
-    const float sat = (float)skj["saturation"].number(1) * (kind0 == "unlit" && g.kind() != GameKind::Arceus ? 1.35f : 1.f);
-    const float headroom = sky_atlas(cube, face, border, (float)skj["exposure"].number(1), px, w, h, (float)skj["yaw"].number(0), sat, 4);
+    const float zsat = !pla && (kind == "unlit" || lit) ? 1.35f : 1.f;
+    const float sat = (float)sky_num(pj, skj, "saturation", 1) * zsat, yaw = (float)sky_num(pj, skj, "yaw", 0);
+    const float b = (float)sky_num(pj, skj, "brightness", 1);
+    // (lit: the picture is a colour - at most 1, no headroom; its brightness goes into it. The game's light at midday on an open floor
+    // is past 1 (white 1 = brighter than the picture), so the colour is stored darker: kLitGain, calibrated in game by day)
+    const float kLitGain = pla ? 0.5f : 0.5f;
+    const float headroom = sky_atlas(cube, face, border, (float)sky_num(pj, skj, "exposure", 1) * (lit ? b * kLitGain : 1.f), px, w, h, yaw, sat,
+                                     lit ? 1.f : 4.f);
     float centre[3] = {0, 0, 0}, far = 0;
     if (lo[0] <= hi[0]) {
         centre[0] = (lo[0] + hi[0]) / 2, centre[2] = (lo[2] + hi[2]) / 2;
@@ -2286,33 +2310,50 @@ bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::s
     if (skj["center"].size() >= 3) vec3(skj["center"], centre);
     // (the radius: past the model's farthest point, at least 1500 m, at most 4400 - the game's sky1 is a 4505 m sphere, its far plane
     // between 5.1 and 6.1 km: a 3D skybox reaching farther - gm_construct's city, 6.8 km - is cut there)
-    const float half = (float)skj["distance"].number(std::min(4400.f, std::max(1500.f, far * 1.25f)));
+    const float half = (float)skj["distance"].number(std::min(4400.f, std::max(1500.f, far * 1.25f))) * grow;
     ImportScene sc;
-    const std::string mat = "lz_sky";
-    sky_box_scene(half, centre, face, border, px, w, h, mat, sc);
-    if (!skj["preview"].string().empty()) png_write(rel_to(dir, skj["preview"].string()), px.data(), w, h);
+    sky_box_scene(half, centre, face, border, px, w, h, mat, sc, 16, lit);
+    if (!skj["preview"].string().empty() && grow == 1) png_write(rel_to(dir, skj["preview"].string()), px.data(), w, h);
     InteriorTextures st;
     st.max_side = 0, st.budget_mb = 0, st.exact_images = {0};
     if (skj.has("bc7")) st.bc7 = skj["bc7"].b;
     st.out_dir = out_dir;
-    const bool pla = g.kind() == GameKind::Arceus;
-    const std::string kind = skj["material"].type == Json::Str ? skj["material"].string() : pla ? "emission" : "unlit";
-    if (kind == "unlit" && pla) { err = "Arceus: material emission (its Unlit, a Pokemon material, crashed the area's loading)"; return false; }
+    float night_ei = 0;
+    if (lit && nj.type == Json::Obj) {  // (the night picture: the lit material's glow - its EmissionColorMap; by day the lit picture is on top)
+        SkyCube nc;
+        if (!sky_cube_load(nj, dir, nc, log, err)) { err = "night: " + err; return false; }
+        std::vector<uint8_t> npx;
+        uint32_t nw = 0, nh = 0;
+        const float nhead = sky_atlas(nc, face, border, (float)nj["exposure"].number(1), npx, nw, nh, (float)sky_num(nj, pj, "yaw", yaw),
+                                      (float)nj["saturation"].number(1) * zsat, 4);
+        GltfImage ni;
+        ni.name = mat + "_night.png", ni.mime = "image/png";
+        Bytes png = png_encode(npx.data(), nw, nh);
+        ni.data.assign(png.begin(), png.end());
+        sc.rig.images.push_back(std::move(ni));
+        st.emission_image[mat] = (int)sc.rig.images.size() - 1;
+        st.exact_images.insert((int)sc.rig.images.size() - 1);
+        // (its light: as the Unlit / emission skies' - brightness 1 = the picture as it is on screen)
+        night_ei = (float)nj["brightness"].number(1) * nhead * (pla ? 0.8f : 0.72f);
+        if (!nj["preview"].string().empty()) png_write(rel_to(dir, nj["preview"].string()), npx.data(), nw, nh);
+    }
+    if (kind == "unlit" && pla) { err = "Arceus: material emission or lit (its Unlit, a Pokemon material, crashed the area's loading)"; return false; }
     if (kind == "unlit") st.foreign[mat] = {"ik_chara/model_ob/ob0005_00_mf/ob0005_00.trmtr", "tower_crystal_in_mat"};
     else if (kind == "emission") {  // (a lit Standard material, black, its picture as its light: Jubilife's house03_04)
         if (pla) st.foreign[mat] = {"bin/field/model/pack/objects_area00_house03.trmtr", "objects_area00_house03_04"};
         else { err = "material emission: Arceus only (Z-A: unlit)"; return false; }
         st.emissive_pic.insert(mat);
-    }
-    else if (kind != "standard" && kind != "emission") { err = "material: unlit (Z-A), emission (Arceus) or standard"; return false; }
+    } else if (lit)  // (a lit Standard material with a colour and a glow picture: Arceus house03_04, Z-A the hotel windows' scenery backdrop)
+        st.foreign[mat] = pla ? std::pair<std::string, std::string>{"bin/field/model/pack/objects_area00_house03.trmtr", "objects_area00_house03_04"}
+                              : std::pair<std::string, std::string>{"field/model/t1/t1_i/t1_i003/t1_i003.trmtr", "t1_i001_scenery01_"};
+    else if (kind != "standard") { err = "material: unlit (Z-A), emission (Arceus), lit or standard"; return false; }
     // (brightness 1 = the picture as it is on screen: the Unlit colour x 0.72 - measured in game on gm_construct by day (clock), a grey
     // ramp panorama: at x1 mid greys came out 1.33x brighter (sRGB 144 -> 170, 208 -> 241) and blues paled past 1.0, at x0.5 darker
     // (144 -> 119); the game's tone curve keeps a toe, so the darkest greys stay a little darker)
-    const float b = (float)skj["brightness"].number(1);
     // (Arceus, emission by day in the photo studio's set, gm_flatgrass's sky (zenith 65 209 255 alone): x1 clipped it to 84 255 255,
     // x0.65 gave 53 175 215 - so 0.8)
-    const float ei = b * headroom * (kind == "unlit" && !pla ? 0.72f : pla && kind == "emission" ? 0.8f : 1.f);
-    if (!za_interior_model(g, base, &sc, tag + "_sky", im, err, nullptr, nullptr, 64, st)) return false;
+    const float ei = lit ? night_ei : b * headroom * (kind == "unlit" && !pla ? 0.72f : pla && kind == "emission" ? 0.8f : 1.f);
+    if (!za_interior_model(g, base, &sc, name, im, err, nullptr, nullptr, 64, st)) return false;
     log += im.log;
     for (auto &[path, data] : im.files) {  // (its light: EmissionIntensity - put, as a template's 0 isn't stored)
         if (path.size() < 6 || path.compare(path.size() - 6, 6, ".trmtr")) continue;
@@ -2324,7 +2365,7 @@ bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::s
     if (skj["render"].type == Json::Str)  // (research: the material's render type - "Blend" draws it with the transparent pass)
         for (auto &[path, data] : im.files)
             if (path.size() > 6 && !path.compare(path.size() - 6, 6, ".trmtr") && !trmtr_set_render(data, mat, skj["render"].string(), err)) return false;
-    if (pla && kind == "emission")
+    if ((pla && kind == "emission") || lit)
         for (auto &[path, data] : im.files) {
             if (path.size() < 6 || path.compare(path.size() - 6, 6, ".trmtr")) continue;
             fb::Table r = fb::Table::root({data.data(), data.size()});
@@ -2334,14 +2375,64 @@ bool za_sky_model(Game &g, const Json &skj, const std::string &dir, const std::s
                 set_int_param(data, k, "CastShadow", 0);
                 set_int_param(data, k, "ReceiveShadow", 0);
                 set_float_param(data, k, "Roughness", 1);
+                if (lit) set_float_param(data, k, "Metallic", 0);
+                if (lit && skj.has("category")) set_int_param(data, k, "CategoryLabel", (int)skj["category"].number());  // (research)
                 break;
             }
         }
-    char ln[200];
+    char ln[240];
     std::snprintf(ln, sizeof ln, "  sky box: %s, %ux%u atlas (faces %u px), radius %.0f m round %.0f %.0f %.0f, %s material, brightness %.2f"
-                  " (stored / %.2f)\n", im.trmdl.c_str(), w, h, face, half, centre[0], centre[1], centre[2], kind.c_str(), b, headroom);
+                  " (stored / %.2f)%s\n", im.trmdl.c_str(), w, h, face, half, centre[0], centre[1], centre[2], kind.c_str(), b, headroom,
+                  lit ? (night_ei > 0 ? ", lit by the game's light, the night picture glowing" : ", lit by the game's light") : "");
     log += ln;
     return true;
+}
+
+bool za_sky_models(Game &g, const Json &skj, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
+                   const float lo[3], const float hi[3], float eye_y, std::vector<InteriorModel> &ims, std::string &change, std::string &log,
+                   std::string &err) {
+    const bool pla = g.kind() == GameKind::Arceus;
+    const Json &dj = skj["day"].type == Json::Obj ? skj["day"] : skj, &nj = skj["night"];
+    if (nj.type != Json::Null && nj.type != Json::Obj) { err = "\"night\": a picture of its own - {\"image\": ...} or {\"faces\": ...}"; return false; }
+    const bool night = nj.type == Json::Obj;
+    // (Arceus: a new area's light doesn't follow the clock - the photo studio's row and env set, or an outdoor area's set, checked in
+    // game: noon = 3:00 - and its scripts can't read the clock, so a night picture there has nothing to follow: said, not guessed)
+    if (pla && night && skj["change"].type != Json::Str) {
+        err = "Arceus: a new area's light doesn't follow the game's clock and its scripts can't read it - a night picture can't be "
+              "switched to there (\"change\": \"light\" tries the lit sky anyway, research)";
+        return false;
+    }
+    change = skj["change"].type == Json::Str ? skj["change"].string() : night ? "script" : "none";
+    ims.clear();
+    if (change == "none") {  // (one picture, as it is all day and night)
+        const std::string kind = skj["material"].type == Json::Str ? skj["material"].string() : pla ? "emission" : "unlit";
+        ims.emplace_back();
+        return sky_sphere(g, skj, dj, Json(), kind, dir, base, tag + "_sky", "lz_sky", out_dir, lo, hi, eye_y, 1, ims.back(), log, err);
+    }
+    if (change == "light") {  // (one sphere lit by the game's light: dimmer as the light goes, the night picture glowing through)
+        ims.emplace_back();
+        return sky_sphere(g, skj, dj, nj, "lit", dir, base, tag + "_sky", "lz_sky", out_dir, lo, hi, eye_y, 1, ims.back(), log, err);
+    }
+    if (change == "script") {  // (Z-A: two skies as they are - the day's in the map, the night's just inside it made at night by the room's script)
+        if (pla) { err = "change \"script\": Z-A only (Arceus scripts can't read the clock) - \"light\" there"; return false; }
+        const std::string kind = skj["material"].type == Json::Str ? skj["material"].string() : "unlit";
+        // (no night picture: the day's, dimmed - "night_dim", 0.3 - so one picture doesn't glare at night)
+        Json dim;
+        if (!night) {
+            dim.type = Json::Obj;
+            for (auto &[k, v] : dj.obj) if (k != "night" && k != "brightness") dim.obj.emplace_back(k, v);
+            Json bj;
+            bj.type = Json::Num, bj.num = sky_num(dj, skj, "brightness", 1) * skj["night_dim"].number(0.3);
+            dim.obj.emplace_back("brightness", bj);
+        }
+        ims.resize(2);
+        if (!sky_sphere(g, skj, dj, Json(), kind, dir, base, tag + "_sky", "lz_sky", out_dir, lo, hi, eye_y, 1, ims[0], log, err)) return false;
+        log += night ? "  (night)\n" : "  (night: the day picture dimmed)\n";
+        return sky_sphere(g, skj, night ? nj : dim, Json(), kind, dir, base, tag + "_skyn", "lz_skyn", out_dir, lo, hi, eye_y, 0.99f, ims[1], log, err);
+    }
+    err = "change: \"none\" (one picture all day), \"light\" (lit by the game's light, the night picture glowing) or \"script\" (Z-A: "
+          "day and night pictures swapped by the clock)";
+    return false;
 }
 
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err) {
@@ -3052,15 +3143,40 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
     // ---- a sky of its own ("skybox": formats/skybox.h - six faces or a panorama on a box round the map, an unlit material): the
     // game's sky model left out then (it would only be behind the box)
     const Json &skj = room["skybox"];
+    std::string sky_change, sky_template;
     if (skj.type == Json::Obj) {
-        InteriorModel im;
+        std::vector<InteriorModel> ims;
         std::string slog;
         const float eye_y = room["exit"]["pos"].size() >= 3 ? (float)room["exit"]["pos"][1].number() : 0.f;
-        if (!za_sky_model(g, skj, dir, base, tag, mt_dir_of(sp.map), model_lo, model_hi, eye_y, im, slog, err)) { err = "skybox: " + err; return false; }
+        if (!za_sky_models(g, skj, dir, base, tag, mt_dir_of(sp.map), model_lo, model_hi, eye_y, ims, sky_change, slog, err)) { err = "skybox: " + err; return false; }
         log += slog;
-        for (auto &[path, data] : im.files)
-            if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
-        sp.extra_models.push_back(im.trmdl);
+        for (size_t i = 0; i < ims.size(); i++) {
+            for (auto &[path, data] : ims[i].files)
+                if (!g.put_mod_file(base, path, data, err)) { err = path + ": " + err; return false; }
+            if (i == 0) { sp.extra_models.push_back(ims[i].trmdl); continue; }
+            // (the night sky of a "script" sky: not in the map - an object template of its own (a copy of a Lumiose fountain's,
+            // its model only) the room's script makes as a prop at night (Legends Lua world.prop: CreateObjectTemplate), inside the
+            // day's sphere. A scene object of the map can't be hidden from a script: the framework's FObj_* don't find it)
+            SceneTree t;
+            if (!read_scene(g, kSkyTemplate, t, err)) return false;
+            if (t.entries.empty()) { err = std::string(kSkyTemplate) + ": no object"; return false; }
+            SceneNode &o = t.entries[0];
+            const std::string tn = sp.map + "_skyn";
+            nested_set_string(o.data, 0, tn);
+            o.id = fnv1a64("lz_skyn_" + sp.map);
+            o.kids.erase(std::remove_if(o.kids.begin(), o.kids.end(), [](const SceneNode &k) { return k.type != "trinity_ModelComponent"; }), o.kids.end());
+            if (o.kids.size() != 1 || !nested_set_string(o.kids[0].data, 0, ims[i].trmdl) || !nested_set_string(o.kids[0].data, 1, tn + "_ModelComponentT")) {
+                err = std::string(kSkyTemplate) + ": its model can't be set";
+                return false;
+            }
+            o.kids[0].id = fnv1a64("lz_skyn_model_" + sp.map);
+            t.name = tn;
+            sky_template = "world/ik_obj_template/lz/" + tn;
+            const std::string tp = sky_template + "_/" + tn + "_0.trsot";
+            g.names().add(tp), g.refresh_names();
+            if (!g.put_mod_file(kSkyTemplate, tp, t.write(), err)) { err = tp + ": " + err; return false; }
+            log += "  night sky: object template " + tp + " (made at night by lua/lz_sky_" + sp.map + ".lua)\n";
+        }
         if (skj["game_sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
     } else if (room["sky"].b) sp.extra_models.push_back("field/model/env/sky/sky1/sky1.trmdl");
     const Json &nvj = room["navmesh"];
@@ -3613,6 +3729,45 @@ bool za_room_build(Game &g, const Json &room, const std::string &dir, std::strin
                << "  end\n"
                << "end)\n";
             log += "  " + std::to_string(room["teleports"].size()) + " teleports: " + lp + "\n";
+        } else std::filesystem::remove(lp, ec);
+    }
+    // ---- a sky by the time of day, "change": "script" ("skybox" with a "night" picture): lua/lz_sky_<map>.lua makes the night sky (its
+    // object template) as a prop while the game's IsDayTime() says night, and hides it by day - the day sky (the map's) behind it
+    if (!g.mod().empty()) {
+        const std::string lp = g.mod() + "/../lua/lz_sky_" + sp.map + ".lua";
+        std::error_code ec;
+        if (sky_change == "script" && !sky_template.empty()) {
+            std::filesystem::create_directories(g.mod() + "/../lua", ec);
+            std::ofstream lf(lp, std::ios::trunc);
+            lf << "-- Legends Studio (room builder): " << sp.map << "'s sky by the time of day - its night picture (the object template\n"
+               << "-- " << sky_template << ") made as a prop at night, inside the day sky, and hidden by day. The game's clock is\n"
+               << "-- asked every 3 seconds (Commands.IsDayTime); the time changing remakes the map, and the prop with it. Made again on\n"
+               << "-- every room build from its room file.\n"
+               << "local MAP, TPL, NAME = \"" << sp.map << "\", \"" << sky_template << "\", \"luasky_" << sp.map << "\"\n"
+               << "local OBJ = NAME .. \"_CreateObjectTemplate\"\n"
+               << "local sky, shown, busy, made_at = nil, false, nil, -100\n"
+               << "timer.every(3, function()\n"
+               << "  if (busy and game.time() - busy < 10) or not game.level or game.level() ~= MAP then return end  -- (an answer lost: asked again)\n"
+               << "  busy = game.time()\n"
+               << "  game.script(\"return tostring(Commands.IsDayTime()) .. ' ' .. tostring((pcall(Commands.FObj_Get_Pos, '\" .. OBJ .. \"')))\",\n"
+               << "    function(r)\n"
+               << "      busy = nil\n"
+               << "      if type(r) ~= \"string\" or game.level() ~= MAP then return end\n"
+               << "      local day, there = r:match(\"^(%a+) (%a+)\")\n"
+               << "      if day == \"false\" then\n"
+               << "        if there ~= \"true\" then\n"
+               << "          if game.time() - made_at > 20 then  -- (not again while one is still loading)\n"
+               << "            sky = world.prop{model = TPL, name = NAME, pos = vec(0, 0, 0), yaw = 0}\n"
+               << "            shown, made_at = true, game.time()\n"
+               << "          end\n"
+               << "        elseif not shown and sky then sky:show(true) shown = true end\n"
+               << "      elseif day == \"true\" and there == \"true\" and (shown or not sky) then\n"
+               << "        game.script(\"Commands.FObj_Set_Visibility('\" .. OBJ .. \"', false)\")\n"
+               << "        shown = false\n"
+               << "      end\n"
+               << "    end)\n"
+               << "end)\n";
+            log += "  sky by the clock: " + lp + "\n";
         } else std::filesystem::remove(lp, ec);
     }
     // ---- its minimap: a picture from above (mods/<mod>/minimap/<map>.png) drawn over the game's minimap there by the mod's script

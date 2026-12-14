@@ -58,6 +58,7 @@ struct InteriorTextures {
     std::set<int> exact_images;  // (pictures kept at their size and left out of budget_mb: atlases, mapatlas.h - sized by their own share)
     std::map<std::string, int> ao_pic;  // (material -> picture for its AOMap - Arceus's baked light: pla_bake_room; else plain white)
     std::set<std::string> emissive_pic;  // (materials whose picture is their light, not their colour: EmissionColorMap; base colour black)
+    std::map<std::string, int> emission_image;  // (material -> a second picture for its EmissionColorMap, its own picture staying its colour: a sky's night)
 };
 // Arceus light baking: the game's rooms have no light maps - their light and shadow is painted into each material's AO map, on the
 // same UVs as its colour (room_area00_s09_01_ao.bntx). The room is baked (light_bake: the light map atlas as uv1), then becomes
@@ -263,10 +264,13 @@ std::vector<std::string> za_area_values(Game &g, const std::string &what, std::s
 // into the mod. `dir`: where the file's relative paths start. log: what was made.
 struct Json;
 bool za_room_build(Game &g, const Json &room, const std::string &dir, std::string &log, std::string &err);
-// A room's own sky (its "skybox": formats/skybox.h): the sky model round the map's bounds lo..hi (x z) at eye height above eye_y
-// (where the player stands), its files in im (out_dir)
-bool za_sky_model(Game &g, const Json &skybox, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
-                  const float lo[3], const float hi[3], float eye_y, InteriorModel &im, std::string &log, std::string &err);
+// A room's own sky (its "skybox": formats/skybox.h): the sky model(s) round the map's bounds lo..hi (x z) at eye height above eye_y
+// (where the player stands), their files in ims (out_dir). With a "night" picture its time of day: change "light" - one sphere lit by
+// the game's light, the night picture its glow (both games); "script" - Z-A: two spheres, ims[0] the day's, ims[1] the night's, one
+// hidden by the room's script by the game's clock (za_sky_script). change: which it is ("none": one picture all day).
+bool za_sky_models(Game &g, const Json &skybox, const std::string &dir, const std::string &base, const std::string &tag, const std::string &out_dir,
+                   const float lo[3], const float hi[3], float eye_y, std::vector<InteriorModel> &ims, std::string &change, std::string &log,
+                   std::string &err);
 
 // A walkable floor's navigation mesh (Z-A .trnm: Havok hkaiNavMesh in a tagfile container): the game's one-face arena navmesh
 // (t1_battle1's: a convex 29-gon) with its vertices moved onto a rounded rectangle lo..hi (x, z) at height y - and every

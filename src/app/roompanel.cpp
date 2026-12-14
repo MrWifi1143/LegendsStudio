@@ -49,6 +49,11 @@ struct RSky {
     float brightness = 1, yaw = 0, distance = 0, exposure = 1, saturation = 1;
     bool game_sky = false;
     int fog = 0;                  // 0 auto (the game's fog off unless the room has its own), 1 keep, 2 off
+    // the time of day ("change"): 0 one picture all day, 1 lit by the game's light (the night picture glowing through), 2 Z-A: day and
+    // night pictures swapped by the game's clock (the room's script)
+    int change = 0;
+    std::string night;            // (the night picture: a panorama)
+    float night_brightness = 1;
     Json rest;                    // (other keys of the file's "skybox", kept)
 };
 const char *kSkySides[2][6] = {{"rt", "lf", "ft", "bk", "up", "dn"}, {"px", "nx", "nz", "pz", "py", "ny"}};
@@ -100,10 +105,16 @@ std::string sky_json(const RSky &k) {
     if (k.saturation != 1) s += ", \"saturation\": " + fl(k.saturation);
     if (k.game_sky) s += ", \"game_sky\": true";
     if (k.fog) s += std::string(", \"fog\": ") + (k.fog == 1 ? "\"keep\"" : "\"off\"");
+    if (k.change || !k.night.empty()) s += std::string(", \"change\": ") + (k.change == 1 ? "\"light\"" : k.change == 2 ? "\"script\"" : "\"none\"");
+    if (!k.night.empty()) {
+        s += ", \"night\": {\"image\": " + json_escape(k.night);
+        if (k.night_brightness != 1) s += ", \"brightness\": " + fl(k.night_brightness);
+        s += "}";
+    }
     for (auto &[key, v] : k.rest.obj) s += ", " + json_escape(key) + ": " + json_text(v);
     return s + "}";
 }
-RSky sky_of(const Json &j) {
+RSky sky_of(const Json &j, bool za) {
     RSky k;
     if (j.type != Json::Obj) return k;
     k.on = true;
@@ -122,10 +133,16 @@ RSky sky_of(const Json &j) {
     k.brightness = (float)j["brightness"].number(1), k.yaw = (float)j["yaw"].number(0), k.distance = (float)j["distance"].number(0);
     k.exposure = (float)j["exposure"].number(1), k.saturation = (float)j["saturation"].number(1), k.game_sky = j["game_sky"].b;
     k.fog = j["fog"].string() == "keep" ? 1 : j["fog"].string() == "off" ? 2 : 0;
+    // (a night panorama is edited here; a night of six faces - or any other night - is kept as it is)
+    const Json &nj = j["night"];
+    const bool night_here = nj.type == Json::Obj && nj["image"].type == Json::Str && nj.size() <= 2 && (nj.size() == 1 || nj.has("brightness"));
+    if (night_here) k.night = nj["image"].string(), k.night_brightness = (float)nj["brightness"].number(1);
+    const std::string ch = j["change"].string();
+    k.change = ch == "light" ? 1 : ch == "script" ? 2 : ch == "none" ? 0 : nj.type == Json::Obj ? (za ? 2 : 1) : 0;  // (as the builder: Z-A swapped)
     k.rest.type = Json::Obj;
     for (auto &[key, v] : j.obj)
         if (key != "image" && key != "faces" && key != "brightness" && key != "yaw" && key != "distance" && key != "exposure" && key != "game_sky" &&
-            key != "saturation" && key != "fog")
+            key != "saturation" && key != "fog" && key != "change" && !(key == "night" && night_here))
             k.rest.obj.emplace_back(key, v);
     return k;
 }
@@ -256,7 +273,7 @@ bool from_json(const Json &j, const std::string &dir, Room &r, std::string &err)
     r.navmesh = j["navmesh"].type == Json::Null || j["navmesh"].b || j["navmesh"].type == Json::Obj || j["navmesh"].string() == "auto";
     r.minimap = j["minimap"].type == Json::Null || j["minimap"].b;
     r.sky = j["sky"].b;
-    r.skybox = sky_of(j["skybox"]);
+    r.skybox = sky_of(j["skybox"], true);
     if (j["bake"].type == Json::Obj) r.bake = true, r.bk = bake_of(j["bake"]);
     Json cj;
     const Json *col = &j["collision"];
@@ -560,14 +577,15 @@ void bake_editor(RBake &b) {
 }
 
 // the sky's editor (both games' Room Builders): its pictures, brightness, turn, distance, and a panorama preview (north in the middle)
-void sky_editor(RSky &k, const std::string &dir) {
+void sky_editor(RSky &k, const std::string &dir, bool za) {
     static GLuint tex = 0;
     static std::string shown, msg;
     ImGui::PushID("sky");
     if (ImGui::Checkbox("Own sky (a picture)", &k.on)) g_r.dirty = true;
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The map's sky from pictures - a panorama or six cube faces (PNG or Radiance .hdr) on a box round the map, drawn unlit.\n"
-                          "The game's fog and sun light stay; the sky picture doesn't change with the time of day.");
+        ImGui::SetTooltip("The map's sky from pictures - a panorama or six cube faces (PNG or Radiance .hdr) on a sphere round the map.\n"
+                          "The game's fog and sun light stay.%s", za ? " By the time of day: a day and a night picture swapped by the game's clock\n"
+                          "(or the day one dimmed at night)." : " Arceus: one picture all day (a new area's light doesn't follow the clock).");
     if (!k.on) { ImGui::PopID(); return; }
     ImGui::Indent();
     if (ImGui::RadioButton("Panorama", k.kind == 0)) k.kind = 0, g_r.dirty = true;
@@ -606,6 +624,24 @@ void sky_editor(RSky &k, const std::string &dir) {
     const char *fogs[] = {"Game's fog: off unless the room has fog", "Game's fog: keep (the sky in it)", "Game's fog: off"};
     if (ImGui::Combo("##skyfog", &k.fog, fogs, 3)) g_r.dirty = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sky box stands in the fog like the map: the game's default haze leaves it mostly fog colour");
+    if (!za) ImGui::TextDisabled("Arceus: a new area's light doesn't follow the clock - one picture all day");
+    if (za) ImGui::SetNextItemWidth(300);
+    const char *chs[] = {"Same picture day and night", za ? "Lit by the game's light (dims little in Z-A)" : "Lit by the game's light (darker at night)",
+                         "Day / night pictures swapped by the clock"};
+    if (za && ImGui::Combo("Time of day##skychange", &k.change, chs, 3)) g_r.dirty = true;
+    if (za && ImGui::IsItemHovered())
+        ImGui::SetTooltip("Same picture: drawn unlit, as bright at night as by day.\n"
+                          "Lit: the picture takes the game's light like an open floor - full by day, warm at dusk, dim at night;\n"
+                          "  a night picture (stars, moon) glows through it, seen once the day picture has dimmed.%s",
+                          za ? "\nSwapped (best in Z-A): both pictures unlit, the room's script shows the night one at night and the day one\n"
+                               "  by day (the game's IsDayTime; needs Legends Lua on). No night picture: the day one dimmed." : "");
+    if (za && k.change) {
+        text("Night picture", k.night, 380, k.change == 1 ? "night.png / .hdr panorama (optional)" : "night.png / .hdr panorama (optional: the day one dimmed)");
+        if (!k.night.empty()) {
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::SliderFloat("Night brightness", &k.night_brightness, 0.1f, 2)) g_r.dirty = true;
+        }
+    }
     // the preview: a 512 x 256 panorama of what the box will show (redone when the pictures, turn or exposure change)
     RSky pk = k;
     pk.brightness = 1, pk.distance = 0, pk.game_sky = false;
@@ -673,7 +709,7 @@ void editor(Game &g) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where people and Pokemon walk: made from the room's collision (walls, solid props cut out)");
         ImGui::SameLine();
         if (ImGui::Checkbox("Minimap", &r.minimap)) g_r.dirty = true;
-        sky_editor(r.skybox, rooms_dir(g));
+        sky_editor(r.skybox, rooms_dir(g), true);
         combo("Music", r.music, g_r.music), combo("Ambience", r.ambience, g_r.ambience);
         combo("Weather", r.weather, {"main", "room", "snowy", "desert"}), combo("Light / time of day", r.time, g_r.times);
         if (ImGui::Checkbox("Own light", &r.light)) g_r.dirty = true;
@@ -954,7 +990,7 @@ bool pla_from_json(const Json &j, PRoom &r, std::string &err) {
     r.tiles = (float)j["tiles"].number(0), r.env = j["env"].b;
     if (j["fog"].type == Json::Obj) r.fog = true, r.fog_near = (float)j["fog"]["near"].number(4), r.fog_far = (float)j["fog"]["far"].number(45), rd3(j["fog"]["color"], r.fog_col);
     if (j["sky"].size() >= 3) r.sky = true, rd3(j["sky"], r.sky_col);
-    r.skybox = sky_of(j["skybox"]);
+    r.skybox = sky_of(j["skybox"], false);
     if (j["beam"].type == Json::Obj) {
         if (j["beam"]["color"].size() >= 3) rd3(j["beam"]["color"], r.beam_col);
         r.beam_glow = (float)j["beam"]["glow"].number(3), r.beam_opacity = (float)j["beam"]["opacity"].number(0.3);
@@ -1087,7 +1123,7 @@ void pla_editor(Game &g) {
         ImGui::SameLine();
         if (ImGui::Checkbox("Own light set", &r.env)) g_r.dirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("An env set of the area's own (fog and sky give it one anyway): the photo studio's light, copied");
-        sky_editor(r.skybox, rooms_dir(g));
+        sky_editor(r.skybox, rooms_dir(g), false);
         ImGui::SeparatorText("Light beams (materials named lz_beam...)");
         if (ImGui::ColorEdit3("Beam colour", r.beam_col, ImGuiColorEditFlags_NoInputs)) g_r.dirty = true;
         ImGui::SameLine(), ImGui::SetNextItemWidth(90);
