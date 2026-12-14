@@ -8,7 +8,14 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 > **No game files are included.** The editor reads your own extracted RomFS (the same files the recomps use) and
 > writes only into a mod folder.
 
-## Status (v0.46, alpha)
+## Getting started
+
+New here? **[docs/getting-started/](docs/getting-started/README.md)** has a short page per tool: maps and the Room Builder,
+outfits, quests, texture packs, Lua mods, game UI. Mods made with Studio's builders need the recomps with the modding
+runtime: **PL:A Recomp 1.5.0** (Legends: Arceus) and **PL:Z-A Recomp 1.4.0** (Legends: Z-A) or newer - they run the
+scripts, the quest library, and merge the files several mods change.
+
+## Status (v0.50, alpha)
 
 | | Legends: Z-A | Legends: Arceus |
 |---|---|---|
@@ -38,14 +45,13 @@ changed without hand-editing binary files. Changes are saved as mods in the reco
 | **Play / Play here** | the toolbar's **Play** starts the game from the recomp's folder with the mod (everything saved first; the recomp's own settings untouched); right-click a spot > **Play here** starts the game in that level at that spot, whichever level your save is in (with NPCs by story on: at that story point). Verified: Room 201, the player moved across the room; in Lumiose (with the LZA recomp's warp fix of 2026-11-11 - it took a townsperson's body for the player's before), the player put from a street at the Pokémon Center's counter | the same. Verified: Jubilife, the player put beside the water wheel |
 | Mods | `mods/<name>/romfs`: the loose files plus `arc/data.trpfd` (the modded files removed) and `arc/data.trpfs.bpatch` (their pack entries renamed: Z-A loads whole packs). The game's own files are never changed; a file's **Back to the game's file** (Inspector) drops the mod's copy | the edited files, or whole `.gfpak` packs with the edited entries |
 
-**Items and placements in the open world**: Z-A item balls anywhere (`itemadd`); Arceus item spots (`plaitem`, or the Room
+**Items and placements in the open world**: Z-A item balls anywhere (`itemadd`, or the Room Builder's *In the open world*); Arceus item spots (`plaitem`, or the Room
 Builder's *In the open world*) and any other placement kind - Apricorn trees and ore, wisps, Unown, emitters... (`plaplace`):
 docs/interiors.md. Item spots can give items none of the game's item objects give (a new object and its registry row) and go
 in areas without spots of their own (Jubilife). Checked in the game: a Master Ball picked up in a Lumiose square, an Iron Chunk
 in the Obsidian Fieldlands, a Poke Ball from a new item object in Jubilife, a copied Apricorn tree.
 
-Planned next: more of Z-A's event commands in Play in the level (animations, effects, the player's own look); Z-A open-world
-item balls in the Room Builder; draw distances / levels of detail for Arceus big maps (no settings found).
+Planned next: more of Z-A's event commands in Play in the level (animations, effects, the player's own look); draw distances / levels of detail for Arceus big maps (no settings found).
 
 ### The window
 The toolbar switches game, picks the mod to save into (or makes one), saves everything (Ctrl+S) and opens the
