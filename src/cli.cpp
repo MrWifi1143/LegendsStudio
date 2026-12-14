@@ -3181,14 +3181,20 @@ int main(int argc, char **argv) {
                                                : za_room_build(g, js, sl == std::string::npos ? "." : jp.substr(0, sl), log, err);
         std::printf("%s", log.c_str());
         if (!ok) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-    } else if (cmd == "skypano" && argc - a > 3) {  // skypano <room.json> <out.png> [width] [atlas.png]: the room's "skybox" as a panorama
+    } else if (cmd == "skypano" && argc - a > 3) {  // skypano <room.json> <out.png> [width] [atlas.png] [day|night]: the room's "skybox" as a panorama
         // (north in the middle, its turn / exposure / saturation applied: what the sky box shows, formats/skybox.h) - and the atlas the
-        // game gets (stored darker by its headroom)
+        // game gets (stored darker by its headroom); "night": its night picture
         Bytes jb;
         Json js;
         std::string jp = argv[a + 2], log;
         if (!read_file(jp, jb) || !Json::parse(std::string(jb.begin(), jb.end()), js, err)) { std::fprintf(stderr, "%s: %s\n", jp.c_str(), err.c_str()); return 1; }
-        const Json &sj = js.has("skybox") ? js["skybox"] : js;
+        const Json &sk = js.has("skybox") ? js["skybox"] : js;
+        const std::string part = argc - a > 6 ? argv[a + 6] : "day";
+        if (part == "night" && sk["night"].type != Json::Obj) { std::fprintf(stderr, "the sky has no \"night\" picture\n"); return 1; }
+        // (a "day" / "night" object's own values, else the skybox's)
+        Json sj = part == "night" ? sk["night"] : sk["day"].type == Json::Obj ? sk["day"] : sk;
+        for (const char *k : {"exposure", "saturation", "yaw", "size"})
+            if (!sj.has(k) && sk.has(k) && (part != "night" || std::string(k) == "yaw" || std::string(k) == "size")) sj.obj.push_back({k, sk[k]});
         size_t sl = jp.rfind('/');
         SkyCube c;
         if (!sky_cube_load(sj, sl == std::string::npos ? "." : jp.substr(0, sl), c, log, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }

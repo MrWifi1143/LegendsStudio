@@ -227,7 +227,7 @@ float sky_atlas(const SkyCube &c, uint32_t face, uint32_t border, float exposure
 }
 
 void sky_box_scene(float half, const float centre[3], uint32_t face, uint32_t border, const std::vector<uint8_t> &rgba, uint32_t w,
-                   uint32_t h, const std::string &material, ImportScene &sc, int n) {
+                   uint32_t h, const std::string &material, ImportScene &sc, int n, bool up_normals) {
     ImportPrim p;
     p.mesh = material, p.material = material;
     const uint32_t cs = face + 2 * border;
@@ -247,7 +247,7 @@ void sky_box_scene(float half, const float centre[3], uint32_t face, uint32_t bo
                 for (int k = 0; k < 3; k++) d[k] = F[k] + s * R[k] - t * U[k], l += d[k] * d[k];
                 l = std::sqrt(l);
                 for (int k = 0; k < 3; k++) p.pos.push_back(centre[k] + half * d[k] / l);
-                for (int k = 0; k < 3; k++) p.nrm.push_back(-F[k]);
+                for (int k = 0; k < 3; k++) p.nrm.push_back(up_normals ? (k == 1 ? 1.f : 0.f) : -F[k]);
                 p.uv0.push_back(u0 + du * i / n), p.uv0.push_back(v0 + dv * j / n);
                 p.col.insert(p.col.end(), {1, 1, 1, 1});
             }

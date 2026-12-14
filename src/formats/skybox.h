@@ -52,7 +52,9 @@ float sky_atlas(const SkyCube &c, uint32_t face, uint32_t border, float exposure
 
 // The sky's model: the cube's six faces (n x n quads each) pushed out onto a sphere of radius `half` metres round centre, turned
 // inward, with the atlas's UVs, one prim of `material`; the atlas as the material's picture (PNG, rig.images / material_image).
+// up_normals: every vertex's normal straight up instead of inward - a lit sky (its picture the colour of a lit material) then takes the
+// light a flat floor in the open does: the sun's, the sky's, the moon's - all over alike, following the time of day.
 void sky_box_scene(float half, const float centre[3], uint32_t face, uint32_t border, const std::vector<uint8_t> &rgba, uint32_t w,
-                   uint32_t h, const std::string &material, ImportScene &sc, int n = 16);
+                   uint32_t h, const std::string &material, ImportScene &sc, int n = 16, bool up_normals = false);
 
 }  // namespace ls

@@ -293,9 +293,10 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
     // 6b. a sky of its own (formats/skybox.h): a box round the room (the model's bounds, its frame) with an unlit copy of a Pokemon
     // material, its model row a copy of the room's, a stand-in collision, a bg_parts entry where the room stands
     if (sp.skybox.type == Json::Obj) {
-        InteriorModel skm;
-        std::string slog;
-        if (!za_sky_model(g, sp.skybox, sp.sky_dir, base, tag, "", mlo, mhi, ex[1], skm, slog, err)) return fail("skybox");
+        std::vector<InteriorModel> skms;
+        std::string slog, change;
+        if (!za_sky_models(g, sp.skybox, sp.sky_dir, base, tag, "", mlo, mhi, ex[1], skms, change, slog, err) || skms.size() != 1) return fail("skybox");
+        InteriorModel &skm = skms[0];
         P("%s", slog.c_str());
         for (auto &[path, data] : skm.files)
             if (!g.put_mod_file(base, path, data, err)) return fail(path);
@@ -320,7 +321,7 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
     // area row's field 21; the game lays area.trlgt over env/common/common.trlgt, the time of day's): the studio's set copied,
     // values put into its area.trlgt (fog=, light=), its weather table's multipliers set for every weather (weather=)
     if (own_env) {
-        std::string from = "bin/field/env/" + copy + "/", to = "bin/field/env/" + area + "/";
+        std::string from = "bin/field/env/" + (sp.env_from.empty() ? copy : sp.env_from) + "/", to = "bin/field/env/" + area + "/";
         for (const char *f : {"area.trlgt", "light_time_table.bin", "light_weather_table.bin", "probemain_diffuse.bntx", "probemain_specular.bntx"}) {
             Bytes eb;
             int efi = g.find(fnv1a64(from + f));
@@ -342,7 +343,7 @@ bool pla_interior_build(Game &g, const PlaInteriorSpec &sp, std::string &out_log
             if (!g.put_mod_file(from + f, to + f, eb, err)) return fail(to + f);
         }
         fields[21] = area;
-        P("  env set %s (a copy of %s's)%s\n", to.c_str(), copy.c_str(), lputs.empty() ? "" : (", " + std::to_string(lputs.size()) + " values put").c_str());
+        P("  env set %s (a copy of %s's)%s\n", to.c_str(), (sp.env_from.empty() ? copy : sp.env_from).c_str(), lputs.empty() ? "" : (", " + std::to_string(lputs.size()) + " values put").c_str());
     }
     // (the studio's own people, photo spots, events, cameras and limit walls left out: empty files of the area's own)
     for (auto &[f, rel] : kPlaEmptied) {
@@ -492,6 +493,8 @@ bool pla_room_build(Game &g, const Json &room, const std::string &dir, std::stri
     rd3(room["exit"], sp.exit);
     sp.tiles = (float)room["tiles"].number(0);
     sp.own_env = room["env"].b;
+    sp.env_from = room["env_from"].string();
+    if (!sp.env_from.empty()) sp.own_env = true;
     if (room["fog"].type == Json::Obj) {  // (the env set's time table: the distance fog at every time of day)
         const Json &f = room["fog"];
         sp.tsets.push_back({"Gradation", "", "DepthGradNear", {(float)f["near"].number(4)}});
